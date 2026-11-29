@@ -345,7 +345,8 @@ SK_GetCurrentGameID (void) noexcept
           { L"DispatchEGS-Win64-Shipping.exe",         SK_GAME_ID::Dispatch                     },
           { L"Timberborn.exe",                         SK_GAME_ID::Timberborn                   },
           { L"CONTROLResonant.exe",                    SK_GAME_ID::CONTROL_Resonant             },
-          { L"helldivers2.exe",                        SK_GAME_ID::Helldivers2                  }
+          { L"helldivers2.exe",                        SK_GAME_ID::Helldivers2                  },
+          { L"WorldOfTanks.exe",                       SK_GAME_ID::WorldOfTanks                 }
         };
 
     first_check  = false;
@@ -4682,6 +4683,12 @@ auto DeclKeybind =
       } break;
 
 #ifdef _M_AMD64
+      case SK_GAME_ID::WorldOfTanks:
+        // The engine translates the backbuffer's format using a fixed table that has no
+        //   BGRA8 Typeless entry, and it terminates itself if the lookup fails.
+        config.render.dxgi.typed_backbuffers = true;
+        break;
+
       case SK_GAME_ID::CrimsonDesert:
       {
         // Prevent the Ctrl+Shift debug shenanigans in this game from

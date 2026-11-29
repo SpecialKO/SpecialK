@@ -908,6 +908,7 @@ struct sk_config_t
       bool    clear_flipped_chain  = false; // Clear buffers on present? (non-compliant)
       float   chain_clear_color[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
       bool    suppress_resize_fail =  true; // Workaround DLSS FrameGen compat. issues in D3D12
+      bool    typed_backbuffers    = false; // Proxy backbuffers (Flip Model) never report typeless
       bool    suppress_rtv_mismatch= false; // Hide SwapChain RTV format warnings for buggy games
       float   warn_if_vram_exceeds =  95.f; // Warn if VRAM usage exceeds % of available
       bool    warned_low_vram      = false; // NOT SAVED: State of warn_if_vram_exceeds
@@ -1975,6 +1976,7 @@ enum class SK_GAME_ID
   Timberborn,                   // Timberborn.exe
   CONTROL_Resonant,             // CONTROLResonant.exe
   Helldivers2,                  // Helldivers2.exe
+  WorldOfTanks,                 // WorldOfTanks.exe
 
   UNKNOWN_GAME               = 0xffff
 };

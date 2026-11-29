@@ -833,6 +833,13 @@ IWrapDXGISwapChain::GetBuffer (UINT Buffer, REFIID riid, void **ppSurface)
             texDesc.Format = swapDesc.BufferDesc.Format;
           }
 
+          // Some engines query the backbuffer's format and cannot handle typeless
+          //   (which is never encountered on a -real- SwapChain)
+          else if (config.render.dxgi.typed_backbuffers)
+          {
+            texDesc.Format = swapDesc.BufferDesc.Format;
+          }
+
           // No Overrides: SRV/RTVs on the -real- SwapChain would be type castable,
           //                 we need to simulate that
           else
@@ -863,6 +870,18 @@ IWrapDXGISwapChain::GetBuffer (UINT Buffer, REFIID riid, void **ppSurface)
           {
           //if (swapDesc.BufferUsage & DXGI_USAGE_UNORDERED_ACCESS)
                 texDesc.BindFlags   |= D3D11_BIND_UNORDERED_ACCESS;
+
+            // UAV support is optional for -typed- BGRA formats
+            if (config.render.dxgi.typed_backbuffers)
+            {
+              UINT uiFormatSupport = 0;
+
+              if (SUCCEEDED (pDev11->CheckFormatSupport (texDesc.Format, &uiFormatSupport)) &&
+                   0 == (uiFormatSupport & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW))
+              {
+                texDesc.BindFlags &= ~D3D11_BIND_UNORDERED_ACCESS;
+              }
+            }
           }
 
           // Allow GL/DXGI interop
