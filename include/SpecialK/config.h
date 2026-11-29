@@ -221,15 +221,14 @@ struct sk_config_t
       __cpuid (cpuid, 0x80000001);
 #else
       __llvm_cpuid (0x80000001, cpuid [0], cpuid [1],
-                                cpuid [1], cpuid [2]);
+                                cpuid [2], cpuid [3]);
 #endif
 
-    // MWAITX = ECX Bit 29 (8000_0001h)
-    SK_CPU_HasMWAITX = (cpuid [2] & (1 << 28)) != 0;
-
-    if (! SK_CPU_HasMWAITX)
-          SK_CPU_HasMWAITX =
-      SK_CPU_TestForMWAITX ();
+    // MONITORX/MWAITX = ECX Bit 29 (8000_0001h)
+    //
+    //  * Only test CPUID here, this runs in every process the global hook reaches
+    //      and before any black/whitelist check; see SK_CPU_DetectMWAITX (...).
+    SK_CPU_HasMWAITX = (cpuid [2] & (1 << 29)) != 0;
 
     SK_PerfTicksPerMs = SK_PerfFreq / 1000LL;
   }

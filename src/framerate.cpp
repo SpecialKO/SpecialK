@@ -1659,7 +1659,7 @@ SK::Framerate::Init (void)
     );
   }
 
-  if (! SK_CPU_IsZen ())
+  if (! (SK_CPU_IsZen () && SK_CPU_HasMWAITX)) // Turn off if CPU does not support
   {
     config.render.framerate.use_amd_mwaitx = false;
   }

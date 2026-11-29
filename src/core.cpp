@@ -2141,6 +2141,9 @@ SK_StartupCore (const wchar_t* backend, void* callback)
                    SK_GetHostApp (),
                      wszModuleName );
 
+  // We are committed to this process now, it is safe to finish CPU detection
+  SK_CPU_DetectMWAITX ();
+
   const wchar_t* config_name = backend;
 
   if (SK_IsInjected ())

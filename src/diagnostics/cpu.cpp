@@ -688,27 +688,62 @@ SK_Power_InitEffectiveModeCallbacks (void)
 }
 
 
-// Some CPUIDs are lying about their capabilities,
-//   try the instruction and see if it's illegal...
-bool SK_CPU_TestForMWAITX (void)
-{
-  static bool supported = true;
-  auto        handler   = // Workaround CAPCOM DRM
-  SK_AddVectoredExceptionHandler (1, [](_EXCEPTION_POINTERS *ExceptionInfo)->LONG
-  {
-    if (ExceptionInfo->ExceptionRecord->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION)
-    {
-      supported = false;
-    }
+// State for the MWAITX probe's exception handler.
+static volatile DWORD SK_CPU_MWAITXProbeTid   = 0;
+static volatile bool  SK_CPU_MWAITXProbeFault = false;
 
-#ifdef _AMD64_
-    ExceptionInfo->ContextRecord->Rip++;
+// Skips exactly the two instructions the probe executes, on the probing thread;
+//   every other exception in the process belongs to somebody else.
+static
+LONG
+CALLBACK
+SK_CPU_MWAITXProbeHandler (_EXCEPTION_POINTERS *ExceptionInfo)
+{
+  if (ExceptionInfo->ExceptionRecord->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION ||
+                             GetCurrentThreadId ()  != SK_CPU_MWAITXProbeTid)
+  {
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+
+#ifdef _M_AMD64
+  auto& ip = ExceptionInfo->ContextRecord->Rip;
 #else
-    ExceptionInfo->ContextRecord->Eip++;
+  auto& ip = ExceptionInfo->ContextRecord->Eip;
 #endif
 
-    return EXCEPTION_CONTINUE_EXECUTION;
-  });
+  const auto* insn =
+    reinterpret_cast <const BYTE *> (ip);
+
+  // MONITORX = 0F 01 FA, MWAITX = 0F 01 FB
+  if (insn [0] != 0x0F || insn [1] != 0x01 || (insn [2] != 0xFA && insn [2] != 0xFB))
+    return EXCEPTION_CONTINUE_SEARCH;
+
+  SK_CPU_MWAITXProbeFault = true;
+
+  ip += 3; // Skip the entire instruction, not into the middle of it
+
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+// Some CPUIDs are lying about their capabilities,
+//   try the instruction and see if it's illegal...
+//
+//  * Software that uses a Vectored Continue Handler can see this exception even
+//      though it is handled (e.g. Wargaming Game Center thinks it has crashed).
+static
+__declspec (noinline)
+bool
+SK_CPU_TestForMWAITX (void)
+{
+  SK_CPU_MWAITXProbeTid   = GetCurrentThreadId ();
+  SK_CPU_MWAITXProbeFault = false;
+
+  // Vectored handler rather than SEH to workaround CAPCOM DRM
+  auto handler =
+    SK_AddVectoredExceptionHandler (1, SK_CPU_MWAITXProbeHandler);
+
+  if (handler == nullptr)
+    return false;
 
   static alignas(64)
         uint64_t monitor = 0ULL;
@@ -717,7 +752,45 @@ bool SK_CPU_TestForMWAITX (void)
 
   RemoveVectoredExceptionHandler (handler);
 
-  return supported;
+  SK_CPU_MWAITXProbeTid = 0;
+
+  return
+    (! SK_CPU_MWAITXProbeFault);
+}
+
+bool
+SK_DLL_IsAttached (void) noexcept;
+
+void
+SK_CPU_DetectMWAITX (void)
+{
+  // CPUID was already checked during construction of sk_config_t
+  if (SK_CPU_HasMWAITX)
+    return;
+
+  // Stay out of any process SK is not fully attached to (i.e. not whitelisted)
+  if (! SK_DLL_IsAttached () || SK_GetCurrentGameID () == SK_GAME_ID::Launcher)
+    return;
+
+  if (IsProcessorFeaturePresent (PF_MONITORX_INSTRUCTION_AVAILABLE))
+  {
+    SK_CPU_HasMWAITX = true;
+    return;
+  }
+
+  // Executing the instruction can only be informative on Zen-based CPUs,
+  //   everything else is guaranteed to raise an exception.
+  const bool amd =
+    InstructionSet::Vendor () == "AuthenticAMD" ||
+    InstructionSet::Vendor () == "HygonGenuine";
+
+  if (amd && InstructionSet::Family    () == 0x0F
+          && InstructionSet::ExtFamily () >= 0x08) // Family 17h+
+  {
+    SK_RunOnce (
+      SK_CPU_HasMWAITX = SK_CPU_TestForMWAITX ()
+    );
+  }
 }
 
 // The underlying API is only available on Windows 10, but SK still supports Windows 8.1, so load this function at runtime (if available)
