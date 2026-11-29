@@ -89,6 +89,7 @@ struct far_game_state_s
   // Steam 2021+ only; nullptr if the address could not be verified
   float* pTimeScale     = nullptr;
   DWORD* pCursorVisible = nullptr;
+  DWORD* pWorldActive   = nullptr; // Newer builds only
   void** ppHacking      = nullptr;
 
   int    present_rate = 1;     // VSYNC
@@ -108,6 +109,17 @@ struct far_game_state_s
     }
   bool isShorting (void) { return ( pShortcuts != nullptr && (*pShortcuts & 0x1) != 0 ); }
 
+  // Is the executable newer than the one the hard-coded 2021 addresses are for?
+  bool isNewBuild (void) const { return isSteam2021 () && (! bLegacy2021); }
+
+  // Newer builds also set the loading flag while the menu is open, the first time
+  //   it is opened after a load, and that is not a loading screen.
+  bool isFastLoadable (void) { return isLoading () && (! (isNewBuild () && isInMenu ())); }
+
+  // The main menu sets none of the other flags when it is opened for the first time,
+  //   and menus do not tolerate an uncapped framerate.
+  bool isOutsideWorld (void) { return isNewBuild () && pWorldActive != nullptr && *pWorldActive == 0; }
+
   bool needFPSCap (void) {
     if (! patchable)
       return true;
@@ -116,10 +128,13 @@ struct far_game_state_s
       return true;
 
     __try {
-      if (__FAR_FastLoads && isLoading ())
+      if (__FAR_FastLoads && isFastLoadable ())
       {
         return false;
       }
+
+      if (isOutsideWorld ())
+        return true;
 
       if (game_state.isSteam2021 ())
       {
@@ -893,7 +908,7 @@ SK_FAR_EndFrameEx (BOOL bWaitOnFail)
       auto pLimiter =
         SK::Framerate::GetLimiter (SK_GetCurrentRenderBackend ().swapchain.p);
 
-      if (game_state.isLoading ())
+      if (game_state.isFastLoadable ())
       {
         if (! game_state.fast_loading)
         {
@@ -2801,6 +2816,11 @@ void far_game_state_s::initForSteam2021 (void)
     uint8_t* pCursor =
       resolveRef ({ 0x89, 0x1D, X, X, X, X, 0x8B, 0x05, X, X, X, X, 0xF3, 0x44, 0x0F, 0x10 }, 2, 6);
 
+    // cmp [world active],0 | movsxd rbx,ecx | jne | mov [rsp+34h],edx | lea rcx,[rsp+20h] | mov rdx,r8
+    uint8_t* pWorld =
+      resolveRef ({ 0x83, 0x3D, X, X, X, X, 0x00, 0x48, 0x63, 0xD9, 0x75, 0x64, 0x89, 0x54,
+                    0x24, 0x34, 0x48, 0x8D, 0x4C, 0x24, 0x20, 0x49, 0x8B, 0xD0 }, 2, 7);
+
     // lea r8,[camera] | lea rdx,[look] | lea rcx,[rsp+40h] | call | xorps xmm3,xmm3
     uint8_t* pCam =
       resolveRef ({ 0x4C, 0x8D, 0x05, X, X, X, X, 0x48, 0x8D, 0x15, X, X, X, X, 0x48, 0x8D,
@@ -2817,6 +2837,7 @@ void far_game_state_s::initForSteam2021 (void)
     pLoading       = reinterpret_cast <DWORD *> (pLoad);
     pShortcuts     = reinterpret_cast <DWORD *> (pShort);
     pCursorVisible = reinterpret_cast <DWORD *> (pCursor);
+    pWorldActive   = reinterpret_cast <DWORD *> (pWorld);
 
     far_cam.pCamera = reinterpret_cast <vec3_t *> (pCam);
     far_cam.pLook   = pCam != nullptr ? reinterpret_cast <vec3_t *> (pCam + 0x10) : nullptr;
@@ -2834,8 +2855,8 @@ void far_game_state_s::initForSteam2021 (void)
     return ptr != nullptr ? reinterpret_cast <uintptr_t> (ptr) - uiBaseAddr : 0;
   };
 
-  dll_log->Log ( L"[ FARState ]  Executable: %s; Time Scale: %08zX, Menu: %08zX, Loading: %08zX, Shortcuts: %08zX, Cursor: %08zX, Camera: %08zX",
+  dll_log->Log ( L"[ FARState ]  Executable: %s; Time Scale: %08zX, Menu: %08zX, Loading: %08zX, Shortcuts: %08zX, Cursor: %08zX, World: %08zX, Camera: %08zX",
                    bLegacy2021 ? L"2021" : L"newer than 2021",
                      rva (pTimeScale),     rva (pMenu),    rva (pLoading), rva (pShortcuts),
-                     rva (pCursorVisible), rva (far_cam.pCamera) );
+                     rva (pCursorVisible), rva (pWorldActive), rva (far_cam.pCamera) );
 }
