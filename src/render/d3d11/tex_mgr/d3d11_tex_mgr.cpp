@@ -3032,7 +3032,10 @@ SK_D3D11_PopulateResourceList (bool refresh)
     textures->dumped_textures.clear ();
     textures->dumped_texture_bytes = 0;
 
-    textures->injectable_textures.clear ();
+    // Do not clear injectable_textures; it must stay in sync with tex_hashes.
+    //
+    //   SK_D3D11_AddTexHash (...) skips textures that are already hashed, and
+    //     would never make them injectable again.
     textures->injectable_texture_bytes = 0;
 
     SK_D3D11_EnumeratedMipmapCache->clear ();
