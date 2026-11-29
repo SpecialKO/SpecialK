@@ -688,36 +688,77 @@ SK_Power_InitEffectiveModeCallbacks (void)
 }
 
 
+static volatile DWORD SK_CPU_MWAITXProbeTid       = 0;
+static volatile bool  SK_CPU_MWAITXProbeSupported = true;
+
 // Some CPUIDs are lying about their capabilities,
 //   try the instruction and see if it's illegal...
 bool SK_CPU_TestForMWAITX (void)
 {
-  static bool supported = true;
-  auto        handler   = // Workaround CAPCOM DRM
+  SK_CPU_MWAITXProbeTid       = GetCurrentThreadId ();
+  SK_CPU_MWAITXProbeSupported = true;
+
+  // Runs after an exception handler resumes execution; ending the search here
+  //   keeps the app's handlers from seeing this (e.g. Wargaming Game Center
+  //     treats any exception its continue handler sees as a crash)
+  auto continue_handler =
+  AddVectoredContinueHandler (1, [](_EXCEPTION_POINTERS *ExceptionInfo)->LONG
+  {
+    return
+      ( ExceptionInfo->ExceptionRecord->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION &&
+                               GetCurrentThreadId ()  == SK_CPU_MWAITXProbeTid ) ?
+                                                        EXCEPTION_CONTINUE_EXECUTION :
+                                                        EXCEPTION_CONTINUE_SEARCH;
+  });
+
+  auto exception_handler = // Workaround CAPCOM DRM
   SK_AddVectoredExceptionHandler (1, [](_EXCEPTION_POINTERS *ExceptionInfo)->LONG
   {
-    if (ExceptionInfo->ExceptionRecord->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION)
+    if (ExceptionInfo->ExceptionRecord->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION ||
+                               GetCurrentThreadId ()  != SK_CPU_MWAITXProbeTid)
     {
-      supported = false;
+      return EXCEPTION_CONTINUE_SEARCH;
     }
 
-#ifdef _AMD64_
-    ExceptionInfo->ContextRecord->Rip++;
+#ifdef _M_AMD64
+    auto& ip = ExceptionInfo->ContextRecord->Rip;
 #else
-    ExceptionInfo->ContextRecord->Eip++;
+    auto& ip = ExceptionInfo->ContextRecord->Eip;
 #endif
+
+    const auto* insn =
+      reinterpret_cast <const BYTE *> (ip);
+
+    // MONITORX = 0F 01 FA, MWAITX = 0F 01 FB
+    if (insn [0] != 0x0F || insn [1] != 0x01 || (insn [2] != 0xFA && insn [2] != 0xFB))
+      return EXCEPTION_CONTINUE_SEARCH;
+
+    SK_CPU_MWAITXProbeSupported = false;
+
+    ip += 3;
 
     return EXCEPTION_CONTINUE_EXECUTION;
   });
 
   static alignas(64)
         uint64_t monitor = 0ULL;
-  _mm_monitorx (&monitor, 0, 0);
-  _mm_mwaitx   (0x2,      0, 1);
 
-  RemoveVectoredExceptionHandler (handler);
+  if (exception_handler != nullptr && continue_handler != nullptr)
+  {
+    _mm_monitorx (&monitor, 0, 0);
+    _mm_mwaitx   (0x2,      0, 1);
+  }
 
-  return supported;
+  else
+    SK_CPU_MWAITXProbeSupported = false;
+
+  if (exception_handler != nullptr) RemoveVectoredExceptionHandler (exception_handler);
+  if (continue_handler  != nullptr) RemoveVectoredContinueHandler  (continue_handler);
+
+  SK_CPU_MWAITXProbeTid = 0;
+
+  return
+    SK_CPU_MWAITXProbeSupported;
 }
 
 // The underlying API is only available on Windows 10, but SK still supports Windows 8.1, so load this function at runtime (if available)
