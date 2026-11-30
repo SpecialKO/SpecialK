@@ -688,9 +688,13 @@ SK_VK_EnumerateDeviceExtensionProperties (
 
       if (! config.nvidia.dlss.allow_flip_metering)
       {
-        // Erase this extension by duplicating the prior extension...
+        // Erase this extension by moving the last extension into its place...
         if (strcmp (property->extensionName, "VK_NV_present_metering") == 0)
-        {   memcpy (property, (property + (*pPropertyCount)-- - 1), sizeof (VkExtensionProperties));
+        {
+          *property = pProperties [--(*pPropertyCount)];
+
+          // The extension that was just moved here has not been checked yet
+          --i;
 
           SK_RunOnce (
             SK_LOGi0 (
