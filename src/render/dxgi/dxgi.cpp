@@ -7510,6 +7510,23 @@ _In_opt_       IDXGIOutput                     *pRestrictToOutput,
     {
       const uint8_t                                                 x = 1;
       (*ppSwapChain)->SetPrivateData (SKID_DXGI_DummySwapChain, 1, &x);
+
+      // A dummy window may be the first thing NVIDIA's driver creates a Vulkan/D3D12
+      //   SwapChain for (i.e. GLFW + Zink), D3D12 interop must be disabled before the
+      //     game's actual window gets its SwapChain.
+      if (pStreamlineFactory.p == nullptr && !bAMDOpenGLInterop)
+      {
+        SK_ComQIPtr <ID3D12CommandQueue>
+            pDummyCmdQueue (pDevice);
+        if (pDummyCmdQueue.p != nullptr)
+        {
+          bool nvoglv_caller  = SK_IsModuleInCallstack (SK_GetModuleHandleW (SK_RunLHIfBitness (64, L"nvoglv64", L"nvoglv")));
+          bool vulkan1_caller = SK_IsModuleInCallstack (SK_GetModuleHandleW (L"vulkan-1"));
+
+          if (nvoglv_caller || vulkan1_caller)
+            SK_NV_DisableVulkanOn12Interop ();
+        }
+      }
     }
 
     return ret;
