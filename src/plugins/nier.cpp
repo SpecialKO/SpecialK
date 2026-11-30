@@ -94,6 +94,7 @@ struct far_game_state_s
 
   int    present_rate = 1;     // VSYNC
   bool   fast_loading = false; // Limiter's suspended to make loads faster
+  bool   time_scaled  = false; // The game's time scale was changed, and must be put back
   bool   capped       = true;  // Actual state of limiter
   bool   enforce_cap  = true;  // User's current preference
   bool   patchable    = false; // True only if the memory addresses can be validated
@@ -902,6 +903,17 @@ SK_FAR_EndFrameEx (BOOL bWaitOnFail)
 
         *game_state.pTimeScale =
               scale;
+
+        game_state.time_scaled = true;
+      }
+
+      // The game never resets this by itself, and at 60 FPS the scale
+      //   for a higher framerate would leave it in slow-motion.
+      else if (game_state.time_scaled)
+      {
+        *game_state.pTimeScale = 1.0f;
+
+        game_state.time_scaled = false;
       }
     }
 
