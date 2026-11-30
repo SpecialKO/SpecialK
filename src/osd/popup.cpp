@@ -530,6 +530,59 @@ SK_ImGui_CreateNotificationEx ( const char* szID,
   return true;
 }
 
+// For use by other modules, from any thread. Only ever pushes to the queue, which is the
+//   one operation that cannot get in the way of the thread that draws notifications.
+//
+//  * Text is UTF-8; a notification replaces an earlier one that has the same id.
+//
+//  Returns 1 if it will be shown, -1 if the user has silenced notifications (it is not
+//    queued then), and 0 if the parameters are invalid.
+int
+__stdcall
+SKX_CreateNotification ( const char* szID,    int   iType,
+                         const char* szTitle, const char* szText,
+                              DWORD  dwMilliseconds )
+{
+  if ( szID   == nullptr || *szID   == '\0' ||
+       szText == nullptr || *szText == '\0' || dwMilliseconds == 0 ||
+       iType  <  SK_ImGui_Toast::Success    ||
+       iType  >  SK_ImGui_Toast::Other )
+  {
+    return 0;
+  }
+
+  if (config.notifications.silent)
+    return -1;
+
+  SK_ImGui_Toast toast;
+
+  toast.id       = szID;
+  toast.caption  = szText;
+  toast.type     = static_cast <SK_ImGui_Toast::Type> (iType);
+  toast.duration = dwMilliseconds;
+  toast.inserted = SK::ControlPanel::current_time;
+  toast.stage    = SK_ImGui_Toast::FadeIn;
+
+  int flags =
+    SK_ImGui_Toast::UseDuration | SK_ImGui_Toast::ShowCaption |
+    SK_ImGui_Toast::ShowNewest  | SK_ImGui_Toast::DoNotSaveINI;
+
+  if (szTitle != nullptr && *szTitle != '\0')
+  {
+    toast.title = szTitle;
+    flags      |= SK_ImGui_Toast::ShowTitle;
+  }
+
+  toast.flags      = static_cast <SK_ImGui_Toast::Flags> (flags);
+  toast.icon.color = ImColor (SK_ImGui_GetToastColor (toast.type));
+  toast.icon.glyph =          SK_ImGui_GetToastIcon  (toast.type);
+
+  SK_ImGui_ShownNotificationIds.insert (toast.id);
+  SK_ImGui_Notifications.push          (toast);
+
+  return 1;
+}
+
 void
 SK_ImGui_UnsilenceNotifications (void)
 {
