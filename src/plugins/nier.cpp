@@ -114,7 +114,10 @@ struct far_game_state_s
 
   // Newer builds also set the loading flag while the menu is open, the first time
   //   it is opened after a load, and that is not a loading screen.
-  bool isFastLoadable (void) { return isLoading () && (! (isNewBuild () && isInMenu ())); }
+  //
+  //  * The menu also stays open while returning from the game to the main menu,
+  //      but then the world is already gone, and that is a loading screen.
+  bool isFastLoadable (void) { return isLoading () && (! (isNewBuild () && isInMenu () && (! isOutsideWorld ()))); }
 
   // The main menu sets none of the other flags when it is opened for the first time,
   //   and menus do not tolerate an uncapped framerate.
@@ -888,7 +891,7 @@ SK_FAR_EndFrameEx (BOOL bWaitOnFail)
           rb.frame_delta.getDeltaTime ();
 
         float scale =
-            game_state.isInMenu () ?
+            game_state.isInMenu () && (! game_state.fast_loading) ?
                               1.0f : static_cast <float>
                                        ( static_cast <double> (llDeltaTime) /
                                          static_cast <double> (llClockFreq) );
