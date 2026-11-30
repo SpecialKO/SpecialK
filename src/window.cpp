@@ -7385,6 +7385,7 @@ SK_Win32_IsDummyWindowClass (WNDCLASSEXW* pWindowClass)
     (!_wcsicmp (pWindowClass->lpszClassName, L"TempDirect3D11OverlayWindow"))           || // Steam version of Titan Quest
     (!_wcsicmp (pWindowClass->lpszClassName, L"TempWindowClass"))                       || // Some kind of snake oil app called smart game booster
     (!_wcsicmp (pWindowClass->lpszClassName, L"gpdcw"))                                 || // Unknown framework referring to itself as gp in SlashZero
+    (!_wcsicmp (pWindowClass->lpszClassName, L"GLFW3 Helper"))                          || // GLFW 3.4+ helper window
 
     // F' it, there's a pattern here, just ignore all dummies.
     ((*pWindowClass->lpszClassName == L'D'||
@@ -7416,6 +7417,20 @@ SK_Win32_IsDummyWindowClass (HWND hWndInstance)
 
   if (RealGetWindowClassW (hWndInstance, wszClassName, 127) > 0)
   {
+    // GLFW 3.3 and older use the same window class for their hidden helper
+    //   window and the game's actual window; only the title is different.
+    //
+    //  * WGL is initialized using the helper window, and Zink (OpenGL on Vulkan)
+    //      will create an actual SwapChain for it.
+    if (StrStrIW (wszClassName, L"GLFW") == wszClassName)
+    {
+      wchar_t                              wszTitle [32] = {};
+      InternalGetWindowText (hWndInstance, wszTitle, 31);
+
+      if (! wcscmp (wszTitle, L"GLFW message window"))
+        return true;
+    }
+
     wnd_class.cbSize = sizeof (WNDCLASSEXW);
 
     if (GetClassInfoExW (hInstance, wszClassName, &wnd_class))
