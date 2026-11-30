@@ -323,12 +323,9 @@ SK_ImGui_DismissNotification (const char* szID)
 
   std::vector <SK_ImGui_Toast> notifications;
 
-  while (! SK_ImGui_Notifications.empty ())
+  SK_ImGui_Toast                          toast;
+  while (SK_ImGui_Notifications.try_pop (toast))
   {
-    SK_ImGui_Toast                           toast;
-    while (! SK_ImGui_Notifications.try_pop (toast))
-      ;
-
     notifications.emplace_back (std::move (toast));
   }
 
@@ -454,6 +451,15 @@ SK_ImGui_CreateNotificationEx ( const char* szID,
       config.utility.save_async ();
   }
 
+  // No INI settings for this notification, use the caller's duration as-is.
+  //
+  //  * INFINITE is left at 0: Callers (e.g. Platform.Pause, battery charge) re-create
+  //      these for as long as they apply, and may never dismiss the last one.
+  else if (dwMilliseconds != INFINITE)
+  {
+    toast.duration = dwMilliseconds;
+  }
+
   toast.inserted   = SK::ControlPanel::current_time;
   toast.type       = type;
   toast.flags      = (SK_ImGui_Toast::Flags)flags;
@@ -495,12 +501,9 @@ SK_ImGui_CreateNotificationEx ( const char* szID,
       {
         std::vector <SK_ImGui_Toast> notifications;
 
-        while (! SK_ImGui_Notifications.empty ())
+        SK_ImGui_Toast                          existing_toast;
+        while (SK_ImGui_Notifications.try_pop (existing_toast))
         {
-          SK_ImGui_Toast                           existing_toast;
-          while (! SK_ImGui_Notifications.try_pop (existing_toast))
-            ;
-
           notifications.emplace_back (std::move (existing_toast));
         }
 
@@ -536,12 +539,9 @@ SK_ImGui_UnsilenceNotifications (void)
   std::vector <SK_ImGui_Toast> regular_notifications;
   std::vector <SK_ImGui_Toast> unsilenced_notifications;
 
-  while (! SK_ImGui_Notifications.empty ())
+  SK_ImGui_Toast                          toast;
+  while (SK_ImGui_Notifications.try_pop (toast))
   {
-    SK_ImGui_Toast                           toast;
-    while (! SK_ImGui_Notifications.try_pop (toast))
-      ;
-
     if (! (toast.flags & SK_ImGui_Toast::Silenced))
     {
       regular_notifications.emplace_back (std::move (toast));
@@ -581,13 +581,10 @@ SK_ImGui_DrawNotifications (void)
 
   std::vector <SK_ImGui_Toast> notifications;
 
-  while (! SK_ImGui_Notifications.empty ())
+  SK_ImGui_Toast                          queued_toast;
+  while (SK_ImGui_Notifications.try_pop (queued_toast))
   {
-    SK_ImGui_Toast                           toast;
-    while (! SK_ImGui_Notifications.try_pop (toast))
-      ;
-
-    notifications.emplace_back (std::move (toast));
+    notifications.emplace_back (std::move (queued_toast));
   }
 
   float fHeight = 0.0F;
