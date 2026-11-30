@@ -1742,10 +1742,13 @@ D3D12GraphicsCommandList_CopyResource_Detour (
   // Handle scenarios where user changes HDR override mid-game
   static bool had_hdr_override = false;
 
+  // The SDR 10-bpc override also changes the SwapChain's format, engines that
+  //   copy an 8-bpc image to the SwapChain (i.e. Minecraft) need help there too.
   const bool bMayNeedCopyAssist =
     dst_desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
-      ( __SK_HDR_16BitSwap ||
-        __SK_HDR_10BitSwap ||
+      ( __SK_HDR_16BitSwap               ||
+        __SK_HDR_10BitSwap               ||
+        config.render.output.force_10bpc ||
           had_hdr_override );
 
   if (! bMayNeedCopyAssist)
@@ -2228,9 +2231,11 @@ SK_D3D12_HDR_CopyBuffer ( ID3D12GraphicsCommandList *pCommandList,
   auto& hBufferCopy = stagingFrame.hdr.hBufferCopy;
   auto& pCopyHeap   = _d3d12_rbk->descriptorHeaps.pHDR_CopyAssist_SRV;
 
-  // Disable zero-copy fast-path if ReShade is in use
+  // Disable zero-copy fast-path if ReShade is in use, or if SK is not performing
+  //   HDR processing (SDR 10-bpc), because the fast-path implies HDR processing.
   const bool skippable = 
 #ifdef SK_D3D12_ALLOW_SKIP_HDR_COPY
+    (__SK_HDR_16BitSwap || __SK_HDR_10BitSwap) &&
     (! config.reshade.is_addon) && (config.render.dxgi.allow_d3d12_footguns);
 #else
     false;
