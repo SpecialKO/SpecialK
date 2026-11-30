@@ -92,6 +92,15 @@ SK_Input_ClassifyRawInput ( HRAWINPUT lParam, bool& mouse,
                                               bool& keyboard,
                                               bool& gamepad );
 
+// Track the mouse buttons that the game knows are pressed because of Raw Input
+//
+//   If an event must be blocked, the game still needs to be told about buttons
+//     that were released or they are stuck until they are pressed again.
+//
+void   SK_RawInput_TrackMouseButtons    (const RAWMOUSE& mouse)                        noexcept;
+USHORT SK_RawInput_GetMouseReleases     (const RAWMOUSE& mouse)                        noexcept;
+void   SK_RawInput_KeepMouseReleases    (      RAWMOUSE& mouse, USHORT usReleased)     noexcept;
+bool   SK_RawInput_IsMouseReleaseNeeded (HRAWINPUT hRawInput)                          noexcept;
 
 bool SK_Input_IsGameUsingLowLevelKeyboardHooks (void);
 bool SK_Input_IsGameUsingLowLevelMouseHooks    (void);
