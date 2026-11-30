@@ -86,13 +86,21 @@ struct far_game_state_s
 
   float* pHUDOpacity  = nullptr;
 
+  // Steam 2021+ only; nullptr if the address could not be verified
+  float* pTimeScale     = nullptr;
+  DWORD* pCursorVisible = nullptr;
+  DWORD* pWorldActive   = nullptr; // Newer builds only
+  void** ppHacking      = nullptr;
+
   int    present_rate = 1;     // VSYNC
   bool   fast_loading = false; // Limiter's suspended to make loads faster
+  bool   time_scaled  = false; // The game's time scale was changed, and must be put back
   bool   capped       = true;  // Actual state of limiter
   bool   enforce_cap  = true;  // User's current preference
   bool   patchable    = false; // True only if the memory addresses can be validated
   bool   bSteam       = false;
   bool   bSteam2021   = false;
+  bool   bLegacy2021  = false; // The build that the hard-coded addresses are for
 
   bool isInMenu   (void) { return ( pMenu      != nullptr && (*pMenu      & 0x1) != 0 ); }
   bool isLoading  (void) { return ( pLoading   != nullptr && (*pLoading   & 0x1) != 0 ); }
@@ -102,6 +110,20 @@ struct far_game_state_s
     }
   bool isShorting (void) { return ( pShortcuts != nullptr && (*pShortcuts & 0x1) != 0 ); }
 
+  // Is the executable newer than the one the hard-coded 2021 addresses are for?
+  bool isNewBuild (void) const { return isSteam2021 () && (! bLegacy2021); }
+
+  // Newer builds also set the loading flag while the menu is open, the first time
+  //   it is opened after a load, and that is not a loading screen.
+  //
+  //  * The menu also stays open while returning from the game to the main menu,
+  //      but then the world is already gone, and that is a loading screen.
+  bool isFastLoadable (void) { return isLoading () && (! (isNewBuild () && isInMenu () && (! isOutsideWorld ()))); }
+
+  // The main menu sets none of the other flags when it is opened for the first time,
+  //   and menus do not tolerate an uncapped framerate.
+  bool isOutsideWorld (void) { return isNewBuild () && pWorldActive != nullptr && *pWorldActive == 0; }
+
   bool needFPSCap (void) {
     if (! patchable)
       return true;
@@ -110,25 +132,25 @@ struct far_game_state_s
       return true;
 
     __try {
-      if (__FAR_FastLoads && isLoading ())
+      if (__FAR_FastLoads && isFastLoadable ())
       {
         return false;
       }
 
+      if (isOutsideWorld ())
+        return true;
+
       if (game_state.isSteam2021 ())
       {
-        DWORD* pCursorVisible =
-          (DWORD *)(uiBaseAddr + 0x0F82E38);
-
-        void **ppHacking =
-          (void **)(uiBaseAddr + 0x0176D480);
-
-        pHacking =
-          (DWORD *)*ppHacking + 0x4B;
+        if (ppHacking != nullptr)
+        {
+          pHacking =
+            (DWORD *)*ppHacking + 0x4B;
+        }
 
         __try
         {
-          if (*pCursorVisible || isHacking ())
+          if ((pCursorVisible != nullptr && *pCursorVisible) || isHacking ())
             return true;
         }
 
@@ -320,7 +342,8 @@ struct far_lod_patch_s {
 
   static bool init (void)
   {
-    if (! game_state.isSteam2021 ())
+    // These addresses are only valid in one build of the game
+    if (! (game_state.isSteam2021 () && game_state.bLegacy2021))
       return false;
 
     void *pHookTarget        = (void *)(game_state.uiBaseAddr +        HookAddr);
@@ -537,7 +560,7 @@ SK_FAR_CreateBuffer (
                          lights,
              sizeof (far_light_volume_s) * __FAR_GlobalIllumWorkGroupSize );
 
-        if (game_state.isSteam () || game_state.isSteam2021 ())
+        if (far_cam.pCamera != nullptr && (game_state.isSteam () || game_state.isSteam2021 ()))
         {
           // This code is bloody ugly, but it works ;)
           for (UINT i = 0; i < std::min (__FAR_GlobalIllumWorkGroupSize, 128U); i++)
@@ -853,7 +876,7 @@ SK_FAR_EndFrameEx (BOOL bWaitOnFail)
 
     if (game_state.isSteam2021 ())
     {
-      if (far_uncap_fps->get_value ())
+      if (far_uncap_fps->get_value () && game_state.pTimeScale != nullptr)
       {
         static constexpr auto
           NIER_INTERNAL_FPS = 60;
@@ -869,7 +892,7 @@ SK_FAR_EndFrameEx (BOOL bWaitOnFail)
           rb.frame_delta.getDeltaTime ();
 
         float scale =
-            game_state.isInMenu () ?
+            game_state.isInMenu () && (! game_state.fast_loading) ?
                               1.0f : static_cast <float>
                                        ( static_cast <double> (llDeltaTime) /
                                          static_cast <double> (llClockFreq) );
@@ -878,11 +901,19 @@ SK_FAR_EndFrameEx (BOOL bWaitOnFail)
         if (scale >= 1.075f)
             scale  = 1.0f;
 
-        float *fTimeScale =
-          (float *)(game_state.uiBaseAddr + 0x1029F88);
-
-        *fTimeScale =
+        *game_state.pTimeScale =
               scale;
+
+        game_state.time_scaled = true;
+      }
+
+      // The game never resets this by itself, and at 60 FPS the scale
+      //   for a higher framerate would leave it in slow-motion.
+      else if (game_state.time_scaled)
+      {
+        *game_state.pTimeScale = 1.0f;
+
+        game_state.time_scaled = false;
       }
     }
 
@@ -892,7 +923,7 @@ SK_FAR_EndFrameEx (BOOL bWaitOnFail)
       auto pLimiter =
         SK::Framerate::GetLimiter (SK_GetCurrentRenderBackend ().swapchain.p);
 
-      if (game_state.isLoading ())
+      if (game_state.isFastLoadable ())
       {
         if (! game_state.fast_loading)
         {
@@ -947,7 +978,7 @@ SK_FAR_EndFrameEx (BOOL bWaitOnFail)
 
   XINPUT_STATE state = { };
 
-  if (__FAR_Freelook && SK_XInput_PollController (0, &state))
+  if (__FAR_Freelook && far_cam.pCamera != nullptr && SK_XInput_PollController (0, &state))
   {
     float LX   = state.Gamepad.sThumbLX;
     float LY   = state.Gamepad.sThumbLY;
@@ -1175,7 +1206,9 @@ SK_FAR_PresentFirstFrame (IUnknown* pSwapChain, UINT SyncInterval, UINT Flags)
 
     bool busy_wait = true;// far_limiter_busy->get_value ();
 
+    // Removing the limiter without a working time scale would fast-forward the game
     game_state.patchable =
+      (! game_state.isSteam2021 () || game_state.pTimeScale != nullptr) &&
       SK_FAR_SetLimiterWait ( busy_wait ? SK_FAR_WaitBehavior::Busy :
                                           SK_FAR_WaitBehavior::Sleep );
 
@@ -2504,6 +2537,7 @@ SK_FAR_PlugInCfg (void)
 
       ImGui::Separator ();
 
+      if (far_cam.pCamera != nullptr)
       ImGui::Text ( "Origin: (%.3f, %.3f, %.3f) - Look: (%.3f,%.3f,%.3f",
                       ((float *)far_cam.pCamera)[0], ((float *)far_cam.pCamera)[1], ((float *)far_cam.pCamera)[2],
                       ((float *)far_cam.pLook)[0],   ((float *)far_cam.pLook)[1],   ((float *)far_cam.pLook)[2] );
@@ -2702,27 +2736,200 @@ void far_game_state_s::initForSteam2021 (void)
       SK_Debug_GetImageBaseAddr ()
     );
 
-  // NieRAutomata.exe+278FE9   -    mov [NieRAutomata.exe+0F82E38],ebx      ; Mouse Cursor Vis
+  // The game's code; adjacent regions are merged, a pattern may cross them.
+  std::vector <std::pair <const uint8_t*, const uint8_t*>> code;
 
-  // NieRAutomata.exe+8BEB8D - C7 83 E4010000 01000000 - mov [rbx+000001E4],00000001 { 1 }  ; Enter Menu
-  // NieRAutomata.exe+8CC7BA - 89 73 4C                - mov [rbx+4C],esi                   ; Leave Menu
-  pMenu      = reinterpret_cast <DWORD *> (uiBaseAddr + 0x0F68CD4);
-                                                      //  ^^^ Menu (whether gamepad or mouse)
+  const auto* const pImage    = reinterpret_cast <const uint8_t *> (uiBaseAddr);
+  const auto* const pNtHdr    = reinterpret_cast <const IMAGE_NT_HEADERS *> (
+    pImage + reinterpret_cast <const IMAGE_DOS_HEADER *> (pImage)->e_lfanew );
+  const auto* const pImageEnd = pImage + pNtHdr->OptionalHeader.SizeOfImage;
 
-  // NieRAutomata.exe+35CD68   -    mov [NieRAutomata.exe+100D410],00000001 ; Load Start
-  // NieRAutomata.exe+3F3056   -    mov [NieRAutomata.exe+100D410],ebx      ; Load End
-  pLoading   = reinterpret_cast <DWORD *> (uiBaseAddr + 0x100D410);
-  pLoading2  = reinterpret_cast <DWORD *> (uiBaseAddr + 0x1251180);
+  MEMORY_BASIC_INFORMATION mbi = { };
 
-  // Cutscne
-  pHacking   = nullptr;
+  for ( const uint8_t* it = pImage ; it < pImageEnd && VirtualQuery (it, &mbi, sizeof (mbi)) ; )
+  {
+    const uint8_t* next =
+      std::min (static_cast <const uint8_t *> (mbi.BaseAddress) + mbi.RegionSize, pImageEnd);
 
-  // Shortcut
-  //NieRAutomata.exe+7521E9 - E8 92570A00           - call NieRAutomata.exe+7F7980
-  //NieRAutomata.exe+7521EE - 89 05 6C758D00        - mov [NieRAutomata.exe+1029760],eax { (0) }
-  pShortcuts = reinterpret_cast <DWORD *> (uiBaseAddr + 0x1029760);
+    if ( mbi.State == MEM_COMMIT && (mbi.Protect & PAGE_GUARD) == 0 &&
+         (mbi.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) )
+    {
+      if ((! code.empty ()) && code.back ().second == it)
+                               code.back ().second  = next;
+      else
+        code.emplace_back (it, next);
+    }
 
-  far_cam.pCamera = reinterpret_cast <vec3_t *> (uiBaseAddr + 0x1020960);
-  far_cam.pLook   = reinterpret_cast <vec3_t *> (uiBaseAddr + 0x1020970);
-  far_cam.pRoll   = reinterpret_cast <float  *> (uiBaseAddr + 0x10209A8);
+    it = next;
+  }
+
+  // Data referenced by an instruction: RIP-relative displacement at disp_offset,
+  //   relative to the end of the instruction at end_offset.
+  //
+  //  Returns nullptr unless exactly one match exists in the game's code.
+  //
+  //  This does not use SK_ScanAlignedEx (...), because it is much too slow to call
+  //    this often: until the plug-in is initialized, DXGI is not hooked, and the
+  //      game would finish creating its SwapChain before that.
+  auto resolveRef = [&] ( const std::vector <int>& pattern,
+                          size_t disp_offset, size_t end_offset ) -> uint8_t*
+  {
+    const uint8_t* match = nullptr;
+    const int*     bytes = pattern.data ();
+    const size_t   len   = pattern.size ();
+
+    // No pattern begins with a wildcard, but some end with one
+    size_t tail = len - 1;
+
+    while (bytes [tail] < 0)
+                --tail;
+
+    const auto first_byte = static_cast <uint8_t> (bytes [   0]);
+    const auto  tail_byte = static_cast <uint8_t> (bytes [tail]);
+
+    for (const auto& [begin, end] : code)
+    {
+      if (static_cast <size_t> (end - begin) < len)
+        continue;
+
+      for (const uint8_t *it = begin, *last = end - len ; it <= last ; ++it)
+      {
+        // Both at once, the first byte alone is too common to predict
+        if ((it [0] ^ first_byte) | (it [tail] ^ tail_byte))
+          continue;
+
+        size_t idx = 1;
+
+        while (idx < len && (bytes [idx] < 0 || bytes [idx] == it [idx]))
+             ++idx;
+
+        if (idx < len)
+          continue;
+
+        if (match != nullptr)
+          return nullptr;
+
+        match = it;
+      }
+    }
+
+    if (match == nullptr)
+      return nullptr;
+
+    int32_t disp = 0;
+    memcpy (&disp, match + disp_offset, sizeof (disp));
+
+    return const_cast <uint8_t *> (match) + end_offset + disp;
+  };
+
+  // Is this the build the hard-coded addresses are for?
+  //
+  //  NieRAutomata.exe+35CD68 - C7 05 [100D410] 01000000 ; Load Start
+  {
+    const uint8_t* pLoadStart =
+      reinterpret_cast <uint8_t *> (uiBaseAddr + 0x35CD68);
+
+    static constexpr int32_t disp = 0x100D410 - (0x35CD68 + 10);
+
+    uint8_t expected [10] = { 0xC7, 0x05, 0, 0, 0, 0, 0x01, 0, 0, 0 };
+    memcpy (expected + 2, &disp, sizeof (disp));
+
+    bLegacy2021 =
+      ( memcmp (pLoadStart, expected, sizeof (expected)) == 0 );
+  }
+
+  if (bLegacy2021)
+  {
+    // NieRAutomata.exe+278FE9   -    mov [NieRAutomata.exe+0F82E38],ebx      ; Mouse Cursor Vis
+    pCursorVisible = reinterpret_cast <DWORD *> (uiBaseAddr + 0x0F82E38);
+
+    // NieRAutomata.exe+8BEB8D - C7 83 E4010000 01000000 - mov [rbx+000001E4],00000001 { 1 }  ; Enter Menu
+    // NieRAutomata.exe+8CC7BA - 89 73 4C                - mov [rbx+4C],esi                   ; Leave Menu
+    pMenu          = reinterpret_cast <DWORD *> (uiBaseAddr + 0x0F68CD4);
+                                                          //  ^^^ Menu (whether gamepad or mouse)
+
+    // NieRAutomata.exe+35CD68   -    mov [NieRAutomata.exe+100D410],00000001 ; Load Start
+    // NieRAutomata.exe+3F3056   -    mov [NieRAutomata.exe+100D410],ebx      ; Load End
+    pLoading       = reinterpret_cast <DWORD *> (uiBaseAddr + 0x100D410);
+    pLoading2      = reinterpret_cast <DWORD *> (uiBaseAddr + 0x1251180);
+
+    // Shortcut
+    //NieRAutomata.exe+7521E9 - E8 92570A00           - call NieRAutomata.exe+7F7980
+    //NieRAutomata.exe+7521EE - 89 05 6C758D00        - mov [NieRAutomata.exe+1029760],eax { (0) }
+    pShortcuts     = reinterpret_cast <DWORD *> (uiBaseAddr + 0x1029760);
+
+    ppHacking      = reinterpret_cast <void **> (uiBaseAddr + 0x176D480);
+    pTimeScale     = reinterpret_cast <float *> (uiBaseAddr + 0x1029F88);
+
+    far_cam.pCamera = reinterpret_cast <vec3_t *> (uiBaseAddr + 0x1020960);
+    far_cam.pLook   = reinterpret_cast <vec3_t *> (uiBaseAddr + 0x1020970);
+    far_cam.pRoll   = reinterpret_cast <float  *> (uiBaseAddr + 0x10209A8);
+  }
+
+  else
+  {
+    constexpr int X = -1; // Wildcard
+
+    // Object that scales game time, the factor for the main clock is at +68h
+    //   mov eax,[flags] | lea rcx,[object] | xor edx,edx | and eax,50000000h | cmp eax,50000000h
+    uint8_t* pTimer =
+      resolveRef ({ 0x8B, 0x05, X, X, X, X, 0x48, 0x8D, 0x0D, X, X, X, X, 0x33, 0xD2,
+                    0x25, 0x00, 0x00, 0x00, 0x50, 0x3D, 0x00, 0x00, 0x00, 0x50 }, 9, 13);
+
+    // mov [loading],ebx | mov [...],ebx | mov [rbp-30h],rdi | test rcx,rcx | je  ; Load End
+    uint8_t* pLoad =
+      resolveRef ({ 0x89, 0x1D, X, X, X, X, 0x89, 0x1D, X, X, X, X, 0x48, 0x89, 0x7D, 0xD0,
+                    0x48, 0x85, 0xC9, 0x74 }, 2, 6);
+
+    // call | mov [shortcuts],eax | mov ecx,[...]
+    uint8_t* pShort =
+      resolveRef ({ 0xE8, X, X, X, X, 0x89, 0x05, X, X, X, X, 0x8B, 0x0D, X, X, X, X }, 7, 11);
+
+    // mov [cursor visible],ebx | mov eax,[...] | movss xmm8+,...
+    uint8_t* pCursor =
+      resolveRef ({ 0x89, 0x1D, X, X, X, X, 0x8B, 0x05, X, X, X, X, 0xF3, 0x44, 0x0F, 0x10 }, 2, 6);
+
+    // cmp [world active],0 | movsxd rbx,ecx | jne | mov [rsp+34h],edx | lea rcx,[rsp+20h] | mov rdx,r8
+    uint8_t* pWorld =
+      resolveRef ({ 0x83, 0x3D, X, X, X, X, 0x00, 0x48, 0x63, 0xD9, 0x75, 0x64, 0x89, 0x54,
+                    0x24, 0x34, 0x48, 0x8D, 0x4C, 0x24, 0x20, 0x49, 0x8B, 0xD0 }, 2, 7);
+
+    // lea r8,[camera] | lea rdx,[look] | lea rcx,[rsp+40h] | call | xorps xmm3,xmm3
+    uint8_t* pCam =
+      resolveRef ({ 0x4C, 0x8D, 0x05, X, X, X, X, 0x48, 0x8D, 0x15, X, X, X, X, 0x48, 0x8D,
+                    0x4C, 0x24, 0x40, 0xE8, X, X, X, X, 0x0F, 0x57, 0xDB }, 3, 7);
+
+    // Menu object, its state is at +1E4h (verified by watching it while pausing)
+    //   lea rcx,[object] | call | mov edx,[rbx+4] | cmp edx,500h
+    uint8_t* pMenuObj =
+      resolveRef ({ 0x48, 0x8D, 0x0D, X, X, X, X, 0xE8, X, X, X, X, 0x8B, 0x53, 0x04,
+                    0x81, 0xFA, 0x00, 0x05, 0x00, 0x00 }, 3, 7);
+
+    pMenu          = pMenuObj != nullptr ? reinterpret_cast <DWORD *> (pMenuObj + 0x1E4) : nullptr;
+    pTimeScale     = pTimer != nullptr ? reinterpret_cast <float *> (pTimer + 0x68) : nullptr;
+    pLoading       = reinterpret_cast <DWORD *> (pLoad);
+    pShortcuts     = reinterpret_cast <DWORD *> (pShort);
+    pCursorVisible = reinterpret_cast <DWORD *> (pCursor);
+    pWorldActive   = reinterpret_cast <DWORD *> (pWorld);
+
+    far_cam.pCamera = reinterpret_cast <vec3_t *> (pCam);
+    far_cam.pLook   = pCam != nullptr ? reinterpret_cast <vec3_t *> (pCam + 0x10) : nullptr;
+    far_cam.pRoll   = pCam != nullptr ? reinterpret_cast <float  *> (pCam + 0x48) : nullptr;
+
+    // Not known for newer builds: hacking minigame and the LOD patch
+    ppHacking = nullptr;
+  }
+
+  // Cutscene
+  pHacking = nullptr;
+
+  auto rva = [&](const void* ptr) -> uintptr_t
+  {
+    return ptr != nullptr ? reinterpret_cast <uintptr_t> (ptr) - uiBaseAddr : 0;
+  };
+
+  dll_log->Log ( L"[ FARState ]  Executable: %s; Time Scale: %08zX, Menu: %08zX, Loading: %08zX, Shortcuts: %08zX, Cursor: %08zX, World: %08zX, Camera: %08zX",
+                   bLegacy2021 ? L"2021" : L"newer than 2021",
+                     rva (pTimeScale),     rva (pMenu),    rva (pLoading), rva (pShortcuts),
+                     rva (pCursorVisible), rva (pWorldActive), rva (far_cam.pCamera) );
 }
