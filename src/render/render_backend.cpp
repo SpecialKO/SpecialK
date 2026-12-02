@@ -729,6 +729,11 @@ struct SK_VK_DeviceState {
   bool fse          = false; // VK_EXT_full_screen_exclusive
 };
 
+// The instance has what VK_EXT_full_screen_exclusive needs on the device:
+//   VK_KHR_surface, VK_KHR_get_surface_capabilities2 and physical device
+//     properties2 (Vulkan 1.1 or VK_KHR_get_physical_device_properties2).
+static bool SK_VK_InstanceSupportsFSE = false;
+
 static SRWLOCK                                          SK_VK_DeviceStateLock = SRWLOCK_INIT;
 static std::unordered_map <VkDevice, SK_VK_DeviceState> SK_VK_DeviceStates;
 
@@ -760,13 +765,20 @@ SK_VK_GetDeviceState (VkDevice device)
 static volatile LONG     SK_VK_GameUsesPresentIds  = FALSE;
 static volatile uint64_t SK_VK_LastNativePresentId = 0;
 
+// Id of the last present SK instrumented. VkPresentIdKHR requires the ids
+//   sent for a swapchain to be strictly increasing, which SK_GetFramesDrawn
+//     is not (it does not advance on every Vulkan present).
+static volatile uint64_t SK_VK_LastPresentId       = 0;
+
+// The id of the present that the work currently being recorded or submitted
+//   belongs to (i.e. the next one).
 static uint64_t
 SK_VK_GetSubmissionPresentId (void)
 {
   if (ReadAcquire (&SK_VK_GameUsesPresentIds) != FALSE)
     return ReadULong64Acquire (&SK_VK_LastNativePresentId) + 1;
 
-  return SK_GetFramesDrawn ();
+  return ReadULong64Acquire (&SK_VK_LastPresentId) + 1;
 }
 
 VkResult
@@ -1050,10 +1062,12 @@ SK_VK_CreateDevice (
     state.present_id && state.timeline &&
     _EnableExtension (VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
 
-  // SK does not add this one (it also needs instance extensions), it can only
-  //   use it if the game enabled it.
+  // SK disallows Fullscreen Exclusive through this extension; SK_VK_CreateInstance
+  //   added the instance extensions it depends on if the game did not.
   state.fse =
-    _HasName (app_extns, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
+    _HasName (app_extns, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME) ||
+    ( swapchain && SK_VK_InstanceSupportsFSE &&
+      _EnableExtension (VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME) );
 
   _CreateInfo.ppEnabledExtensionNames =                         extns.data ();
   _CreateInfo.enabledExtensionCount   = static_cast <uint32_t> (extns.size ());
@@ -1091,6 +1105,8 @@ SK_VK_CreateDevice (
       (pTimeline != nullptr && pTimeline->timelineSemaphore == VK_TRUE);
     state.low_latency2 =
       _HasName (app_extns, VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+    state.fse =
+      _HasName (app_extns, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
   }
 
   if (VK_SUCCESS == result)
@@ -1329,7 +1345,7 @@ SK_VK_BeginCommandBuffer(
     if (! bUseOldReflex)
     {
       const auto frame_id =
-        SK_GetFramesDrawn ();
+        SK_VK_GetSubmissionPresentId ();
 
       auto last_batched_frame =
         ReadULong64Acquire (&renderbatch_frame);
@@ -1417,7 +1433,7 @@ SK_VK_QueueSubmit2 (
     if (! bUseOldReflex)
     {
       const auto frame_id =
-        SK_GetFramesDrawn ();
+        SK_VK_GetSubmissionPresentId ();
 
       auto last_batched_frame =
         ReadULong64Acquire (&renderbatch_frame);
@@ -1462,7 +1478,7 @@ SK_VK_QueueSubmit (
     if (! bUseOldReflex)
     {
       const auto frame_id =
-        SK_GetFramesDrawn ();
+        SK_VK_GetSubmissionPresentId ();
 
       auto last_batched_frame =
         ReadULong64Acquire (&renderbatch_frame);
@@ -1556,7 +1572,7 @@ SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
   auto             pBaseStruct  = (VkExtension *)&present_info;
   SK_VK_ChainPatch chain_patch;
 
-  uint64_t id = SK_GetFramesDrawn ();
+  uint64_t id = SK_VK_GetSubmissionPresentId ();
 
   auto pNativePresentId = (const VkPresentIdKHR *)
     pBaseStruct->getFirstInstanceOf (VK_STRUCTURE_TYPE_PRESENT_ID_KHR);
@@ -1630,6 +1646,10 @@ SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
     vkQueuePresentKHR_Original (queue, &present_info);
 
   chain_patch.restore ();
+
+  // The next present gets a new id, whether or not this one succeeded
+  if (pNativePresentId == nullptr)
+    WriteULong64Release (&SK_VK_LastPresentId, id);
 
   if (bUseOldReflex)
     return ret;
@@ -1725,8 +1745,100 @@ SK_VK_CreateInstance (
 
   SK_LOG_FIRST_CALL
 
-  auto result =
-    vkCreateInstance_Original (pCreateInfo, pAllocator, pInstance);
+  auto _HasName = [](const std::vector <const char*>& names, const char* name)
+  {
+    return std::any_of (names.cbegin (), names.cend (),
+      [&](const char* n) { return n != nullptr && strcmp (n, name) == 0; });
+  };
+
+  // SK disallows Fullscreen Exclusive with VK_EXT_full_screen_exclusive, which
+  //   needs these instance extensions; add the ones the game did not enable.
+  std::vector <const char*> extns;
+  bool                      can_fse = false;
+
+  if (pCreateInfo != nullptr)
+  {
+    extns.assign (
+      pCreateInfo->ppEnabledExtensionNames,
+      pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount
+    );
+
+    std::vector <VkExtensionProperties> supported_props;
+    std::vector <const char*>           supported;
+
+    auto vkEnumerateInstanceExtensionProperties_SK =
+      vkGetInstanceProcAddr_SK == nullptr ? nullptr :
+      (PFN_vkEnumerateInstanceExtensionProperties)vkGetInstanceProcAddr_SK (
+                        nullptr, "vkEnumerateInstanceExtensionProperties" );
+
+    uint32_t                                                                 count = 0;
+    if ( vkEnumerateInstanceExtensionProperties_SK != nullptr &&
+         vkEnumerateInstanceExtensionProperties_SK (nullptr, &count, nullptr) == VK_SUCCESS )
+    {
+      supported_props.resize (count);
+
+      if (vkEnumerateInstanceExtensionProperties_SK (nullptr, &count, supported_props.data ()) == VK_SUCCESS)
+      {
+        supported_props.resize (count);
+
+        for ( const auto& prop : supported_props )
+          supported.push_back (prop.extensionName);
+      }
+    }
+
+    auto _EnableExtension = [&](const char* name) -> bool
+    {
+      if (_HasName (extns, name))
+        return true;
+
+      if (! _HasName (supported, name))
+        return false;
+
+      extns.push_back (name);
+      return true;
+    };
+
+    const uint32_t api_version =
+      pCreateInfo->pApplicationInfo != nullptr ?
+      pCreateInfo->pApplicationInfo->apiVersion : VK_API_VERSION_1_0;
+
+    can_fse =
+      _HasName (extns, VK_KHR_SURFACE_EXTENSION_NAME) &&
+      ( VK_API_VERSION_MAJOR (api_version) > 1 || VK_API_VERSION_MINOR (api_version) >= 1 ||
+        _EnableExtension (VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) ) &&
+      _EnableExtension (VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+  }
+
+  VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+
+  if (can_fse && extns.size () != pCreateInfo->enabledExtensionCount)
+  {
+    VkInstanceCreateInfo _CreateInfo = *pCreateInfo;
+
+    _CreateInfo.ppEnabledExtensionNames =                         extns.data ();
+    _CreateInfo.enabledExtensionCount   = static_cast <uint32_t> (extns.size ());
+
+    result =
+      vkCreateInstance_Original (&_CreateInfo, pAllocator, pInstance);
+
+    if (VK_SUCCESS != result)
+    {
+      SK_LOGi0 (
+        L"vkCreateInstance (...) failed with SK's extensions (%d), retrying with "
+        L"the game's create info...", result );
+
+      can_fse = false;
+    }
+  }
+
+  if (VK_SUCCESS != result)
+  {
+    result =
+      vkCreateInstance_Original (pCreateInfo, pAllocator, pInstance);
+  }
+
+  if (VK_SUCCESS == result)
+    SK_VK_InstanceSupportsFSE = can_fse;
 
   if (VK_SUCCESS == result && pInstance != nullptr)
   {
