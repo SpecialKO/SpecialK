@@ -920,6 +920,16 @@ SK_VK_CreateSwapchainKHR (
            vkGetSemaphoreCounterValue_SK =
       (PFN_vkGetSemaphoreCounterValue)vkGetDeviceProcAddr_SK (device, "vkGetSemaphoreCounterValue");
 
+      // Devices created for Vulkan 1.0/1.1 only expose timeline semaphores through
+      //   VK_KHR_timeline_semaphore (which SK enables), so the core 1.2 names
+      //     resolve to nullptr and SK's Reflex sleep would never run.
+      if (vkWaitSemaphores_SK == nullptr)
+           vkWaitSemaphores_SK =
+      (PFN_vkWaitSemaphores)vkGetDeviceProcAddr_SK           (device, "vkWaitSemaphoresKHR"          );
+      if (vkGetSemaphoreCounterValue_SK == nullptr)
+           vkGetSemaphoreCounterValue_SK =
+      (PFN_vkGetSemaphoreCounterValue)vkGetDeviceProcAddr_SK (device, "vkGetSemaphoreCounterValueKHR");
+
       vkCreateSemaphore_SK (device, &create_info, nullptr, &SK_Reflex_VkSemaphore);
     }
 
@@ -1260,8 +1270,9 @@ SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
     SK_VK_SetLatencyMarker (marker, VK_LATENCY_MARKER_PRESENT_END_NV);
   }
 
-  if (VK_SUCCESS == ret && vkLatencySleepNV_Original != nullptr &&
-                           vkWaitSemaphores_SK       != nullptr && SK_Reflex_VkSemaphore != 0)
+  if (VK_SUCCESS == ret && vkLatencySleepNV_Original     != nullptr &&
+                           vkWaitSemaphores_SK           != nullptr &&
+                           vkGetSemaphoreCounterValue_SK != nullptr && SK_Reflex_VkSemaphore != 0)
   {
     if (SK_VK_HasLowLatency2)
     {
