@@ -11,12 +11,11 @@ namespace
   bool                show_value = true;
 }
 
-void hello_ini_load (HMODULE self)
+void hello_ini_load (const wchar_t* folder)
 {
   wchar_t path [MAX_PATH + 2] = { };
-  GetModuleFileNameW (self, path, MAX_PATH);
-  PathRemoveFileSpecW (path);
-  PathAppendW         (path, L"hello_plugin.ini");
+  wcsncpy_s   (path, MAX_PATH, folder, _TRUNCATE);
+  PathAppendW (path, L"hello_plugin.ini");
 
   ini  = SK_CreateINI (path);
   show = static_cast <sk::ParameterBool *> (g_ParameterFactory->create_parameter <bool> (L"Show the sample window"));

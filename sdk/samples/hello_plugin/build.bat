@@ -17,4 +17,5 @@ rem Special K's INI code: the compat headers first, then Special K's include fol
 cl %CFLAGS% /I"%SDK%\ini\compat" /I"%SDK%\include" /I"%SK_INCLUDE%" "%~dp0hello_ini.cpp" "%SDK%\ini\sk_ini.cpp" "%SDK%\ini\sk_ini_compat.cpp" || exit /b 1
 
 link /nologo /DLL /DEBUG /OPT:REF /DEF:"%~dp0hello_plugin.def" /OUT:"%OUT%\%DLL%" "%OUT%\*.obj" user32.lib || exit /b 1
+copy /y "%~dp0plugin.json" "%OUT%\" >nul || exit /b 1
 echo Built %OUT%\%DLL%

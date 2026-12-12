@@ -2,7 +2,7 @@
 #pragma once
 #include <Windows.h>
 
-void hello_ini_load            (HMODULE self);
+void hello_ini_load            (const wchar_t* folder);
 void hello_ini_save            (void);
 bool hello_ini_show_window     (void);
 void hello_ini_set_show_window (bool show);

@@ -7,13 +7,13 @@
 //  * a D3D11 draw counter
 //  * a setting kept in its own INI file (Special K's INI code, compiled in)
 //
-//  Load it from a game's Special K INI:
+//  build.bat puts plugin.json next to the DLL. Install the build folder as
+//    <Special K>\PlugIns\ThirdParty\HelloPlugIn\ (then turn it on for a game in
+//    the control panel), as <game's Special K config folder>\PlugIns\HelloPlugIn\,
+//    or list it as a development folder in a game's Special K INI:
 //
-//    [Import.HelloPlugIn]
-//    Architecture=x64          (or Win32)
-//    Role=PlugIn
-//    When=PlugIn
-//    Filename=<full path>\hello_plugin64.dll
+//    [PlugIns]
+//    DevFolders=<full path>\build\x64
 //
 
 #include <SpecialK/plugin_api.h>
@@ -160,13 +160,25 @@ BOOL SK_PLUGIN_CALL SKPlugIn_InitEx (HMODULE /*hSpecialK*/, const SK_PlugInAPI* 
 
   api->set_plugin_name (L"Hello Plug-In");
 
-  hello_ini_load (self);
+  // Where plugin.json is (the DLL itself runs from a copy); loaded through an
+  //   [Import.*] entry instead, the DLL's own folder
+  wchar_t folder [MAX_PATH] = { };
+
+  if (! api->get_path (SK_PATH_PLUGIN, folder, MAX_PATH))
+  {
+    GetModuleFileNameW (self, folder, MAX_PATH);
+
+    if (wchar_t* slash = wcsrchr (folder, L'\\'))
+      *slash = L'\0';
+  }
+
+  hello_ini_load (folder);
 
   uint32_t missing = 0;
   imgui = SK_ImGuiShim_Init (api, &missing);
 
-  log (L"Init (flags %x): ImGui %s, %u function(s) missing", flags,
-         imgui ? L"ready" : L"unavailable (struct layouts differ)", missing);
+  log (L"Init (flags %x): ImGui %s, %u function(s) missing; settings in %s", flags,
+         imgui ? L"ready" : L"unavailable (struct layouts differ)", missing, folder);
 
   api->register_cb (self, SK_PLUGIN_CB_END_FRAME,     reinterpret_cast <void *> (&OnEndFrame));
   api->register_cb (self, SK_PLUGIN_CB_DRAW_WINDOWS,  reinterpret_cast <void *> (&OnDrawWindows));

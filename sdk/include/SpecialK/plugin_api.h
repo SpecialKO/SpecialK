@@ -317,7 +317,10 @@ typedef enum SK_PathId {
   SK_PATH_CONFIG      = 0, // the game's Special K profile folder, ending in a backslash
   SK_PATH_HOST        = 1, // the game executable's folder, no trailing backslash
   SK_PATH_DOCUMENTS   = 2, // the user's Documents folder, no trailing backslash
-  SK_PATH_SCREENSHOTS = 3  // Special K's screenshot folder for this game
+  SK_PATH_SCREENSHOTS = 3, // Special K's screenshot folder for this game
+  SK_PATH_PLUGIN      = 4  // the calling plug-in's install folder (holding its plugin.json),
+                           //   no trailing backslash; it runs from a copy elsewhere.
+                           //   Fails for a plug-in loaded through an [Import.*] entry
 } SK_PathId;
 
 // imgui_wants_input flags
