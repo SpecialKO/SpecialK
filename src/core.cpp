@@ -4808,6 +4808,9 @@ SK_EndBufferSwap (HRESULT hr, IUnknown* device, SK_TLS* pTLS)
   //   end_frame_fns, which SK_D3D11_EndFrame and SK_D3D12_EndFrame run again.
   SK_PlugInAPI_EndFrame ();
 
+  // Plug-in reloads happen here, between two frames
+  SK_PlugInManager_EndFrame ();
+
 
   auto _FrameTick = [&](bool bWait = true) -> void
   {

@@ -249,6 +249,22 @@ SK_ImGui_DrawManagedPlugIns (void)
       ImGui::EndTooltip   ();
     }
 
+    if (p.status == SK_PlugInStatus::Loaded && p.live_reload)
+    {
+      ImGui::SameLine ();
+
+      ImGui::PushID (p.name.c_str ());
+
+      if (ImGui::SmallButton ("Reload"))
+        SK_PlugInManager_RequestReload (p.name);
+
+      ImGui::PopID ();
+
+      if (ImGui::IsItemHovered ())
+        ImGui::SetTooltip ("Swaps in a fresh copy of %ws at the end of this frame (generation %u now)",
+                             p.dll.c_str (), p.generation);
+    }
+
     // Updates: only for installed plug-ins with an update address
     if ( p.status != SK_PlugInStatus::Duplicate && p.kind != SK_PlugInFolder::Development &&
        ! p.update_url.empty () )
@@ -330,6 +346,14 @@ SK_ImGui_DrawManagedPlugIns (void)
       SK_PlugInManager_DevFolders ();
 
     ImGui::TextDisabled ("Folders holding a plugin.json and its DLL, for this game; they load before installed copies.");
+
+    bool reload = SK_PlugInManager_ReloadOnRebuild ();
+
+    if (ImGui::Checkbox ("Reload a plug-in when its DLL is rebuilt", &reload))
+      SK_PlugInManager_SetReloadOnRebuild (reload);
+
+    if (ImGui::IsItemHovered ())
+      ImGui::SetTooltip ("Only plug-ins whose plugin.json says \"live_reload\": true");
 
     for (size_t i = 0; i < folders.size (); ++i)
     {

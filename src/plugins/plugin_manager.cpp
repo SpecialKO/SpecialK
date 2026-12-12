@@ -50,6 +50,13 @@ namespace
 
     // The last stage loaded, -1 before the first: some stages are asked for often
     std::atomic <int>               stage_done = -1;
+
+    // Live reload: names asked for (under lock), and when development DLLs were last looked at
+    std::vector <std::wstring>      reload_queue;
+    std::atomic <bool>              reload_pending = false;
+    DWORD                           last_watch     = 0;
+    std::map <std::wstring, fs::file_time_type>
+                                    dev_dll_times; // by dll_path, as last loaded
   };
 
   manager_s& manager (void)
@@ -580,6 +587,9 @@ namespace
 
     remove_old_copies (p);
 
+    std::error_code ec;
+    manager ().dev_dll_times [p.dll_path] = fs::last_write_time (p.dll_path, ec);
+
     SK_ImGui_CreateNotification (
       "PlugIn.Load", SK_ImGui_Toast::Success,
         SK_WideCharToUTF8 (p.title).c_str (),
@@ -588,6 +598,280 @@ namespace
                   SK_ImGui_Toast::ShowCaption |
                   SK_ImGui_Toast::ShowTitle );
   }
+}
+
+namespace
+{
+  // At the end of a frame, with the manager's lock held
+  void reload (manager_s& m, SK_ManagedPlugIn& p)
+  {
+    if (p.status != SK_PlugInStatus::Loaded || p.hModule == nullptr)
+      return;
+
+    if (! p.live_reload)
+    {
+      SK_LOGs0 (__SK_SUBSYSTEM__, L"%ws does not allow live reload; restart the game", p.name.c_str ());
+      return;
+    }
+
+    // plugin.json as it is now (an update may have changed it)
+    SK_ManagedPlugIn fresh;
+    std::wstring     error;
+
+    if (! read_manifest (p.folder, p.kind, fresh, error) || _wcsicmp (fresh.name.c_str (), p.name.c_str ()) != 0 ||
+          fresh.api_major != SK_PLUGIN_API_MAJOR || fresh.api_minor > SK_PLUGIN_API_MINOR || ! fresh.live_reload)
+    {
+      SK_LOGs0 ( __SK_SUBSYSTEM__, L"Not reloading %ws: %ws", p.name.c_str (),
+                   ! error.empty () ? error.c_str () : L"its plugin.json now names another plug-in, API or no live reload" );
+      return;
+    }
+
+    if (fresh.dll.empty ())
+    {
+      SK_LOGs0 (__SK_SUBSYSTEM__, L"Not reloading %ws: plugin.json names no DLL for this architecture", p.name.c_str ());
+      return;
+    }
+
+    fresh.dll_path = (fs::path (fresh.folder) / fresh.dll).wstring ();
+
+    std::wstring shadow;
+
+    if (! make_shadow_copy (fresh, p.generation + 1, shadow, error))
+    {
+      SK_LOGs0 (__SK_SUBSYSTEM__, L"Not reloading %ws: %ws", p.name.c_str (), error.c_str ());
+      return;
+    }
+
+    SK_LOGs0 ( __SK_SUBSYSTEM__, L"Reloading %ws (generation %u)...",
+                 p.name.c_str (), p.generation + 1 );
+
+    // The old copy is not freed: see SK_PlugInManager_RequestReload
+    SK_PlugInAPI_ShutdownModule (p.hModule, SK_UNLOAD_RELOAD);
+
+    fresh.version     = SK_GetDLLVersionStr (fresh.dll_path.c_str ());
+    fresh.kind        = p.kind;
+    fresh.enabled     = p.enabled;
+    fresh.generation  = p.generation + 1;
+    fresh.shadow_path = shadow;
+    fresh.status      = SK_PlugInStatus::NotLoaded;
+
+    p = std::move (fresh);
+
+    HMODULE hModule =
+      load_library (p.shadow_path, p.folder);
+
+    if (hModule == nullptr)
+    {
+      _com_error err (HRESULT_FROM_WIN32 (GetLastError ()));
+
+      p.status = SK_PlugInStatus::Failed;
+      p.detail = SK_FormatStringW (L"Reload: LoadLibrary failed: %ws", err.ErrorMessage ());
+
+      SK_LOGs0 (__SK_SUBSYSTEM__, L" * Failed: %ws", p.detail.c_str ());
+      return;
+    }
+
+    p.hModule = hModule;
+
+    if (! SK_PlugInAPI_InitModule (hModule, SK_PLUGIN_INIT_RELOAD))
+    {
+      p.hModule = nullptr;
+      p.status  = SK_PlugInStatus::Failed;
+      p.detail  = L"The reloaded plug-in's init failed (see SpecialK64.log / SpecialK32.log)";
+
+      SK_LOGs0 (__SK_SUBSYSTEM__, L" * Failed: %ws", p.detail.c_str ());
+      return;
+    }
+
+    p.status = SK_PlugInStatus::Loaded;
+    p.detail.clear ();
+
+    std::error_code ec;
+    m.dev_dll_times [p.dll_path] = fs::last_write_time (p.dll_path, ec);
+
+    remove_old_copies (p);
+
+    SK_ImGui_CreateNotification (
+      "PlugIn.Load", SK_ImGui_Toast::Success,
+        SK_WideCharToUTF8 (p.title).c_str (),
+          "Special K Plug-In Reloaded",
+            3000, SK_ImGui_Toast::UseDuration |
+                  SK_ImGui_Toast::ShowCaption |
+                  SK_ImGui_Toast::ShowTitle );
+  }
+
+  // A development plug-in's DLL was rebuilt: its time changed, and the linker is done
+  //   with it (it can be opened for reading without sharing writes)
+  bool rebuilt (manager_s& m, const SK_ManagedPlugIn& p)
+  {
+    std::error_code ec;
+
+    const auto now = fs::last_write_time (p.dll_path, ec);
+
+    if (ec || now == m.dev_dll_times [p.dll_path])
+      return false;
+
+    HANDLE hFile =
+      CreateFileW ( p.dll_path.c_str (), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr );
+
+    if (hFile == INVALID_HANDLE_VALUE)
+      return false;
+
+    CloseHandle (hFile);
+
+    // Once per rebuild, whether the reload works or not
+    m.dev_dll_times [p.dll_path] = now;
+
+    return true;
+  }
+}
+
+// PlugIn.Reload <name>
+class SK_PlugInReloadCmd : public SK_ICommand
+{
+public:
+  SK_ICommandResult execute (const char* szArgs) override
+  {
+    const std::wstring name =
+      SK_UTF8ToWideChar (szArgs != nullptr ? szArgs : "");
+
+    const bool queued =
+      ! name.empty () && SK_PlugInManager_RequestReload (name);
+
+    return
+      SK_ICommandResult ( "PlugIn.Reload", szArgs,
+                            queued ? "reloads at the end of this frame"
+                                   : "no loaded plug-in by that name allows live reload",
+                              queued );
+  }
+
+  int getNumArgs         (void) noexcept override { return 1; }
+  int getNumOptionalArgs (void) noexcept override { return 0; }
+  int getNumRequiredArgs (void) noexcept override { return 1; }
+};
+
+bool
+SK_PlugInManager_RequestReload (const std::wstring& name)
+{
+  auto& m = manager ();
+
+  std::scoped_lock lock (m.lock);
+
+  for (const auto& p : m.plugins)
+  {
+    if (_wcsicmp (p.name.c_str (), name.c_str ()) == 0 && p.status == SK_PlugInStatus::Loaded)
+    {
+      if (! p.live_reload)
+        return false;
+
+      m.reload_queue.push_back (p.name);
+      m.reload_pending.store (true);
+
+      return true;
+    }
+  }
+
+  return false;
+}
+
+void
+SK_PlugInManager_EndFrame (void)
+{
+  auto& m = manager ();
+
+  if (m.stage_done.load () < static_cast <int> (SK_PlugInStage::Late))
+    return;
+
+  // Development folders: once a second, when asked for
+  const DWORD now = SK_timeGetTime ();
+
+  const bool watch =
+    now - m.last_watch >= 1000 && SK_PlugInManager_ReloadOnRebuild ();
+
+  std::wstring live_update;
+
+  if (now - m.last_watch >= 1000)
+  {
+    m.last_watch = now;
+    SK_PlugInUpdate_TakeLiveUpdate (live_update);
+  }
+
+  if (! watch && live_update.empty () && ! m.reload_pending.load ())
+    return;
+
+  std::scoped_lock lock (m.lock);
+
+  std::vector <std::wstring> queue;
+  std::swap (queue, m.reload_queue);
+  m.reload_pending.store (false);
+
+  for (auto& p : m.plugins)
+  {
+    if (p.status != SK_PlugInStatus::Loaded)
+      continue;
+
+    if (watch && p.kind == SK_PlugInFolder::Development && p.live_reload && rebuilt (m, p))
+      queue.push_back (p.name);
+
+    if (! live_update.empty () && _wcsicmp (p.folder.c_str (), live_update.c_str ()) == 0 &&
+        SK_PlugInUpdate_ApplyStagedNow (p))
+      queue.push_back (p.name);
+  }
+
+  for (auto& p : m.plugins)
+  {
+    for (const auto& name : queue)
+    {
+      if (_wcsicmp (p.name.c_str (), name.c_str ()) == 0)
+      {
+        reload (m, p);
+        break;
+      }
+    }
+  }
+}
+
+bool
+SK_PlugInManager_ReloadOnRebuild (void)
+{
+  static bool  reload = false;
+  static DWORD last   = 0;
+
+  // The INI is read at most once a second
+  if (const DWORD now = SK_timeGetTime (); now - last >= 1000 || last == 0)
+  {
+    last = now;
+
+    auto ini = SK_GetDLLConfig ();
+
+    reload =
+      ini != nullptr && ini->contains_section (L"PlugIns") &&
+      ini->get_section (L"PlugIns").contains_key (L"ReloadOnRebuild") &&
+      SK_IsTrue (ini->get_section (L"PlugIns").get_value (L"ReloadOnRebuild").c_str ());
+  }
+
+  return reload;
+}
+
+void
+SK_PlugInManager_SetReloadOnRebuild (bool reload)
+{
+  auto ini = SK_GetDLLConfig ();
+
+  if (ini == nullptr)
+    return;
+
+  auto& sec = ini->get_section (L"PlugIns");
+
+  if (! reload)
+    sec.remove_key (L"ReloadOnRebuild");
+  else if (sec.contains_key (L"ReloadOnRebuild"))
+    sec.get_value (L"ReloadOnRebuild") = L"true";
+  else
+    sec.add_key_value (L"ReloadOnRebuild", L"true");
+
+  ini->write ();
 }
 
 void
@@ -602,6 +886,8 @@ SK_PlugInManager_LoadStage (SK_PlugInStage stage)
 
   if (! std::exchange (m.found, true))
   {
+    SK_GetCommandProcessor ()->AddCommand ("PlugIn.Reload", new SK_PlugInReloadCmd ());
+
     // Dropped .skplugin files and staged updates install before anything is found
     SK_PlugInUpdate_BeforeFind ();
 

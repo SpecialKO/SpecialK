@@ -100,6 +100,7 @@ struct SK_ManagedPlugIn {
 
   HMODULE      hModule     = nullptr;
   std::wstring shadow_path;  // the copy that was loaded
+  uint32_t     generation  = 0; // reloads so far: the copy's folder is <name>.<generation>.<crc>
 };
 
 // Loads every enabled plug-in whose stage is at or before this one (the first call
@@ -107,6 +108,18 @@ struct SK_ManagedPlugIn {
 void SK_PlugInManager_LoadStage   (SK_PlugInStage stage);
 // Calls every loaded plug-in's shutdown
 void SK_PlugInManager_Shutdown    (void);
+
+// Live reload, for plug-ins whose plugin.json allows it ("live_reload": true): at the
+//   end of the next frame the plug-in shuts down (SK_UNLOAD_RELOAD), its registrations
+//   and hooks go, and a fresh copy of its DLL starts (SK_PLUGIN_INIT_RELOAD). The old
+//   copy stays mapped: a thread or a hooked call may still be returning through it.
+bool SK_PlugInManager_RequestReload (const std::wstring& name);
+// Once per present, after the plug-ins' end-of-frame callbacks: reloads asked for,
+//   rebuilt development plug-ins and staged updates that may install mid-session
+void SK_PlugInManager_EndFrame    (void);
+// [PlugIns] ReloadOnRebuild: reload a development folder's plug-in when its DLL changes
+bool SK_PlugInManager_ReloadOnRebuild    (void);
+void SK_PlugInManager_SetReloadOnRebuild (bool reload);
 
 // The plug-ins found, losing duplicates included (a copy; for the control panel)
 std::vector <SK_ManagedPlugIn>

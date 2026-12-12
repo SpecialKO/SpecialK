@@ -928,6 +928,7 @@ namespace
     std::mutex                                lock;
     std::map <std::wstring, std::wstring>     status;    // by state dir
     std::map <std::wstring, bool>             checking;
+    std::vector <std::wstring>                live_updates; // plug-in folders
   };
 
   live_s& live (void)
@@ -996,6 +997,13 @@ namespace
         st.set (L"Staged", L"Signed",   key.empty () ? L"0" : L"1");
         st.set (L"Staged", L"Folder",   p.folder);
         st.set (L"Staged", L"Name",     p.name);
+
+        // Signed, and neither the plug-in nor this build asks for a restart: installs now
+        if (! key.empty () && p.live_reload && b.live_reload)
+        {
+          std::scoped_lock lock (live ().lock);
+          live ().live_updates.push_back (p.folder);
+        }
 
         set_status (st, L"Downloaded " + widen (b.title) + L"; installs at next start");
 
@@ -1696,6 +1704,39 @@ SK_PlugInUpdate_CheckNow (const SK_ManagedPlugIn& p)
     SetCurrentThreadDescription (L"[SK] Plug-In Update Check");
     check_one (p, true);
   } ).detach ();
+}
+
+bool
+SK_PlugInUpdate_TakeLiveUpdate (std::wstring& folder)
+{
+  std::scoped_lock lock (live ().lock);
+
+  if (live ().live_updates.empty ())
+    return false;
+
+  folder = live ().live_updates.front ();
+  live ().live_updates.erase (live ().live_updates.begin ());
+
+  return true;
+}
+
+bool
+SK_PlugInUpdate_ApplyStagedNow (const SK_ManagedPlugIn& p)
+{
+  const state_s st = state_for (p);
+
+  if (st.get (L"Staged", L"Signed") != L"1")
+    return false;
+
+  const int before = installed_build (p, st);
+
+  apply_staged (st.dir);
+
+  const bool installed = installed_build (p, st) != before;
+
+  set_status (st, installed ? L"Updated while the game runs" : L"The update could not install; see the log");
+
+  return installed;
 }
 
 SK_PlugInUpdateInfo

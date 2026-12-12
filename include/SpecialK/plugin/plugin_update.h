@@ -67,6 +67,12 @@ struct SK_PlugInUpdateInfo {
 SK_PlugInUpdateInfo SK_PlugInUpdate_GetInfo (const SK_ManagedPlugIn& p);
 void                SK_PlugInUpdate_SetNever (const SK_ManagedPlugIn& p, bool never);
 
+// A signed update staged for a plug-in that allows live reload (and whose build does
+//   not say LiveReload=false): the manager takes it at the end of a frame, installs it
+//   (ApplyStagedNow) and reloads the plug-in
+bool SK_PlugInUpdate_TakeLiveUpdate (std::wstring& folder);
+bool SK_PlugInUpdate_ApplyStagedNow (const SK_ManagedPlugIn& p);
+
 // The game executable's fingerprint, from its loaded PE headers
 std::wstring SK_PlugInUpdate_GameFingerprint (void);
 
