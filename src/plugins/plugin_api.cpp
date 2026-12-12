@@ -27,6 +27,7 @@
 
 #include <SpecialK/stdafx.h>
 #include <SpecialK/plugin/plugin_api.h>
+#include <SpecialK/plugin/plugin_manager.h>
 #include <SpecialK/render/screenshot.h>
 #include <SpecialK/render/d3d11/d3d11_core.h>
 #include <SpecialK/osd/text.h>
@@ -683,9 +684,23 @@ namespace
       return false;
 
     const wchar_t* path = nullptr;
+    std::wstring   folder;
 
     switch (id)
     {
+      case SK_PATH_PLUGIN:
+      {
+        // The calling plug-in: the module its return address is in
+        HMODULE hCaller = nullptr;
+
+        if ( GetModuleHandleExW ( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                    reinterpret_cast <LPCWSTR> (_ReturnAddress ()), &hCaller ) &&
+             SK_PlugInManager_GetFolder (hCaller, folder) )
+        {
+          path = folder.c_str ();
+        }
+      } break;
       case SK_PATH_CONFIG:    path = SK_GetConfigPath   ();          break;
       case SK_PATH_HOST:      path = SK_GetHostPath     ();          break;
       case SK_PATH_DOCUMENTS: path = SK_GetDocumentsDir ().c_str (); break;

@@ -59,6 +59,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <json/json.hpp>
+#include <SpecialK/plugin/plugin_manager.h>
 
 
 #ifdef _WIN64
@@ -632,6 +633,9 @@ extern void BasicInit (void);
   for (auto& init_fn : plugin_mgr->init_fns)
              init_fn ();
 
+  // Plug-ins (plugin.json) that patch start-up code
+  SK_PlugInManager_LoadStage (SK_PlugInStage::Boot);
+
   // Legacy plugin init for plugins that do not register a callback fn
   switch (SK_GetCurrentGameID ())
   {
@@ -640,7 +644,7 @@ extern void BasicInit (void);
     {
       // The external FAR plug-in replaces the built-in one
       extern bool SK_Import_HasPlugIn (const wchar_t* wszFileName);
-      if (! SK_Import_HasPlugIn (L"FAR64.dll"))
+      if (! SK_Import_HasPlugIn (L"FAR64.dll") && ! SK_PlugInManager_HasDLL (L"FAR64.dll"))
         SK_FAR_InitPlugin ();
     } break;
 
@@ -3509,6 +3513,9 @@ SK_FrameCallback ( SK_RenderBackend& rb,
       // Load user-defined DLLs (Late)
       SK_RunLHIfBitness ( 64, SK_LoadLateImports64 (),
                               SK_LoadLateImports32 () );
+
+      // Plug-ins (plugin.json) of every stage not loaded yet
+      SK_PlugInManager_LoadStage (SK_PlugInStage::Late);
 
       if (ReadAcquire64 (&SK_SteamAPI_CallbackRunCount) < 1)
       {

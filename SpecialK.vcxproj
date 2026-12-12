@@ -1789,6 +1789,7 @@ if exist "$(TargetDir)$(TargetName).exp" ( del "$(TargetDir)$(TargetName).exp" )
     <ClInclude Include="include\SpecialK\osd\text.h" />
     <ClInclude Include="include\SpecialK\parameter.h" />
     <ClInclude Include="include\SpecialK\plugin\plugin_api.h" />
+    <ClInclude Include="include\SpecialK\plugin\plugin_manager.h" />
     <ClInclude Include="include\SpecialK\plugin\plugin_mgr.h" />
     <ClInclude Include="include\SpecialK\plugin\reshade.h" />
     <ClInclude Include="include\SpecialK\render\d3d9\d3d9_device.h" />
@@ -2269,6 +2270,7 @@ if exist "$(TargetDir)$(TargetName).exp" ( del "$(TargetDir)$(TargetName).exp" )
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
     </ClCompile>
     <ClCompile Include="src\plugins\plugin_api.cpp" />
+    <ClCompile Include="src\plugins\plugin_manager.cpp" />
     <ClCompile Include="src\plugins\nier.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</ExcludedFromBuild>

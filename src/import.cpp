@@ -23,6 +23,7 @@
 
 #include <SpecialK/stdafx.h>
 #include <SpecialK/plugin/plugin_api.h>
+#include <SpecialK/plugin/plugin_manager.h>
 
 const wchar_t* SK_IMPORT_EARLY         = L"Early";
 const wchar_t* SK_IMPORT_PLUGIN        = L"PlugIn";
@@ -544,6 +545,9 @@ SK_LoadEarlyImports64 (void)
 void
 SK_LoadPlugIns64 (void)
 {
+  // Plug-ins (plugin.json) of the boot and early stages not loaded yet
+  SK_PlugInManager_LoadStage (SK_PlugInStage::Early);
+
   int success = 0;
 
   for (auto& import : imports->imports)
@@ -890,6 +894,9 @@ SK_LoadEarlyImports32 (void)
 void
 SK_LoadPlugIns32 (void)
 {
+  // Plug-ins (plugin.json) of the boot and early stages not loaded yet
+  SK_PlugInManager_LoadStage (SK_PlugInStage::Early);
+
   int success = 0;
 
   for (auto& import : imports->imports)
@@ -1144,6 +1151,9 @@ SK_LogLastErr (void)
 void
 SK_UnloadImports (void)
 {
+  // Plug-ins (plugin.json) loaded after the imports, so they shut down first
+  SK_PlugInManager_Shutdown ();
+
   // Unload in reverse order, because that's safer :)
   for (int i = SK_MAX_IMPORTS - 1; i >= 0; i--)
   {

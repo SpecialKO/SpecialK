@@ -1,0 +1,124 @@
+/**
+ * This file is part of Special K.
+ *
+ * Special K is free software : you can redistribute it
+ * and/or modify it under the terms of the GNU General Public License
+ * as published by The Free Software Foundation, either version 3 of
+ * the License, or (at your option) any later version.
+ *
+ * Special K is distributed in the hope that it will be useful,
+ *
+ * But WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Special K.
+ *
+ *   If not, see <http://www.gnu.org/licenses/>.
+ *
+**/
+
+//
+// Plug-in manager: finds plug-ins by their plugin.json and loads the enabled ones
+//
+//   Folders, most specific first (one plug-in name loads only from the first):
+//
+//     Development  any folder listed in the game's [PlugIns] DevFolders
+//     Game         <config folder>\PlugIns\<name>\  (the game's profile, or the game folder)
+//     Global       <Special K>\PlugIns\ThirdParty\<name>\
+//
+//   Game and development plug-ins are on unless the game's settings turn them off;
+//     global plug-ins are off unless they turn them on ([PlugIn.<name>] Enable).
+//
+
+#pragma once
+
+#include <SpecialK/plugin/plugin_api.h>
+
+#include <string>
+#include <vector>
+
+enum class SK_PlugInFolder {
+  Development = 0,
+  Game        = 1,
+  Global      = 2
+};
+
+enum class SK_PlugInStage {
+  Boot  = 0, // SK_InitCore, before the game creates a window or a swap chain
+  Early = 1, // render and input hooks installed, before the first frame
+  Late  = 2  // after the first frame
+};
+
+enum class SK_PlugInStatus {
+  NotLoaded,    // its stage has not been reached yet
+  Loaded,
+  Disabled,     // turned off in the game's settings
+  Duplicate,    // a more specific copy of the same name loads instead
+  Imported,     // an [Import.*] entry loads the same DLL
+  Unavailable,  // no DLL for this architecture, or the DLL file is missing
+  Incompatible, // built for another plug-in API version
+  Failed        // the copy, the load or the plug-in's init failed
+};
+
+struct SK_PlugInGame {
+  std::wstring platform;
+  std::wstring id;
+};
+
+struct SK_ManagedPlugIn {
+  // From plugin.json
+  std::wstring name;
+  std::wstring title;
+  std::wstring publisher;
+  std::wstring dll;          // for this architecture; empty when there is none
+  bool         game_scope  = false;
+  std::vector <SK_PlugInGame>
+               games;
+  SK_PlugInStage
+               stage       = SK_PlugInStage::Early;
+  uint32_t     api_major   = SK_PLUGIN_API_MAJOR;
+  uint32_t     api_minor   = 0;
+  bool         live_reload = false;
+
+  SK_PlugInFolder
+               kind        = SK_PlugInFolder::Global;
+  std::wstring folder;       // holds plugin.json, no trailing backslash
+  std::wstring dll_path;     // folder + dll
+  std::wstring version;      // the DLL's version resource
+
+  bool         enabled     = false;
+  SK_PlugInStatus
+               status      = SK_PlugInStatus::NotLoaded;
+  std::wstring detail;       // why it is not loaded, for the control panel and log
+
+  HMODULE      hModule     = nullptr;
+  std::wstring shadow_path;  // the copy that was loaded
+};
+
+// Loads every enabled plug-in whose stage is at or before this one (the first call
+//   also finds them); each plug-in loads once
+void SK_PlugInManager_LoadStage   (SK_PlugInStage stage);
+// Calls every loaded plug-in's shutdown
+void SK_PlugInManager_Shutdown    (void);
+
+// The plug-ins found, losing duplicates included (a copy; for the control panel)
+std::vector <SK_ManagedPlugIn>
+     SK_PlugInManager_List        (void);
+// Saves a plug-in's on / off choice in the game's settings; applies at next launch
+void SK_PlugInManager_SetEnabled  (const std::wstring& name, bool enable);
+
+// The game's development folders ([PlugIns] DevFolders)
+std::vector <std::wstring>
+     SK_PlugInManager_DevFolders  (void);
+void SK_PlugInManager_SetDevFolders (const std::vector <std::wstring>& folders);
+
+// True when an enabled plug-in that the manager can load uses this DLL file name
+bool SK_PlugInManager_HasDLL      (const wchar_t* wszFileName);
+// The install folder (holding plugin.json) of the loaded plug-in that is hModule
+bool SK_PlugInManager_GetFolder   (HMODULE hModule, std::wstring& folder);
+
+const char* SK_PlugInManager_StatusName (SK_PlugInStatus status);
+const char* SK_PlugInManager_StageName  (SK_PlugInStage  stage);
+const char* SK_PlugInManager_FolderName (SK_PlugInFolder kind);

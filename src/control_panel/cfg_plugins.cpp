@@ -23,6 +23,7 @@
 
 #include <SpecialK/stdafx.h>
 #include <SpecialK/control_panel/plugins.h>
+#include <SpecialK/plugin/plugin_manager.h>
 #include <imgui/imfilebrowser.h>
 
 #include <filesystem>
@@ -154,6 +155,172 @@ SK_ImGui_PlugInSelector (iSK_INI* ini, const std::string& name, const wchar_t* p
   return changed;
 }
 
+// Plug-ins found by their plugin.json (src/plugins/plugin_manager.cpp)
+static void
+SK_ImGui_DrawManagedPlugIns (void)
+{
+  static bool                restart_needed = false;
+  static ImGui::FileBrowser  folderDialog (ImGuiFileBrowserFlags_SelectDirectory);
+
+  const auto plugins =
+    SK_PlugInManager_List ();
+
+  if (plugins.empty ())
+  {
+    ImGui::TextDisabled ("None installed.");
+  }
+
+  for (size_t i = 0; i < plugins.size (); ++i)
+  {
+    const auto& p = plugins [i];
+
+    ImGui::PushID (static_cast <int> (i));
+
+    const std::string title =
+      SK_WideCharToUTF8 (p.title).c_str ();
+
+    // Every copy of one name shares the on / off choice; only the copy that loads has it
+    if (p.status == SK_PlugInStatus::Duplicate)
+    {
+      ImGui::TextDisabled ("    %s", title.c_str ());
+    }
+
+    else
+    {
+      bool enable = p.enabled;
+
+      const bool can_load =
+        p.status != SK_PlugInStatus::Unavailable &&
+        p.status != SK_PlugInStatus::Incompatible;
+
+      ImGui::BeginDisabled (! can_load);
+
+      if (ImGui::Checkbox (title.c_str (), &enable))
+      {
+        SK_PlugInManager_SetEnabled (p.name, enable);
+
+        restart_needed = true;
+      }
+
+      ImGui::EndDisabled ();
+    }
+
+    const ImVec4 color =
+      p.status == SK_PlugInStatus::Loaded       ? ImVec4 (0.30f, 0.90f, 0.30f, 1.0f) :
+      p.status == SK_PlugInStatus::Failed       ||
+      p.status == SK_PlugInStatus::Incompatible ||
+      p.status == SK_PlugInStatus::Unavailable  ? ImVec4 (0.95f, 0.45f, 0.25f, 1.0f) :
+                                                  ImGui::GetStyle ().Colors [ImGuiCol_TextDisabled];
+
+    ImGui::SameLine     ();
+    ImGui::TextColored  (color, "%s", SK_PlugInManager_StatusName (p.status));
+    ImGui::SameLine     ();
+    ImGui::TextDisabled ("(%s folder)", SK_PlugInManager_FolderName (p.kind));
+
+    if (! p.detail.empty ())
+    {
+      ImGui::SameLine     ();
+      ImGui::TextDisabled ("- %ws", p.detail.c_str ());
+    }
+
+    if (ImGui::IsItemHovered () || ImGui::IsItemHovered (ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+      ImGui::BeginTooltip ();
+      ImGui::Text         ("%ws", p.title.c_str ());
+      ImGui::Separator    ();
+
+      if (! p.publisher.empty ())
+        ImGui::BulletText ("Publisher:  %ws", p.publisher.c_str ());
+      if (! p.version.empty () && p.version != L"N/A")
+        ImGui::BulletText ("Version:    %ws", p.version.c_str ());
+
+      ImGui::BulletText ("Name:       %ws", p.name.c_str ());
+      ImGui::BulletText ("Folder:     %ws", p.folder.c_str ());
+      ImGui::BulletText ("DLL:        %ws", p.dll.empty () ? L"(none for this architecture)" : p.dll.c_str ());
+      ImGui::BulletText ("Loads at:   %s stage", SK_PlugInManager_StageName (p.stage));
+
+      if (! p.shadow_path.empty ())
+        ImGui::BulletText ("Runs from:  %ws", p.shadow_path.c_str ());
+
+      for (const auto& game : p.games)
+        ImGui::BulletText ("Made for:   %ws %ws", game.platform.c_str (), game.id.c_str ());
+
+      ImGui::EndTooltip   ();
+    }
+
+    if (p.game_scope && p.kind == SK_PlugInFolder::Global)
+    {
+      ImGui::TreePush       ("");
+      ImGui::PushStyleColor (ImGuiCol_Text, ImColor::HSV (0.15f, 0.95f, 0.98f).Value);
+      ImGui::TextWrapped    ("Made for one game, but installed for every game (PlugIns\\ThirdParty).");
+      ImGui::PopStyleColor  ();
+      ImGui::TreePop        ();
+    }
+
+    ImGui::PopID ();
+  }
+
+  if (restart_needed)
+  {
+    ImGui::PushStyleColor (ImGuiCol_Text, ImColor::HSV (0.15f, 0.95f, 0.98f).Value);
+    ImGui::BulletText     ("Changes apply the next time the game starts.");
+    ImGui::PopStyleColor  ();
+  }
+
+  if (ImGui::TreeNode ("Development Folders"))
+  {
+    auto folders =
+      SK_PlugInManager_DevFolders ();
+
+    ImGui::TextDisabled ("Folders holding a plugin.json and its DLL, for this game; they load before installed copies.");
+
+    for (size_t i = 0; i < folders.size (); ++i)
+    {
+      ImGui::PushID (static_cast <int> (i));
+
+      if (ImGui::SmallButton ("Remove"))
+      {
+        folders.erase (folders.begin () + i);
+
+        SK_PlugInManager_SetDevFolders (folders);
+
+        restart_needed = true;
+
+        ImGui::PopID ();
+        break;
+      }
+
+      ImGui::SameLine ();
+      ImGui::Text     ("%ws", folders [i].c_str ());
+      ImGui::PopID    ();
+    }
+
+    if (ImGui::Button ("Add Folder"))
+    {
+      folderDialog.SetTitle ("Select a Plug-In Folder");
+      folderDialog.Open     ();
+    }
+
+    ImGui::TreePop ();
+  }
+
+  folderDialog.Display ();
+
+  if (folderDialog.HasSelected ())
+  {
+    auto folders =
+      SK_PlugInManager_DevFolders ();
+
+    folders.push_back (folderDialog.GetSelected ().wstring ());
+
+    SK_PlugInManager_SetDevFolders (folders);
+
+    restart_needed = true;
+
+    folderDialog.ClearSelected ();
+  }
+}
+
 static const auto Keybinding =
 [] (SK_ConfigSerializedKeybind* binding, sk::ParameterStringW* param) ->
 auto
@@ -257,6 +424,13 @@ SK::ControlPanel::PlugIns::Draw (void)
     static SK_Import_LoadOrder order_ex = SK_Import_LoadOrder::PlugIn;
 
     bool changed = false;
+
+    if (ImGui::CollapsingHeader ("Special K Plug-Ins", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+      ImGui::TreePush             ("");
+      SK_ImGui_DrawManagedPlugIns (  );
+      ImGui::TreePop              (  );
+    }
 
     ImGui::PushStyleColor (ImGuiCol_Header,        ImVec4 (0.90f, 0.68f, 0.02f, 0.45f));
     ImGui::PushStyleColor (ImGuiCol_HeaderHovered, ImVec4 (0.90f, 0.72f, 0.07f, 0.80f));
