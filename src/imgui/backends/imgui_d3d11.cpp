@@ -163,6 +163,12 @@ SK_D3D11_GetHDRHUDTexture (void)
 }
 
 
+// A marker: ImGui_ImplDX11_RenderDrawData handles it (other back ends skip it)
+void
+SK_ImGui_HDRNitsCallback (const ImDrawList*, const ImDrawCmd*)
+{
+}
+
 struct VERTEX_CONSTANT_BUFFER
 {
   float mvp [4][4];
@@ -494,6 +500,12 @@ ImGui_ImplDX11_RenderDrawData (ImDrawData* draw_data)
   pDevCtx->Unmap (_P->pIB, 0);
   pDevCtx->Unmap (_P->pVB, 0);
 
+  // This frame's vertex constants, kept for draws that change the HDR brightness
+  //   (SK_ImGui_HDRNitsCallback)
+  VERTEX_CONSTANT_BUFFER vcb_frame = { };
+  bool                   vcb_hdr   = false,
+                         vcb_pq    = false;
+
   // Setup orthographic projection matrix into our constant buffer
   {
     float L = draw_data->DisplayPos.x;
@@ -514,8 +526,7 @@ ImGui_ImplDX11_RenderDrawData (ImDrawData* draw_data)
     if (pDevCtx->Map (_P->pVertexConstantBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_resource) != S_OK)
       return;
 
-    auto* constant_buffer =
-      static_cast <VERTEX_CONSTANT_BUFFER *> (mapped_resource.pData);
+    auto* constant_buffer = &vcb_frame; // Copied to the buffer below
 
     memcpy         (&constant_buffer->mvp, mvp, sizeof (mvp));
 
@@ -547,6 +558,9 @@ ImGui_ImplDX11_RenderDrawData (ImDrawData* draw_data)
       bool bEOTF_is_PQ =
         (eotf == SK_RenderBackend::scan_out_s::SMPTE_2084);
 
+      vcb_hdr = true;
+      vcb_pq  = bEOTF_is_PQ;
+
       constant_buffer->luminance_scale   [0] = ( bEOTF_is_PQ ? -80.0f * rb.ui_luminance :
                                                                         rb.ui_luminance );
       constant_buffer->luminance_scale   [1] = 2.2f;
@@ -567,6 +581,8 @@ ImGui_ImplDX11_RenderDrawData (ImDrawData* draw_data)
                                                                         config.discord.overlay_luminance );
       constant_buffer->discord_luminance [1] = 2.2f;
     }
+
+    memcpy (mapped_resource.pData, &vcb_frame, sizeof (vcb_frame));
 
     pDevCtx->Unmap (_P->pVertexConstantBuffer, 0);
 
@@ -715,8 +731,37 @@ ImGui_ImplDX11_RenderDrawData (ImDrawData* draw_data)
 
         if (pcmd->UserCallback)
         {
+          // HDR brightness of the draws after it (nits; 0 = the OSD's)
+          if (pcmd->UserCallback == SK_ImGui_HDRNitsCallback)
+          {
+            if (vcb_hdr)
+            {
+              float nits = 0.0f;
+              const uint32_t bits = static_cast <uint32_t> (reinterpret_cast <uintptr_t> (pcmd->UserCallbackData));
+              memcpy (&nits, &bits, sizeof (nits));
+
+              VERTEX_CONSTANT_BUFFER vcb = vcb_frame;
+
+              // HDR10: the shader's exact mode (Luminance.y < 0), whose 1.0 is 100 nits; the
+              //   usual one's alpha encoding dims opaque white to about 70% of its PQ signal
+              if (nits > 0.0f)
+              {
+                vcb.luminance_scale [0] = vcb_pq ? -0.8f * nits
+                                                 :  nits / 80.0f;
+                vcb.luminance_scale [1] = vcb_pq ? -1.0f : vcb.luminance_scale [1];
+              }
+
+              D3D11_MAPPED_SUBRESOURCE mapped = { };
+              if (SUCCEEDED (pDevCtx->Map (_P->pVertexConstantBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+              {
+                memcpy (mapped.pData, &vcb, sizeof (vcb));
+                pDevCtx->Unmap (_P->pVertexConstantBuffer, 0);
+              }
+            }
+          }
+
           // (ImDrawCallback_ResetRenderState is a special callback value used by the user to request the renderer to reset render state.)
-          if (pcmd->UserCallback == ImDrawCallback_ResetRenderState)
+          else if (pcmd->UserCallback == ImDrawCallback_ResetRenderState)
             SK_ReleaseAssert (!L"ImDrawCallback_ResetRenderState = Not Implemented");// ImGui_ImplDX11_SetupRenderState (draw_data, pDevCtx);
           else
             pcmd->UserCallback (cmd_list, pcmd);
