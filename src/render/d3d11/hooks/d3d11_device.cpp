@@ -22,6 +22,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
 
 #ifdef  __SK_SUBSYSTEM__
 #undef  __SK_SUBSYSTEM__
@@ -137,7 +138,7 @@ SK_D3D11_OverrideDepthStencil (DXGI_FORMAT& fmt)
 __declspec (noinline)
 HRESULT
 STDMETHODCALLTYPE
-D3D11Dev_CreateBuffer_Override (
+SK_PlugInBody_D3D11Dev_CreateBuffer_Override (
   _In_           ID3D11Device            *This,
   _In_     const D3D11_BUFFER_DESC       *pDesc,
   _In_opt_ const D3D11_SUBRESOURCE_DATA  *pInitialData,
@@ -154,7 +155,7 @@ D3D11Dev_CreateBuffer_Override (
 __declspec (noinline)
 HRESULT
 STDMETHODCALLTYPE
-D3D11Dev_CreateShaderResourceView_Override (
+SK_PlugInBody_D3D11Dev_CreateShaderResourceView_Override (
   _In_           ID3D11Device                     *This,
   _In_           ID3D11Resource                   *pResource,
   _In_opt_ const D3D11_SHADER_RESOURCE_VIEW_DESC  *pDesc,
@@ -1600,7 +1601,7 @@ D3D11Dev_CreateTexture2D1_Override (
 __declspec (noinline)
 HRESULT
 STDMETHODCALLTYPE
-D3D11Dev_CreateTexture2D_Override (
+SK_PlugInBody_D3D11Dev_CreateTexture2D_Override (
   _In_            ID3D11Device           *This,
   _In_      const D3D11_TEXTURE2D_DESC   *pDesc,
   _In_opt_  const D3D11_SUBRESOURCE_DATA *pInitialData,
@@ -1918,4 +1919,52 @@ D3D11Dev_CreateComputeShader_Override (
                                      pClassLinkage,
                          (IUnknown **)(ppComputeShader),
                                          sk_shader_class::Compute );
+}
+
+// Plug-in API: before / after events around Special K's own override
+__declspec (noinline)
+HRESULT
+STDMETHODCALLTYPE
+D3D11Dev_CreateBuffer_Override (
+  _In_           ID3D11Device            *This,
+  _In_     const D3D11_BUFFER_DESC       *pDesc,
+  _In_opt_ const D3D11_SUBRESOURCE_DATA  *pInitialData,
+  _Out_opt_      ID3D11Buffer           **ppBuffer ) noexcept
+{
+  return
+    SK_PlugInAPI_D3D11_HR (SK_D3D11_EVENT_CREATE_BUFFER,
+      SK_D3D11_CreateBufferArgs { { sizeof (SK_D3D11_CreateBufferArgs) }, This, pDesc, pInitialData, ppBuffer },
+      [](auto& a) { return SK_PlugInBody_D3D11Dev_CreateBuffer_Override (a.pDevice, a.pDesc, a.pInitialData, a.ppBuffer); } );
+}
+
+// Plug-in API: before / after events around Special K's own override
+__declspec (noinline)
+HRESULT
+STDMETHODCALLTYPE
+D3D11Dev_CreateTexture2D_Override (
+  _In_            ID3D11Device           *This,
+  _In_      const D3D11_TEXTURE2D_DESC   *pDesc,
+  _In_opt_  const D3D11_SUBRESOURCE_DATA *pInitialData,
+  _Out_opt_       ID3D11Texture2D        **ppTexture2D ) noexcept
+{
+  return
+    SK_PlugInAPI_D3D11_HR (SK_D3D11_EVENT_CREATE_TEXTURE2D,
+      SK_D3D11_CreateTexture2DArgs { { sizeof (SK_D3D11_CreateTexture2DArgs) }, This, pDesc, pInitialData, ppTexture2D },
+      [](auto& a) { return SK_PlugInBody_D3D11Dev_CreateTexture2D_Override (a.pDevice, a.pDesc, a.pInitialData, a.ppTexture2D); } );
+}
+
+// Plug-in API: before / after events around Special K's own override
+__declspec (noinline)
+HRESULT
+STDMETHODCALLTYPE
+D3D11Dev_CreateShaderResourceView_Override (
+  _In_           ID3D11Device                     *This,
+  _In_           ID3D11Resource                   *pResource,
+  _In_opt_ const D3D11_SHADER_RESOURCE_VIEW_DESC  *pDesc,
+  _Out_opt_      ID3D11ShaderResourceView        **ppSRView ) noexcept
+{
+  return
+    SK_PlugInAPI_D3D11_HR (SK_D3D11_EVENT_CREATE_SHADER_RESOURCE_VIEW,
+      SK_D3D11_CreateShaderResourceViewArgs { { sizeof (SK_D3D11_CreateShaderResourceViewArgs) }, This, pResource, pDesc, ppSRView },
+      [](auto& a) { return SK_PlugInBody_D3D11Dev_CreateShaderResourceView_Override (a.pDevice, a.pResource, a.pDesc, a.ppSRView); } );
 }

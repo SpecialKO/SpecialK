@@ -20,6 +20,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
 #include <SpecialK/resource.h>
 
 
@@ -68,6 +69,9 @@ SK_ImGui_DrawEULA_PlugIn (LPVOID reserved)
     ImGui::GetIO ();
 
   DBG_UNREFERENCED_LOCAL_VARIABLE (io);
+
+  // External plug-ins' terms (plug-in API)
+  SK_PlugInAPI_DrawEULA ();
 }
 
 extern std::wstring&

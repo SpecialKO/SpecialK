@@ -1,0 +1,1263 @@
+/**
+ * This file is part of Special K.
+ *
+ * Special K is free software : you can redistribute it
+ * and/or modify it under the terms of the GNU General Public License
+ * as published by The Free Software Foundation, either version 3 of
+ * the License, or (at your option) any later version.
+ *
+ * Special K is distributed in the hope that it will be useful,
+ *
+ * But WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Special K.
+ *
+ *   If not, see <http://www.gnu.org/licenses/>.
+ *
+**/
+
+//
+// The external plug-in API: one table of C functions handed to plug-in DLLs,
+//   with every registration owned by the plug-in's HMODULE so it can be removed
+//   when the plug-in unloads or its init fails.
+//
+
+#include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
+#include <SpecialK/render/screenshot.h>
+#include <SpecialK/render/d3d11/d3d11_core.h>
+#include <SpecialK/osd/text.h>
+#include <SpecialK/window.h>
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#ifdef  __SK_SUBSYSTEM__
+#undef  __SK_SUBSYSTEM__
+#endif
+#define __SK_SUBSYSTEM__ L"PlugIn API"
+
+extern void CALLBACK SK_PluginKeyPress (BOOL Control, BOOL Shift, BOOL Alt, BYTE vkCode);
+extern bool          __SK_HDR_16BitSwap;
+
+extern SK_LazyGlobal <concurrency::concurrent_vector <d3d11_shader_tracking_s::cbuffer_override_s>>
+                     __SK_D3D11_PixelShader_CBuffer_Overrides;
+
+namespace
+{
+  //////////////////////////////////////////////////////////////////////////
+  // Owned registrations
+  //////////////////////////////////////////////////////////////////////////
+
+  enum class reg_kind {
+    Callback,
+    D3D11,
+    Command,
+    Variable,
+    CBufferOverride
+  };
+
+  struct registration_s {
+    uint64_t    id     = 0;
+    reg_kind    kind   = reg_kind::Callback;
+    HMODULE     owner  = nullptr;
+    uint32_t    type   = 0;       // callback type or D3D11 event
+    void*       fn     = nullptr;
+    void*       user   = nullptr;
+    std::string name;             // console command / variable
+    d3d11_shader_tracking_s::cbuffer_override_s*
+                cbuffer = nullptr;
+  };
+
+  struct hook_s {
+    HMODULE owner  = nullptr;
+    void*   target = nullptr;
+  };
+
+  // Listeners for each callback type and D3D11 event, published as immutable
+  //   snapshots so the hot paths (draw calls) never take a lock
+  struct listener_s {
+    uint64_t id;
+    void*    fn;
+    void*    user;
+  };
+
+  using listener_list = std::vector <listener_s>;
+
+  constexpr size_t num_cb_types     = SK_PLUGIN_CB_COUNT_V1_0;
+  constexpr size_t num_d3d11_events = SK_D3D11_EVENT_COUNT_V1_0;
+
+  struct registry_s {
+    std::mutex                                       lock;
+    std::vector <registration_s>                     regs;
+    std::vector <hook_s>                             hooks;
+    uint64_t                                         next_id = 1;
+
+    std::atomic <std::shared_ptr <const listener_list>> callbacks [num_cb_types];
+    std::atomic <std::shared_ptr <const listener_list>> d3d11     [num_d3d11_events];
+    std::atomic <uint32_t>                              d3d11_count [num_d3d11_events] = { };
+  };
+
+  registry_s& registry (void)
+  {
+    static registry_s* reg = new registry_s (); // never freed: callbacks may run during teardown
+    return *reg;
+  }
+
+  // Rebuilds the published listener snapshots from regs; call with the lock held
+  void republish (registry_s& reg)
+  {
+    listener_list cbs   [num_cb_types];
+    listener_list d3d11 [num_d3d11_events];
+
+    for (const auto& r : reg.regs)
+    {
+      if (r.kind == reg_kind::Callback && r.type < num_cb_types)
+        cbs [r.type].push_back ({ r.id, r.fn, r.user });
+
+      else if (r.kind == reg_kind::D3D11 && r.type < num_d3d11_events)
+        d3d11 [r.type].push_back ({ r.id, r.fn, r.user });
+    }
+
+    for (size_t i = 0; i < num_cb_types; ++i)
+      reg.callbacks [i].store (std::make_shared <const listener_list> (std::move (cbs [i])));
+
+    for (size_t i = 0; i < num_d3d11_events; ++i)
+    {
+      reg.d3d11_count [i].store (static_cast <uint32_t> (d3d11 [i].size ()));
+      reg.d3d11       [i].store (std::make_shared <const listener_list> (std::move (d3d11 [i])));
+    }
+  }
+
+  std::shared_ptr <const listener_list> callbacks_of (SK_PlugIn_CallbackType type)
+  {
+    if (static_cast <size_t> (type) >= num_cb_types)
+      return nullptr;
+
+    return registry ().callbacks [type].load ();
+  }
+
+  void* add_registration (registration_s&& r)
+  {
+    auto& reg = registry ();
+    std::scoped_lock lock (reg.lock);
+
+    r.id = reg.next_id++;
+
+    void* cookie =
+      reinterpret_cast <void *> (static_cast <uintptr_t> (r.id));
+
+    reg.regs.push_back (std::move (r));
+    republish          (reg);
+
+    return cookie;
+  }
+
+  // Undoes what a registration did outside of the registry; call without the lock
+  void undo_registration (const registration_s& r)
+  {
+    switch (r.kind)
+    {
+      case reg_kind::Command:
+        SK_GetCommandProcessor ()->RemoveCommand  (r.name.c_str ());
+        break;
+
+      case reg_kind::Variable:
+        SK_GetCommandProcessor ()->RemoveVariable (r.name.c_str ());
+        break;
+
+      case reg_kind::CBufferOverride:
+        // Special K's override list cannot shrink (concurrent_vector); a removed
+        //   override is turned off and matches no shader any more
+        if (r.cbuffer != nullptr)
+        {
+          r.cbuffer->Enable = false;
+          r.cbuffer->parent = 0;
+        }
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  // Runs fn (l), keeping a plug-in's fault away from Special K's own frame;
+  //   false when it raised an exception.  (No C++ objects with destructors may
+  //   live in a function that uses __try, so the guard is its own function.)
+  template <typename Fn>
+  bool guarded_call (Fn& fn, const listener_s& l) noexcept
+  {
+    __try {
+      fn (l);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+      return false;
+    }
+
+    return true;
+  }
+
+  // Calls fn for every listener of a callback type
+  template <typename Fn>
+  void for_each_callback (SK_PlugIn_CallbackType type, Fn&& fn)
+  {
+    auto list =
+      callbacks_of (type);
+
+    if (! list || list->empty ())
+      return;
+
+    for (const auto& l : *list)
+    {
+      if (! guarded_call (fn, l))
+        SK_LOGs0 (__SK_SUBSYSTEM__, L"A plug-in callback (type %u) raised an exception", type);
+    }
+  }
+
+  //////////////////////////////////////////////////////////////////////////
+  // Adapters registered once into Special K's built-in plug-in sets
+  //////////////////////////////////////////////////////////////////////////
+
+  HRESULT __stdcall first_frame_adapter (IUnknown* pSwapChain, UINT SyncInterval, UINT Flags)
+  {
+    for_each_callback (SK_PLUGIN_CB_FIRST_FRAME, [&](const listener_s& l) {
+      reinterpret_cast <SK_PlugInCB_FirstFrame_pfn> (l.fn) (pSwapChain, SyncInterval, Flags);
+    });
+
+    return S_OK;
+  }
+
+  void __stdcall begin_frame_adapter (void)
+  {
+    for_each_callback (SK_PLUGIN_CB_BEGIN_FRAME, [](const listener_s& l) {
+      reinterpret_cast <SK_PlugInCB_Frame_pfn> (l.fn) ();
+    });
+  }
+
+  void __stdcall exit_game_adapter (void)
+  {
+    for_each_callback (SK_PLUGIN_CB_EXIT_GAME, [](const listener_s& l) {
+      reinterpret_cast <SK_PlugInCB_Frame_pfn> (l.fn) ();
+    });
+  }
+
+  bool control_panel_adapter (void)
+  {
+    bool changed = false;
+
+    for_each_callback (SK_PLUGIN_CB_CONTROL_PANEL, [&](const listener_s& l) {
+      ImGui::PushID (l.fn);
+      changed |= reinterpret_cast <SK_PlugInCB_ControlPanel_pfn> (l.fn) ();
+      ImGui::PopID  ();
+    });
+
+    return changed;
+  }
+
+  void install_adapters (void)
+  {
+    static std::once_flag once;
+
+    std::call_once (once, []
+    {
+      plugin_mgr->first_frame_fns.emplace (first_frame_adapter);
+      plugin_mgr->begin_frame_fns.emplace (begin_frame_adapter);
+      plugin_mgr->exit_game_fns.emplace   (exit_game_adapter);
+      plugin_mgr->config_fns.emplace      (control_panel_adapter);
+    });
+  }
+
+  //////////////////////////////////////////////////////////////////////////
+  // D3D11 event state
+  //////////////////////////////////////////////////////////////////////////
+
+
+  //////////////////////////////////////////////////////////////////////////
+  // Console command adapter
+  //////////////////////////////////////////////////////////////////////////
+
+  void run_command (SK_CommandFn fn, const char* args, char* out, size_t cap) noexcept
+  {
+    __try {
+      fn (args, out, cap);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+      strncpy_s (out, cap, "The plug-in's command raised an exception", _TRUNCATE);
+    }
+  }
+
+  class plugin_command_s : public SK_ICommand
+  {
+  public:
+    explicit plugin_command_s (SK_CommandFn fn) : fn_ (fn) { }
+
+    SK_ICommandResult execute (const char* szArgs) override
+    {
+      char out [4096] = { };
+
+      if (fn_ != nullptr)
+        run_command (fn_, szArgs != nullptr ? szArgs : "", out, sizeof (out));
+
+      out [sizeof (out) - 1] = '\0';
+
+      return
+        SK_ICommandResult ("", szArgs != nullptr ? szArgs : "", out, 1);
+    }
+
+  private:
+    SK_CommandFn fn_;
+  };
+
+  //////////////////////////////////////////////////////////////////////////
+  // API functions
+  //////////////////////////////////////////////////////////////////////////
+
+  void* SK_PLUGIN_CALL api_register_cb (HMODULE owner, SK_PlugIn_CallbackType type, void* fn)
+  {
+    if (fn == nullptr || static_cast <size_t> (type) >= num_cb_types)
+      return nullptr;
+
+    install_adapters ();
+
+    registration_s r;
+    r.kind  = reg_kind::Callback;
+    r.owner = owner;
+    r.type  = static_cast <uint32_t> (type);
+    r.fn    = fn;
+
+    return add_registration (std::move (r));
+  }
+
+  void SK_PLUGIN_CALL api_unregister_cb (void* cookie)
+  {
+    if (cookie == nullptr)
+      return;
+
+    const auto id =
+      static_cast <uint64_t> (reinterpret_cast <uintptr_t> (cookie));
+
+    registration_s removed;
+    bool           found = false;
+
+    {
+      auto& reg = registry ();
+      std::scoped_lock lock (reg.lock);
+
+      for (auto it = reg.regs.begin (); it != reg.regs.end (); ++it)
+      {
+        if (it->id == id)
+        {
+          removed = std::move (*it);
+          found   = true;
+
+          reg.regs.erase (it);
+          republish      (reg);
+          break;
+        }
+      }
+    }
+
+    if (found)
+      undo_registration (removed);
+  }
+
+  int SK_PLUGIN_CALL api_create_hook (HMODULE owner, const wchar_t* name, void* target, void* detour, void** orig)
+  {
+    if (target == nullptr || detour == nullptr)
+      return MH_ERROR_NOT_EXECUTABLE;
+
+    MH_STATUS status =
+      SK_CreateFuncHook ( name != nullptr ? name : L"PlugIn Hook",
+                            target, detour, orig );
+
+    if (status == MH_OK)
+    {
+      status =
+        MH_QueueEnableHook (target);
+
+      auto& reg = registry ();
+      std::scoped_lock lock (reg.lock);
+
+      reg.hooks.push_back ({ owner, target });
+    }
+
+    return status;
+  }
+
+  int SK_PLUGIN_CALL api_apply_queued_hooks (void)
+  {
+    return SK_ApplyQueuedHooks ();
+  }
+
+  void* SK_PLUGIN_CALL api_register_d3d11_cb (HMODULE owner, SK_D3D11_Event ev, SK_D3D11_Callback fn, void* user)
+  {
+    if (fn == nullptr || static_cast <size_t> (ev) >= num_d3d11_events)
+      return nullptr;
+
+    registration_s r;
+    r.kind  = reg_kind::D3D11;
+    r.owner = owner;
+    r.type  = static_cast <uint32_t> (ev);
+    r.fn    = reinterpret_cast <void *> (fn);
+    r.user  = user;
+
+    return add_registration (std::move (r));
+  }
+
+  void copy_cbuffer_override ( d3d11_shader_tracking_s::cbuffer_override_s& dst,
+                               const SK_CBufferOverride&                     src )
+  {
+    dst.parent     = src.shader_crc32c;
+    dst.BufferSize = src.buffer_size;
+    dst.Slot       = src.slot;
+    dst.StartAddr  = src.start_addr;
+    dst.Size       = std::min (src.size, static_cast <uint32_t> (sizeof (dst.Values)));
+
+    memcpy (dst.Values, src.values, sizeof (dst.Values));
+
+    // Last, so a half-written override is never applied
+    dst.Enable     = src.enable;
+  }
+
+  void* SK_PLUGIN_CALL api_d3d11_add_ps_cbuffer_override (HMODULE owner, const SK_CBufferOverride* pod)
+  {
+    if (pod == nullptr)
+      return nullptr;
+
+    d3d11_shader_tracking_s::cbuffer_override_s ovr = { };
+    copy_cbuffer_override (ovr, *pod);
+
+    auto it =
+      __SK_D3D11_PixelShader_CBuffer_Overrides->push_back (ovr);
+
+    registration_s r;
+    r.kind    = reg_kind::CBufferOverride;
+    r.owner   = owner;
+    r.cbuffer = &(*it);
+
+    return add_registration (std::move (r));
+  }
+
+  bool SK_PLUGIN_CALL api_d3d11_set_ps_cbuffer_override (void* cookie, const SK_CBufferOverride* pod)
+  {
+    if (cookie == nullptr || pod == nullptr)
+      return false;
+
+    const auto id =
+      static_cast <uint64_t> (reinterpret_cast <uintptr_t> (cookie));
+
+    auto& reg = registry ();
+    std::scoped_lock lock (reg.lock);
+
+    for (auto& r : reg.regs)
+    {
+      if (r.id == id && r.kind == reg_kind::CBufferOverride && r.cbuffer != nullptr)
+      {
+        copy_cbuffer_override (*r.cbuffer, *pod);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  bool SK_PLUGIN_CALL api_hdr_16bit_swap (void)
+  {
+    return __SK_HDR_16BitSwap;
+  }
+
+  IUnknown* SK_PLUGIN_CALL api_render_device (void)
+  {
+    IUnknown* pDev =
+      SK_GetCurrentRenderBackend ().device.p;
+
+    if (pDev != nullptr)
+        pDev->AddRef ();
+
+    return pDev;
+  }
+
+  int SK_PLUGIN_CALL api_render_api (void)
+  {
+    return static_cast <int> (SK_GetCurrentRenderBackend ().api);
+  }
+
+  double SK_PLUGIN_CALL api_frame_delta (void)
+  {
+    return
+      static_cast <double> (SK_GetCurrentRenderBackend ().frame_delta.getDeltaTime ()) /
+      static_cast <double> (SK_PerfFreq);
+  }
+
+  HWND SK_PLUGIN_CALL api_game_window (bool child)
+  {
+    return child ? game_window.child != nullptr ? game_window.child
+                                                : game_window.hWnd
+                 : game_window.hWnd;
+  }
+
+  template <typename T>
+  bool cfg_read (const T& src, void* value, size_t cb)
+  {
+    if (value == nullptr || cb != sizeof (T))
+      return false;
+
+    memcpy (value, &src, sizeof (T));
+    return true;
+  }
+
+  template <typename T>
+  bool cfg_write (T& dst, const void* value, size_t cb)
+  {
+    if (value == nullptr || cb != sizeof (T))
+      return false;
+
+    memcpy (&dst, value, sizeof (T));
+    return true;
+  }
+
+  bool SK_PLUGIN_CALL api_get_cfg (SK_CfgKey key, void* value, size_t cb)
+  {
+    switch (key)
+    {
+      case SK_CFG_FRAMERATE_TARGET_FPS:       return cfg_read (config.render.framerate.target_fps,       value, cb);
+      case SK_CFG_FRAMERATE_PRESENT_INTERVAL: return cfg_read (config.render.framerate.present_interval, value, cb);
+      case SK_CFG_FRAMERATE_SLEEPLESS_WINDOW: return cfg_read (config.render.framerate.sleepless_window, value, cb);
+      case SK_CFG_FRAMERATE_SLEEPLESS_RENDER: return cfg_read (config.render.framerate.sleepless_render, value, cb);
+      case SK_CFG_SYSTEM_LOG_LEVEL:           return cfg_read (config.system.log_level,                  value, cb);
+      case SK_CFG_IMGUI_SHOW_EULA:            return cfg_read (config.imgui.show_eula,                   value, cb);
+      case SK_CFG_OSD_SHOW:                   return cfg_read (config.osd.show,                          value, cb);
+      case SK_CFG_DISPLAY_MAX_LUMINANCE:      return cfg_read (SK_GetCurrentRenderBackend ().display_gamut.maxLocalY,
+                                                                                                         value, cb);
+      case SK_CFG_FRAMERATE_LIMIT_NOW:        return cfg_read (__target_fps,                             value, cb);
+      default:
+        return false;
+    }
+  }
+
+  bool SK_PLUGIN_CALL api_set_cfg (SK_CfgKey key, const void* value, size_t cb)
+  {
+    switch (key)
+    {
+      case SK_CFG_FRAMERATE_TARGET_FPS:       return cfg_write (config.render.framerate.target_fps,       value, cb);
+      case SK_CFG_FRAMERATE_PRESENT_INTERVAL: return cfg_write (config.render.framerate.present_interval, value, cb);
+      case SK_CFG_FRAMERATE_SLEEPLESS_WINDOW: return cfg_write (config.render.framerate.sleepless_window, value, cb);
+      case SK_CFG_FRAMERATE_SLEEPLESS_RENDER: return cfg_write (config.render.framerate.sleepless_render, value, cb);
+      case SK_CFG_SYSTEM_LOG_LEVEL:           return cfg_write (config.system.log_level,                  value, cb);
+      case SK_CFG_IMGUI_SHOW_EULA:            return cfg_write (config.imgui.show_eula,                   value, cb);
+      case SK_CFG_OSD_SHOW:                   return cfg_write (config.osd.show,                          value, cb);
+      case SK_CFG_FRAMERATE_LIMIT_NOW:        return cfg_write (__target_fps,                             value, cb);
+      default: // SK_CFG_DISPLAY_MAX_LUMINANCE is read-only
+        return false;
+    }
+  }
+
+  void* SK_PLUGIN_CALL api_add_command (HMODULE owner, const char* name, SK_CommandFn fn)
+  {
+    if (name == nullptr || *name == '\0' || fn == nullptr)
+      return nullptr;
+
+    if (SK_GetCommandProcessor ()->AddCommand (name, new plugin_command_s (fn)) == nullptr)
+      return nullptr;
+
+    registration_s r;
+    r.kind  = reg_kind::Command;
+    r.owner = owner;
+    r.name  = name;
+
+    return add_registration (std::move (r));
+  }
+
+  void* SK_PLUGIN_CALL api_add_variable (HMODULE owner, const char* name, SK_VarType type, void* storage)
+  {
+    if (name == nullptr || *name == '\0' || storage == nullptr)
+      return nullptr;
+
+    SK_IVariable::VariableType var_type;
+
+    switch (type)
+    {
+      case SK_VAR_BOOL:   var_type = SK_IVariable::Boolean; break;
+      case SK_VAR_INT:    var_type = SK_IVariable::Int;     break;
+      case SK_VAR_FLOAT:  var_type = SK_IVariable::Float;   break;
+      case SK_VAR_DOUBLE: var_type = SK_IVariable::Double;  break;
+      default:
+        return nullptr;
+    }
+
+    if (SK_GetCommandProcessor ()->AddVariable (name, SK_CreateVar (var_type, storage)) == nullptr)
+      return nullptr;
+
+    registration_s r;
+    r.kind  = reg_kind::Variable;
+    r.owner = owner;
+    r.name  = name;
+
+    return add_registration (std::move (r));
+  }
+
+  void SK_PLUGIN_CALL api_log (int level, const wchar_t* tag, const wchar_t* fmt, va_list args)
+  {
+    if (fmt == nullptr)
+      return;
+
+    wchar_t msg [2048] = { };
+
+    _vsnwprintf_s (msg, _TRUNCATE, fmt, args);
+
+    const wchar_t* lvl =
+      level == SK_LOG_WARNING ? L"Warning" :
+      level == SK_LOG_ERROR   ? L"Error"   :
+      level == SK_LOG_DEBUG   ? L"Debug"   : L"Info";
+
+    if (level == SK_LOG_DEBUG && config.system.log_level < 1)
+      return;
+
+    dll_log->Log ( L"[%15.15s] [%s] %s", tag != nullptr ? tag : L"PlugIn", lvl, msg );
+  }
+
+  bool SK_PLUGIN_CALL api_keybind_dialog (SK_KeybindPOD* kb)
+  {
+    if (kb == nullptr)
+      return false;
+
+    SK_Keybind bind;
+
+    bind.bind_name = kb->bind_name;
+    bind.ctrl      = kb->ctrl;
+    bind.shift     = kb->shift;
+    bind.alt       = kb->alt;
+    bind.vKey      = kb->vKey;
+    bind.update ();
+
+    const USHORT vKey  = bind.vKey;
+    const BOOL   ctrl  = bind.ctrl,
+                 shift = bind.shift,
+                 alt   = bind.alt;
+
+    SK_ImGui_KeybindDialog (&bind);
+
+    kb->ctrl  = bind.ctrl;
+    kb->shift = bind.shift;
+    kb->alt   = bind.alt;
+    kb->vKey  = bind.vKey;
+
+    wcsncpy_s (kb->human_readable, bind.human_readable.c_str (), _TRUNCATE);
+
+    return vKey != bind.vKey || ctrl  != bind.ctrl ||
+          shift != bind.shift || alt  != bind.alt;
+  }
+
+  bool SK_PLUGIN_CALL api_xinput_poll (int slot, XINPUT_STATE* pState)
+  {
+    return SK_XInput_PollController (slot, pState);
+  }
+
+  SHORT SK_PLUGIN_CALL api_get_async_key_state (int vk)
+  {
+    return SK_GetAsyncKeyState (vk);
+  }
+
+  bool SK_PLUGIN_CALL api_take_screenshot (int stage, bool allow_sound)
+  {
+    return
+      SK::SteamAPI::TakeScreenshot (static_cast <SK_ScreenshotStage> (stage), allow_sound);
+  }
+
+  void SK_PLUGIN_CALL api_set_plugin_name (const wchar_t* name)
+  {
+    if (name != nullptr)
+      SKX_SetPluginName (name);
+  }
+
+  // -- Folders, console, OSD, frames, window and input state, keybinds, HDR UI
+
+  bool SK_PLUGIN_CALL api_get_path (SK_PathId id, wchar_t* out, size_t cch)
+  {
+    if (out == nullptr || cch == 0)
+      return false;
+
+    const wchar_t* path = nullptr;
+
+    switch (id)
+    {
+      case SK_PATH_CONFIG:    path = SK_GetConfigPath   ();          break;
+      case SK_PATH_HOST:      path = SK_GetHostPath     ();          break;
+      case SK_PATH_DOCUMENTS: path = SK_GetDocumentsDir ().c_str (); break;
+      case SK_PATH_SCREENSHOTS:
+      {
+        auto& rb = SK_GetCurrentRenderBackend ();
+        path = rb.screenshot_mgr->getBasePath ();
+      } break;
+      default: break;
+    }
+
+    if (path == nullptr)
+      return false;
+
+    return wcsncpy_s (out, cch, path, _TRUNCATE) == 0;
+  }
+
+  bool SK_PLUGIN_CALL api_console_exec (const char* cmd_line, char* out, size_t cap)
+  {
+    if (cmd_line == nullptr)
+      return false;
+
+    const SK_ICommandResult result =
+      SK_GetCommandProcessor ()->ProcessCommandLine (cmd_line);
+
+    if (out != nullptr && cap != 0)
+      strncpy_s (out, cap, result.getResult () != nullptr ? result.getResult () : "", _TRUNCATE);
+
+    return result.getStatus () != 0;
+  }
+
+  void SK_PLUGIN_CALL api_osd_text (const char* app_name, const char* text)
+  {
+    if (app_name != nullptr)
+      SK_DrawExternalOSD (app_name, text != nullptr ? text : "");
+  }
+
+  void SK_PLUGIN_CALL api_limiter_suspend (bool suspend)
+  {
+    auto pLimiter =
+      SK::Framerate::GetLimiter (SK_GetCurrentRenderBackend ().swapchain.p);
+
+    if (pLimiter == nullptr)
+      return;
+
+    if (suspend) pLimiter->suspend ();
+    else         pLimiter->resume  ();
+  }
+
+  uint64_t SK_PLUGIN_CALL api_frames_drawn       (void) { return SK_GetFramesDrawn      ();      }
+  bool     SK_PLUGIN_CALL api_game_window_active (void) { return SK_IsGameWindowActive  ();      }
+  HMONITOR SK_PLUGIN_CALL api_render_monitor     (void) { return SK_GetCurrentRenderBackend ().monitor; }
+  uint64_t SK_PLUGIN_CALL api_keybind_editor_frame (void) { return SK_ImGui_GetLastKeybindEditorFrame (); }
+
+  uint32_t SK_PLUGIN_CALL api_imgui_wants_input (void)
+  {
+    uint32_t wants = 0;
+
+    if (SK_ImGui_WantMouseCapture    ()) wants |= SK_IMGUI_WANTS_MOUSE;
+    if (SK_ImGui_WantKeyboardCapture ()) wants |= SK_IMGUI_WANTS_KEYBOARD;
+    if (SK_ImGui_Visible)                wants |= SK_IMGUI_CONTROL_PANEL_OPEN;
+
+    return wants;
+  }
+
+  bool SK_PLUGIN_CALL api_cursor_pos (POINT* pt, bool local)
+  {
+    if (pt == nullptr || ! SK_GetCursorPos (pt))
+      return false;
+
+    if (local)
+      SK_ImGui_Cursor.ScreenToLocal (pt);
+
+    return true;
+  }
+
+  void keybind_from_pod (SK_Keybind& bind, const SK_KeybindPOD* kb)
+  {
+    bind.bind_name      = kb->bind_name;
+    bind.ctrl           = kb->ctrl;
+    bind.shift          = kb->shift;
+    bind.alt            = kb->alt;
+    bind.vKey           = kb->vKey;
+    bind.human_readable = kb->human_readable;
+  }
+
+  void keybind_to_pod (const SK_Keybind& bind, SK_KeybindPOD* kb)
+  {
+    kb->ctrl  = bind.ctrl;
+    kb->shift = bind.shift;
+    kb->alt   = bind.alt;
+    kb->vKey  = bind.vKey;
+
+    wcsncpy_s (kb->human_readable, bind.human_readable.c_str (), _TRUNCATE);
+  }
+
+  void SK_PLUGIN_CALL api_keybind_parse (SK_KeybindPOD* kb)
+  {
+    if (kb == nullptr)
+      return;
+
+    SK_Keybind bind;
+    keybind_from_pod (bind, kb);
+    bind.parse       ();
+    keybind_to_pod   (bind, kb);
+  }
+
+  void SK_PLUGIN_CALL api_keybind_update (SK_KeybindPOD* kb)
+  {
+    if (kb == nullptr)
+      return;
+
+    SK_Keybind bind;
+    keybind_from_pod (bind, kb);
+    bind.update      ();
+    keybind_to_pod   (bind, kb);
+  }
+
+  void* SK_PLUGIN_CALL api_imgui_hdr_nits_callback (void)
+  {
+    return reinterpret_cast <void *> (&SK_ImGui_HDRNitsCallback);
+  }
+
+  const SK_PlugInAPI* the_api (void)
+  {
+    static const SK_PlugInAPI api = []
+    {
+      SK_PlugInAPI a = { };
+
+      a.size  = sizeof (SK_PlugInAPI);
+      a.major = SK_PLUGIN_API_MAJOR;
+      a.minor = SK_PLUGIN_API_MINOR;
+
+      a.register_cb                   = api_register_cb;
+      a.unregister_cb                 = api_unregister_cb;
+      a.create_hook                   = api_create_hook;
+      a.apply_queued_hooks            = api_apply_queued_hooks;
+      a.register_d3d11_cb             = api_register_d3d11_cb;
+      a.d3d11_add_ps_cbuffer_override = api_d3d11_add_ps_cbuffer_override;
+      a.d3d11_set_ps_cbuffer_override = api_d3d11_set_ps_cbuffer_override;
+      a.hdr_16bit_swap                = api_hdr_16bit_swap;
+      a.render_device                 = api_render_device;
+      a.render_api                    = api_render_api;
+      a.frame_delta                   = api_frame_delta;
+      a.game_window                   = api_game_window;
+      a.get_cfg                       = api_get_cfg;
+      a.set_cfg                       = api_set_cfg;
+      a.add_command                   = api_add_command;
+      a.add_variable                  = api_add_variable;
+      a.log                           = api_log;
+      a.keybind_dialog                = api_keybind_dialog;
+      a.xinput_poll                   = api_xinput_poll;
+      a.get_async_key_state           = api_get_async_key_state;
+      a.take_screenshot               = api_take_screenshot;
+      a.set_plugin_name               = api_set_plugin_name;
+      a.imgui_resolve                 = SK_PlugInAPI_ImGuiResolve;
+      a.imgui_struct_ok               = SK_PlugInAPI_ImGuiStructOK;
+      a.get_path                      = api_get_path;
+      a.console_exec                  = api_console_exec;
+      a.osd_text                      = api_osd_text;
+      a.limiter_suspend               = api_limiter_suspend;
+      a.frames_drawn                  = api_frames_drawn;
+      a.game_window_active            = api_game_window_active;
+      a.render_monitor                = api_render_monitor;
+      a.imgui_wants_input             = api_imgui_wants_input;
+      a.cursor_pos                    = api_cursor_pos;
+      a.keybind_editor_frame          = api_keybind_editor_frame;
+      a.keybind_parse                 = api_keybind_parse;
+      a.keybind_update                = api_keybind_update;
+      a.imgui_hdr_nits_callback       = api_imgui_hdr_nits_callback;
+
+      return a;
+    }();
+
+    return &api;
+  }
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// Exported entry point
+//////////////////////////////////////////////////////////////////////////////
+
+extern "C"
+const SK_PlugInAPI* SK_PLUGIN_CALL
+SKX_GetPlugInAPI (uint32_t major, uint32_t min_minor)
+{
+  if (major != SK_PLUGIN_API_MAJOR || min_minor > SK_PLUGIN_API_MINOR)
+  {
+    SK_LOGs0 ( __SK_SUBSYSTEM__,
+               L"A plug-in asked for API %u.%u; this Special K offers %u.%u",
+                 major, min_minor, SK_PLUGIN_API_MAJOR, SK_PLUGIN_API_MINOR );
+    return nullptr;
+  }
+
+  install_adapters ();
+
+  return the_api ();
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// Module lifetime
+//////////////////////////////////////////////////////////////////////////////
+
+void
+SK_PlugInAPI_ReleaseOwner (HMODULE hModule)
+{
+  if (hModule == nullptr)
+    return;
+
+  std::vector <registration_s> removed;
+  std::vector <hook_s>         hooks;
+
+  {
+    auto& reg = registry ();
+    std::scoped_lock lock (reg.lock);
+
+    for (auto it = reg.regs.begin (); it != reg.regs.end ();)
+    {
+      if (it->owner == hModule)
+      {
+        removed.push_back (std::move (*it));
+        it = reg.regs.erase (it);
+      }
+      else ++it;
+    }
+
+    for (auto it = reg.hooks.begin (); it != reg.hooks.end ();)
+    {
+      if (it->owner == hModule)
+      {
+        hooks.push_back (*it);
+        it = reg.hooks.erase (it);
+      }
+      else ++it;
+    }
+
+    republish (reg);
+  }
+
+  for (const auto& r : removed)
+    undo_registration (r);
+
+  for (const auto& h : hooks)
+  {
+    SK_DisableHook (h.target);
+    SK_RemoveHook  (h.target);
+  }
+
+  if (! removed.empty () || ! hooks.empty ())
+  {
+    SK_LOGs0 ( __SK_SUBSYSTEM__,
+               L"Removed %zu registration(s) and %zu hook(s) left by %ws",
+                 removed.size (), hooks.size (),
+                   SK_GetModuleName (hModule).c_str () );
+  }
+}
+
+bool
+SK_PlugInAPI_InitModule (HMODULE hModule, uint32_t flags)
+{
+  using SKPlugIn_Init_pfn = BOOL (WINAPI *)(HMODULE hSpecialK);
+
+  auto SKPlugIn_InitEx =
+    reinterpret_cast <SKPlugIn_InitEx_pfn> (
+      SK_GetProcAddress (hModule, "SKPlugIn_InitEx")
+    );
+
+  auto SKPlugIn_Init =
+    reinterpret_cast <SKPlugIn_Init_pfn> (
+      SK_GetProcAddress (hModule, "SKPlugIn_Init")
+    );
+
+  if (SKPlugIn_InitEx == nullptr && SKPlugIn_Init == nullptr)
+  {
+    dll_log->Log (L"[ SpecialK ] [*] Plug-In Init Failed (Lacks SpecialK PlugIn Entry Point)!");
+    return false;
+  }
+
+  struct init_call {
+    static BOOL run ( SKPlugIn_InitEx_pfn init_ex, SKPlugIn_Init_pfn init,
+                      const SK_PlugInAPI* api,     uint32_t          flags ) noexcept
+    {
+      __try {
+        return init_ex != nullptr ? init_ex (SK_GetDLL (), api, flags)
+                                  : init    (SK_GetDLL ());
+      }
+      __except (EXCEPTION_EXECUTE_HANDLER) {
+        return FALSE;
+      }
+    }
+  };
+
+  const BOOL ok =
+    init_call::run (SKPlugIn_InitEx, SKPlugIn_Init, the_api (), flags);
+
+  if (! ok)
+  {
+    dll_log->Log (L"[ SpecialK ] [*] Plug-In Init Failed (Plug-In returned false)!");
+
+    SK_PlugInAPI_ShutdownModule (hModule, SK_UNLOAD_FAILED);
+
+    return false;
+  }
+
+  dll_log->Log ( L"[ SpecialK ] [*] Plug-In Init Success (%s, %hs)!",
+                   SK_GetModuleName (hModule).c_str (),
+                   SKPlugIn_InitEx != nullptr ? "plug-in API" : "legacy entry point" );
+
+  return true;
+}
+
+void
+SK_PlugInAPI_ShutdownModule (HMODULE hModule, SK_UnloadReason reason)
+{
+  using SKPlugIn_Shutdown_pfn = BOOL (WINAPI *)(LPVOID user);
+
+  auto SKPlugIn_ShutdownEx =
+    reinterpret_cast <SKPlugIn_ShutdownEx_pfn> (
+      SK_GetProcAddress (hModule, "SKPlugIn_ShutdownEx")
+    );
+
+  auto SKPlugIn_Shutdown =
+    reinterpret_cast <SKPlugIn_Shutdown_pfn> (
+      SK_GetProcAddress (hModule, "SKPlugIn_Shutdown")
+    );
+
+  // A failed init gets ShutdownEx so the plug-in can undo partial work; the
+  //   legacy shutdown was never called after a failed init, so it still isn't
+  struct shutdown_call {
+    static bool run ( SKPlugIn_ShutdownEx_pfn shutdown_ex, SKPlugIn_Shutdown_pfn shutdown,
+                      SK_UnloadReason         reason ) noexcept
+    {
+      __try {
+        if      (shutdown_ex != nullptr) shutdown_ex (reason);
+        else if (shutdown    != nullptr && reason != SK_UNLOAD_FAILED)
+                                         shutdown    (nullptr);
+      }
+      __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+      }
+
+      return true;
+    }
+  };
+
+  if (! shutdown_call::run (SKPlugIn_ShutdownEx, SKPlugIn_Shutdown, reason))
+  {
+    SK_LOGs0 ( __SK_SUBSYSTEM__, L"%ws raised an exception during shutdown",
+                 SK_GetModuleName (hModule).c_str () );
+  }
+
+  SK_PlugInAPI_ReleaseOwner (hModule);
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// Calls from Special K
+//////////////////////////////////////////////////////////////////////////////
+
+void
+SK_PlugInAPI_KeyPress (BOOL Control, BOOL Shift, BOOL Alt, BYTE vkCode)
+{
+  for_each_callback (SK_PLUGIN_CB_KEY_PRESS, [&](const listener_s& l) {
+    reinterpret_cast <SK_PlugInCB_KeyPress_pfn> (l.fn) (Control, Shift, Alt, vkCode);
+  });
+}
+
+// Called once per present from SK_EndBufferSwap
+void
+SK_PlugInAPI_EndFrame (void)
+{
+  for_each_callback (SK_PLUGIN_CB_END_FRAME, [](const listener_s& l) {
+    reinterpret_cast <SK_PlugInCB_Frame_pfn> (l.fn) ();
+  });
+}
+
+void
+SK_PlugInAPI_DrawWindows (bool control_panel_open)
+{
+  for_each_callback (SK_PLUGIN_CB_DRAW_WINDOWS, [&](const listener_s& l) {
+    ImGui::PushID (l.fn);
+    reinterpret_cast <SK_PlugInCB_DrawWindows_pfn> (l.fn) (control_panel_open);
+    ImGui::PopID  ();
+  });
+}
+
+void
+SK_PlugInAPI_DrawEULA (void)
+{
+  for_each_callback (SK_PLUGIN_CB_EULA, [](const listener_s& l) {
+    reinterpret_cast <SK_PlugInCB_EULA_pfn> (l.fn) ();
+  });
+}
+
+void
+SK_PlugInAPI_KeyboardFilter (BYTE* keys, bool dinput)
+{
+  for_each_callback (SK_PLUGIN_CB_KEYBOARD_FILTER, [&](const listener_s& l) {
+    reinterpret_cast <SK_PlugInCB_KeyboardFilter_pfn> (l.fn) (keys, dinput);
+  });
+}
+
+bool
+SK_PlugInAPI_DI8MouseFilter (DWORD cbData, void* state)
+{
+  bool succeed = false;
+
+  for_each_callback (SK_PLUGIN_CB_DI8_MOUSE_FILTER, [&](const listener_s& l) {
+    succeed |= reinterpret_cast <SK_PlugInCB_DI8MouseFilter_pfn> (l.fn) (cbData, state);
+  });
+
+  return succeed;
+}
+
+bool
+SK_PlugInAPI_XInputVirtualPad (XINPUT_STATE* pState)
+{
+  bool replaced = false;
+
+  for_each_callback (SK_PLUGIN_CB_XINPUT_VIRTUAL_PAD, [&](const listener_s& l) {
+    replaced |= reinterpret_cast <SK_PlugInCB_XInputVirtualPad_pfn> (l.fn) (pState);
+  });
+
+  return replaced;
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// D3D11 events
+//////////////////////////////////////////////////////////////////////////////
+
+thread_local uint32_t SK_PlugInAPI_D3D11_Busy = 0;
+
+bool
+SK_PlugInAPI_D3D11_Listening (SK_D3D11_Event ev) noexcept
+{
+  const auto idx =
+    static_cast <uint32_t> (ev);
+
+  if (idx >= num_d3d11_events)
+    return false;
+
+  if (registry ().d3d11_count [idx].load (std::memory_order_relaxed) == 0)
+    return false;
+
+  return
+    (SK_PlugInAPI_D3D11_Busy & (1u << idx)) == 0;
+}
+
+namespace
+{
+  void call_d3d11_listener ( SK_D3D11_Callback fn,   SK_D3D11_Event ev,
+                             SK_D3D11_EventHeader* args, void*     user ) noexcept
+  {
+    __try {
+      fn (ev, args, user);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+  }
+
+  // Runs the listeners for one phase; returns true when one asked to skip
+  bool run_d3d11_listeners (SK_D3D11_Event ev, SK_D3D11_EventHeader* args) noexcept
+  {
+    const auto idx = static_cast <uint32_t> (ev);
+    const auto bit = 1u << idx;
+
+    auto list =
+      registry ().d3d11 [idx].load ();
+
+    if (! list || list->empty ())
+      return false;
+
+    SK_PlugInAPI_D3D11_Busy |= bit;
+
+    for (const auto& l : *list)
+    {
+      call_d3d11_listener (reinterpret_cast <SK_D3D11_Callback> (l.fn), ev, args, l.user);
+
+      if (args->phase == SK_D3D11_PHASE_BEFORE && args->skip)
+        break;
+    }
+
+    SK_PlugInAPI_D3D11_Busy &= ~bit;
+
+    return args->skip;
+  }
+}
+
+bool
+SK_PlugInAPI_D3D11_Before (SK_D3D11_Event ev, SK_D3D11_EventHeader* args) noexcept
+{
+  args->phase = SK_D3D11_PHASE_BEFORE;
+  args->skip  = false;
+
+  return run_d3d11_listeners (ev, args);
+}
+
+void
+SK_PlugInAPI_D3D11_After (SK_D3D11_Event ev, SK_D3D11_EventHeader* args) noexcept
+{
+  args->phase = SK_D3D11_PHASE_AFTER;
+  args->skip  = false;
+
+  run_d3d11_listeners (ev, args);
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// ImGui functions for plug-ins (generated by sdk/tools/imgui_gen.ps1)
+//////////////////////////////////////////////////////////////////////////////
+
+namespace
+{
+  struct SK_ImGuiExport {
+    const char* key;   // qualified name + parameter types
+    uint64_t    hash;  // name, canonical types and qualifiers
+    void*       fn;    // SK_PLUGIN_CALL thunk; members take the object first
+  };
+}
+
+#include "plugin_imgui_table.inl"
+#include "../../sdk/include/SpecialK/imgui_layout.inl"
+
+void*
+SK_PLUGIN_CALL
+SK_PlugInAPI_ImGuiResolve (const char* name, uint64_t sig_hash)
+{
+  static const auto* index = []
+  {
+    auto* map =
+      new std::unordered_map <std::string_view, const SK_ImGuiExport*> ();
+
+    map->reserve (std::size (sk_imgui_exports));
+
+    for (const auto& e : sk_imgui_exports)
+      map->emplace (e.key, &e);
+
+    return map;
+  }();
+
+  if (name == nullptr)
+    return nullptr;
+
+  const auto it =
+    index->find (name);
+
+  if (it == index->cend ())
+  {
+    SK_LOGs1 (__SK_SUBSYSTEM__, L"A plug-in asked for an unknown ImGui function: %hs", name);
+    return nullptr;
+  }
+
+  if (it->second->hash != sig_hash)
+  {
+    SK_LOGs0 (__SK_SUBSYSTEM__, L"A plug-in asked for %hs with a different signature", name);
+    return nullptr;
+  }
+
+  return it->second->fn;
+}
+
+bool
+SK_PLUGIN_CALL
+SK_PlugInAPI_ImGuiStructOK (uint32_t group, uint64_t layout_hash)
+{
+  if (group > SK_IMGUI_STRUCTS_INTERNAL)
+    return false;
+
+  const bool ok =
+    SK_ImGui_LayoutHash (group) == layout_hash;
+
+  if (! ok)
+    SK_LOGs0 (__SK_SUBSYSTEM__, L"A plug-in's ImGui %ws structs differ from Special K's",
+                group == SK_IMGUI_STRUCTS_PUBLIC ? L"public" : L"internal");
+
+  return ok;
+}

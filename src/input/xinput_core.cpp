@@ -22,6 +22,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
 #include <imgui/font_awesome.h>
 #include <system_error>
 
@@ -666,6 +667,15 @@ XInputGetState1_4_Detour (
         pState->dwPacketNumber =
           InterlockedIncrement (&last_packet [0]) + 1;
       }
+    }
+
+    // External plug-ins' virtual gamepad (plug-in API)
+    if (SK_PlugInAPI_XInputVirtualPad (pState))
+    {
+      pState->dwPacketNumber =
+        InterlockedIncrement (&last_packet [0]) + 1;
+
+      dwRet = ERROR_SUCCESS;
     }
   }
 

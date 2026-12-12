@@ -20,6 +20,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
 #include <hidclass.h>
 #include <resource.h>
 
@@ -598,6 +599,9 @@ GetKeyboardState_Detour (PBYTE lpKeyState) noexcept
       SK_Win32_Backend->markRead (sk_win32_func::GetKeyboardState);
     else
       SK_Win32_Backend->markHidden (sk_win32_func::GetKeyboardState);
+
+    // External plug-ins (plug-in API) see what the game is given, and may change it
+    SK_PlugInAPI_KeyboardFilter (lpKeyState, false);
   }
 
   return bRet;

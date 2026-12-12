@@ -22,6 +22,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
 
 #include <SpecialK/control_panel.h>
 
@@ -8583,6 +8584,9 @@ SK_ImGui_StageNextFrame (void)
     if (imgui_about)   ImGui::ShowAboutWindow    ( );
     if (implot_demo)   ImPlot::ShowDemoWindow    ( );
   }
+
+  // External plug-ins' own windows (plug-in API), whether or not the control panel is open
+  SK_PlugInAPI_DrawWindows (SK_ImGui_Visible);
 
 
   // Don't draw widgets on the first frame, stuff may not be

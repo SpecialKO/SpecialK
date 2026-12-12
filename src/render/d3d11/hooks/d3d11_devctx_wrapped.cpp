@@ -22,6 +22,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
 
 #ifdef  __SK_SUBSYSTEM__
 #undef  __SK_SUBSYSTEM__
@@ -802,10 +803,21 @@ public:
       pReal->VSSetShader (pVertexShader, ppClassInstances, NumClassInstances);
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE DrawIndexed (
     _In_  UINT IndexCount,
     _In_  UINT StartIndexLocation,
     _In_  INT  BaseVertexLocation ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_INDEXED,
+      SK_D3D11_DrawIndexedArgs { { sizeof (SK_D3D11_DrawIndexedArgs) }, this, IndexCount, StartIndexLocation, BaseVertexLocation },
+      [this](auto& a) { SK_PlugInBody_DrawIndexed (a.IndexCount, a.StartIndexLocation, a.BaseVertexLocation); } );
+  }
+
+  void SK_PlugInBody_DrawIndexed (
+    _In_  UINT IndexCount,
+    _In_  UINT StartIndexLocation,
+    _In_  INT  BaseVertexLocation )
   {
     TraceAPI
 
@@ -825,9 +837,19 @@ public:
       );
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE Draw (
     _In_  UINT VertexCount,
     _In_  UINT StartVertexLocation ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW,
+      SK_D3D11_DrawArgs { { sizeof (SK_D3D11_DrawArgs) }, this, VertexCount, StartVertexLocation },
+      [this](auto& a) { SK_PlugInBody_Draw (a.VertexCount, a.StartVertexLocation); } );
+  }
+
+  void SK_PlugInBody_Draw (
+    _In_  UINT VertexCount,
+    _In_  UINT StartVertexLocation )
   {
     TraceAPI
 
@@ -1164,10 +1186,21 @@ public:
     );
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE OMSetRenderTargets (
     _In_range_     (0, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT) UINT                           NumViews,
     _In_reads_opt_ (NumViews)                                  ID3D11RenderTargetView *const *ppRenderTargetViews,
     _In_opt_                                                   ID3D11DepthStencilView        *pDepthStencilView ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_OM_SET_RENDER_TARGETS,
+      SK_D3D11_OMSetRenderTargetsArgs { { sizeof (SK_D3D11_OMSetRenderTargetsArgs) }, this, NumViews, ppRenderTargetViews, pDepthStencilView },
+      [this](auto& a) { SK_PlugInBody_OMSetRenderTargets (a.NumViews, a.ppRenderTargetViews, a.pDepthStencilView); } );
+  }
+
+  void SK_PlugInBody_OMSetRenderTargets (
+    _In_range_     (0, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT) UINT                           NumViews,
+    _In_reads_opt_ (NumViews)                                  ID3D11RenderTargetView *const *ppRenderTargetViews,
+    _In_opt_                                                   ID3D11DepthStencilView        *pDepthStencilView )
   {
     TraceAPI
 
@@ -1305,10 +1338,21 @@ public:
       );
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE Dispatch (
     _In_ UINT ThreadGroupCountX,
     _In_ UINT ThreadGroupCountY,
     _In_ UINT ThreadGroupCountZ ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DISPATCH,
+      SK_D3D11_DispatchArgs { { sizeof (SK_D3D11_DispatchArgs) }, this, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ },
+      [this](auto& a) { SK_PlugInBody_Dispatch (a.ThreadGroupCountX, a.ThreadGroupCountY, a.ThreadGroupCountZ); } );
+  }
+
+  void SK_PlugInBody_Dispatch (
+    _In_ UINT ThreadGroupCountX,
+    _In_ UINT ThreadGroupCountY,
+    _In_ UINT ThreadGroupCountZ )
   {
     TraceAPI
 
@@ -1359,9 +1403,19 @@ public:
     );
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE RSSetViewports (
     _In_range_     (0, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE) UINT          NumViewports,
     _In_reads_opt_ (NumViewports)                                          const D3D11_VIEWPORT *pViewports ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_RS_SET_VIEWPORTS,
+      SK_D3D11_RSSetViewportsArgs { { sizeof (SK_D3D11_RSSetViewportsArgs) }, this, NumViewports, pViewports },
+      [this](auto& a) { SK_PlugInBody_RSSetViewports (a.NumViewports, a.pViewports); } );
+  }
+
+  void SK_PlugInBody_RSSetViewports (
+    _In_range_     (0, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE) UINT          NumViewports,
+    _In_reads_opt_ (NumViewports)                                          const D3D11_VIEWPORT *pViewports )
   {
     TraceAPI
 
@@ -1549,12 +1603,25 @@ public:
       pReal->GetResourceMinLOD (pResource);
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE ResolveSubresource (
     _In_ ID3D11Resource *pDstResource,
     _In_ UINT            DstSubresource,
     _In_ ID3D11Resource *pSrcResource,
     _In_ UINT            SrcSubresource,
     _In_ DXGI_FORMAT     Format ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_RESOLVE_SUBRESOURCE,
+      SK_D3D11_ResolveSubresourceArgs { { sizeof (SK_D3D11_ResolveSubresourceArgs) }, this, pDstResource, DstSubresource, pSrcResource, SrcSubresource, Format },
+      [this](auto& a) { SK_PlugInBody_ResolveSubresource (a.pDstResource, a.DstSubresource, a.pSrcResource, a.SrcSubresource, a.Format); } );
+  }
+
+  void SK_PlugInBody_ResolveSubresource (
+    _In_ ID3D11Resource *pDstResource,
+    _In_ UINT            DstSubresource,
+    _In_ ID3D11Resource *pSrcResource,
+    _In_ UINT            SrcSubresource,
+    _In_ DXGI_FORMAT     Format )
   {
     TraceAPI
 

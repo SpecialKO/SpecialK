@@ -22,6 +22,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
 #include <SpecialK/resource.h>
 
 #ifdef  __SK_SUBSYSTEM__
@@ -636,8 +637,12 @@ extern void BasicInit (void);
   {
 #ifdef _WIN64
     case SK_GAME_ID::NieRAutomata:
-      SK_FAR_InitPlugin ();
-      break;
+    {
+      // The external FAR plug-in replaces the built-in one
+      extern bool SK_Import_HasPlugIn (const wchar_t* wszFileName);
+      if (! SK_Import_HasPlugIn (L"FAR64.dll"))
+        SK_FAR_InitPlugin ();
+    } break;
 
     case SK_GAME_ID::BlueReflection:
       SK_IT_InitPlugin ();
@@ -4791,6 +4796,10 @@ SK_EndBufferSwap (HRESULT hr, IUnknown* device, SK_TLS* pTLS)
   {
     end_frame_fn ();
   }
+
+  // External plug-ins (plug-in API): once per present.  Not through
+  //   end_frame_fns, which SK_D3D11_EndFrame and SK_D3D12_EndFrame run again.
+  SK_PlugInAPI_EndFrame ();
 
 
   auto _FrameTick = [&](bool bWait = true) -> void

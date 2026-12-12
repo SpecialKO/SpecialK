@@ -552,6 +552,9 @@
     <ClInclude Include="include\SpecialK\injection\injection.h">
       <Filter>Header Files\Backends\Injection</Filter>
     </ClInclude>
+    <ClInclude Include="include\SpecialK\plugin\plugin_api.h">
+      <Filter>Header Files\Plugins</Filter>
+    </ClInclude>
     <ClInclude Include="include\SpecialK\plugin\plugin_mgr.h">
       <Filter>Header Files\Plugins</Filter>
     </ClInclude>
@@ -3402,6 +3405,9 @@
       <Filter>Source Files\Diagnostics</Filter>
     </ClCompile>
     <ClCompile Include="src\plugins\ds3.cpp">
+      <Filter>Source Files\Plugins</Filter>
+    </ClCompile>
+    <ClCompile Include="src\plugins\plugin_api.cpp">
       <Filter>Source Files\Plugins</Filter>
     </ClCompile>
     <ClCompile Include="src\plugins\nier.cpp">
