@@ -874,6 +874,24 @@ SK_PlugInManager_SetReloadOnRebuild (bool reload)
   ini->write ();
 }
 
+// The thread running the boot stage, while it runs (0 otherwise)
+static volatile LONG boot_stage_thread = 0;
+
+void
+SK_PlugInManager_WaitForBootStage (void)
+{
+  const LONG tid =
+    ReadAcquire (&boot_stage_thread);
+
+  if (tid == 0 || tid == static_cast <LONG> (GetCurrentThreadId ()))
+    return;
+
+  SK_LOGs0 (__SK_SUBSYSTEM__, L"Graphics start-up waits for the boot stage (tid=%x)", GetCurrentThreadId ());
+
+  while (ReadAcquire (&boot_stage_thread) != 0)
+    SK_Sleep (10);
+}
+
 void
 SK_PlugInManager_LoadStage (SK_PlugInStage stage)
 {
@@ -881,6 +899,15 @@ SK_PlugInManager_LoadStage (SK_PlugInStage stage)
 
   if (m.stage_done.load () >= static_cast <int> (stage))
     return;
+
+  // Install dialogs, downloads and the plug-ins' own start-up can take a while. The
+  //   game's D3D11 / DXGI calls wait for them: given up on, Special K's DXGI start-up
+  //   comes after the game's swap chain, and a game such as NieR:Automata stops drawing
+  struct boot_hold_s {
+    bool held;
+    explicit boot_hold_s (bool boot) : held (boot) { if (held) WriteRelease (&boot_stage_thread, static_cast <LONG> (GetCurrentThreadId ())); }
+            ~boot_hold_s (void)                    { if (held) WriteRelease (&boot_stage_thread, 0); }
+  } hold (stage == SK_PlugInStage::Boot);
 
   std::scoped_lock lock (m.lock);
 

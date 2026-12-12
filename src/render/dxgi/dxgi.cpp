@@ -575,6 +575,11 @@ bool WaitForInitDXGI (DWORD dwTimeout)
   if (initializing_dxgi)
     return true;
 
+  // Special K's DXGI start-up comes after the boot-stage plug-ins: time spent on
+  //   them does not count against dwTimeout
+  extern void SK_PlugInManager_WaitForBootStage (void);
+              SK_PlugInManager_WaitForBootStage ();
+
   // Waiting while Streamline has plugins loaded would deadlock us in local injection
   if (SK_IsModuleLoaded (L"sl.common.dll") || SK_RunLHIfBitness (64, SK_IsModuleLoaded (L"NvPresent64.dll"),
                                                                      SK_IsModuleLoaded (L"NvPresent.dll")))

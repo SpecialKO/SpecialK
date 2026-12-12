@@ -106,6 +106,9 @@ struct SK_ManagedPlugIn {
 // Loads every enabled plug-in whose stage is at or before this one (the first call
 //   also finds them); each plug-in loads once
 void SK_PlugInManager_LoadStage   (SK_PlugInStage stage);
+// While the boot stage runs (install dialogs, downloads, plug-in start-up), other
+//   threads that call this wait for it to finish
+void SK_PlugInManager_WaitForBootStage (void);
 // Calls every loaded plug-in's shutdown
 void SK_PlugInManager_Shutdown    (void);
 
