@@ -1,0 +1,445 @@
+/**
+ * This file is part of Special K.
+ *
+ * Special K is free software : you can redistribute it
+ * and/or modify it under the terms of the GNU General Public License
+ * as published by The Free Software Foundation, either version 3 of
+ * the License, or (at your option) any later version.
+ *
+ * Special K is distributed in the hope that it will be useful,
+ *
+ * But WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Special K.
+ *
+ *   If not, see <http://www.gnu.org/licenses/>.
+ *
+**/
+
+//
+// Special K plug-in API
+// ---------------------
+//
+//  The one header an external plug-in needs to talk to Special K.
+//
+//  Rules (see the design document):
+//
+//   * C types only: no std:: types and no Special K classes cross the boundary,
+//       strings are passed in caller-owned buffers.  Special K and every plug-in
+//       link their own CRT (/MT), so memory is always freed by the side that
+//       allocated it.
+//
+//   * Fields are only ever appended.  A plug-in checks SK_PlugInAPI::size
+//       (or SK_PLUGIN_API_HAS) before it uses a field newer than the minor
+//       version it asked for, and turns that feature off when it is missing.
+//
+//   * A new major version is a breaking change; Special K refuses plug-ins
+//       built for another major version.
+//
+//   * Every registration (callback, hook, D3D11 listener, console command or
+//       variable) is owned by the HMODULE passed in.  Special K removes whatever
+//       a plug-in leaves behind when it unloads or when its init fails.
+//
+//   * Every function pointer and callback uses SK_PLUGIN_CALL (__cdecl), so
+//       32-bit plug-ins and Special K agree whatever default either is built with.
+//
+
+#ifndef SK_PLUGIN_API_H
+#define SK_PLUGIN_API_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdarg.h>
+
+#ifndef __cplusplus
+# include <stdbool.h>
+#endif
+
+#include <Windows.h>
+#include <d3d11.h>
+
+// XINPUT_STATE, by its struct tag: Special K has its own XInput declarations,
+//   so this header does not include <Xinput.h>; plug-ins include it themselves
+struct _XINPUT_STATE;
+
+#define SK_PLUGIN_API_MAJOR 1 // breaking change
+#define SK_PLUGIN_API_MINOR 0 // fields appended
+
+#define SK_PLUGIN_CALL __cdecl
+
+// True when the API table a plug-in received carries the given field
+#define SK_PLUGIN_API_HAS(api,field)                                  \
+  ( (api) != NULL &&                                                  \
+    (api)->size >= offsetof (SK_PlugInAPI, field) + sizeof ((api)->field) )
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+//////////////////////////////////////////////////////////////////////////////
+// Callbacks
+//////////////////////////////////////////////////////////////////////////////
+
+typedef enum SK_PlugIn_CallbackType {
+  SK_PLUGIN_CB_FIRST_FRAME        = 0, // SK_PlugInCB_FirstFrame_pfn
+  SK_PLUGIN_CB_BEGIN_FRAME        = 1, // SK_PlugInCB_Frame_pfn
+  SK_PLUGIN_CB_END_FRAME          = 2, // SK_PlugInCB_Frame_pfn
+  SK_PLUGIN_CB_KEY_PRESS          = 3, // SK_PlugInCB_KeyPress_pfn
+  SK_PLUGIN_CB_CONTROL_PANEL      = 4, // SK_PlugInCB_ControlPanel_pfn
+  SK_PLUGIN_CB_DRAW_WINDOWS       = 5, // SK_PlugInCB_DrawWindows_pfn
+  SK_PLUGIN_CB_EULA               = 6, // SK_PlugInCB_EULA_pfn
+  SK_PLUGIN_CB_KEYBOARD_FILTER    = 7, // SK_PlugInCB_KeyboardFilter_pfn
+  SK_PLUGIN_CB_DI8_MOUSE_FILTER   = 8, // SK_PlugInCB_DI8MouseFilter_pfn
+  SK_PLUGIN_CB_XINPUT_VIRTUAL_PAD = 9, // SK_PlugInCB_XInputVirtualPad_pfn
+  SK_PLUGIN_CB_EXIT_GAME          = 10,// SK_PlugInCB_Frame_pfn
+
+  SK_PLUGIN_CB_COUNT_V1_0
+} SK_PlugIn_CallbackType;
+
+// The first frame the game presents (swap chain, sync interval, flags)
+typedef void (SK_PLUGIN_CALL *SK_PlugInCB_FirstFrame_pfn)    (IUnknown* pSwapChain, UINT SyncInterval, UINT Flags);
+// Begin frame, end frame and exit game
+typedef void (SK_PLUGIN_CALL *SK_PlugInCB_Frame_pfn)         (void);
+// A key went down while the game had focus
+typedef void (SK_PLUGIN_CALL *SK_PlugInCB_KeyPress_pfn)      (BOOL Control, BOOL Shift, BOOL Alt, BYTE vkCode);
+// The plug-in's part of Special K's control panel; return true when a setting changed
+typedef bool (SK_PLUGIN_CALL *SK_PlugInCB_ControlPanel_pfn)  (void);
+// Every frame: the plug-in's own ImGui windows, whether or not the control panel is open
+typedef void (SK_PLUGIN_CALL *SK_PlugInCB_DrawWindows_pfn)   (bool control_panel_open);
+// Extra terms shown in Special K's EULA dialog
+typedef void (SK_PLUGIN_CALL *SK_PlugInCB_EULA_pfn)          (void);
+// What the game reads from the keyboard, after Special K's own filtering, and may be changed:
+//   256 virtual-key bytes from GetKeyboardState (dinput = false) or 256 DIK scan-code bytes
+//   from a DirectInput 8 keyboard (dinput = true)
+typedef void (SK_PLUGIN_CALL *SK_PlugInCB_KeyboardFilter_pfn)(BYTE* keys, bool dinput);
+// DirectInput 8 mouse state (DIMOUSESTATE or DIMOUSESTATE2, by cbData); returning true makes
+//   the call succeed, for example to replay input while the device is not acquired
+typedef bool (SK_PLUGIN_CALL *SK_PlugInCB_DI8MouseFilter_pfn)(DWORD cbData, void* state);
+// A virtual gamepad for the game's XInput slot 0: returning true gives the game pState as the
+//   plug-in left it, connected, as a new packet
+typedef bool (SK_PLUGIN_CALL *SK_PlugInCB_XInputVirtualPad_pfn)(struct _XINPUT_STATE* pState);
+
+//////////////////////////////////////////////////////////////////////////////
+// D3D11 events
+//////////////////////////////////////////////////////////////////////////////
+//
+//  Each listener is called before and after the call, in registration order.
+//
+//  Before: the arguments are writable.  A listener may point them elsewhere (a
+//    changed texture description, other viewports) for the rest of the call.
+//    Setting skip = true skips the call (and the remaining listeners' before
+//    step); for calls that return an HRESULT, hr is then returned to the game.
+//
+//  After: hr holds the result, and created objects are in their out pointers.
+//
+//  Calls a listener makes on the same device or context from inside its own
+//    event do not raise that event again.
+//
+
+typedef enum SK_D3D11_Event {
+  SK_D3D11_EVENT_CREATE_BUFFER               = 0, // SK_D3D11_CreateBufferArgs
+  SK_D3D11_EVENT_CREATE_TEXTURE2D            = 1, // SK_D3D11_CreateTexture2DArgs
+  SK_D3D11_EVENT_CREATE_SHADER_RESOURCE_VIEW = 2, // SK_D3D11_CreateShaderResourceViewArgs
+  SK_D3D11_EVENT_DRAW                        = 3, // SK_D3D11_DrawArgs
+  SK_D3D11_EVENT_DRAW_INDEXED                = 4, // SK_D3D11_DrawIndexedArgs
+  SK_D3D11_EVENT_DISPATCH                    = 5, // SK_D3D11_DispatchArgs
+  SK_D3D11_EVENT_RS_SET_VIEWPORTS            = 6, // SK_D3D11_RSSetViewportsArgs
+  SK_D3D11_EVENT_OM_SET_RENDER_TARGETS       = 7, // SK_D3D11_OMSetRenderTargetsArgs
+  SK_D3D11_EVENT_RESOLVE_SUBRESOURCE         = 8, // SK_D3D11_ResolveSubresourceArgs
+
+  SK_D3D11_EVENT_COUNT_V1_0
+} SK_D3D11_Event;
+
+typedef enum SK_D3D11_Phase {
+  SK_D3D11_PHASE_BEFORE = 0,
+  SK_D3D11_PHASE_AFTER  = 1
+} SK_D3D11_Phase;
+
+typedef struct SK_D3D11_EventHeader {
+  uint32_t       size;  // sizeof the whole args struct
+  SK_D3D11_Phase phase;
+  bool           skip;  // before: set to skip the call
+  HRESULT        hr;    // before + skip: returned to the game; after: the result
+} SK_D3D11_EventHeader;
+
+typedef struct SK_D3D11_CreateBufferArgs {
+  SK_D3D11_EventHeader          hdr;
+  ID3D11Device*                 pDevice;
+  const D3D11_BUFFER_DESC*      pDesc;
+  const D3D11_SUBRESOURCE_DATA* pInitialData;
+  ID3D11Buffer**                ppBuffer;
+} SK_D3D11_CreateBufferArgs;
+
+typedef struct SK_D3D11_CreateTexture2DArgs {
+  SK_D3D11_EventHeader          hdr;
+  ID3D11Device*                 pDevice;
+  const D3D11_TEXTURE2D_DESC*   pDesc;
+  const D3D11_SUBRESOURCE_DATA* pInitialData;
+  ID3D11Texture2D**             ppTexture2D;
+} SK_D3D11_CreateTexture2DArgs;
+
+typedef struct SK_D3D11_CreateShaderResourceViewArgs {
+  SK_D3D11_EventHeader                   hdr;
+  ID3D11Device*                          pDevice;
+  ID3D11Resource*                        pResource;
+  const D3D11_SHADER_RESOURCE_VIEW_DESC* pDesc;
+  ID3D11ShaderResourceView**             ppSRView;
+} SK_D3D11_CreateShaderResourceViewArgs;
+
+typedef struct SK_D3D11_DrawArgs {
+  SK_D3D11_EventHeader hdr;
+  ID3D11DeviceContext* pDevCtx;
+  UINT                 VertexCount;
+  UINT                 StartVertexLocation;
+} SK_D3D11_DrawArgs;
+
+typedef struct SK_D3D11_DrawIndexedArgs {
+  SK_D3D11_EventHeader hdr;
+  ID3D11DeviceContext* pDevCtx;
+  UINT                 IndexCount;
+  UINT                 StartIndexLocation;
+  INT                  BaseVertexLocation;
+} SK_D3D11_DrawIndexedArgs;
+
+typedef struct SK_D3D11_DispatchArgs {
+  SK_D3D11_EventHeader hdr;
+  ID3D11DeviceContext* pDevCtx;
+  UINT                 ThreadGroupCountX;
+  UINT                 ThreadGroupCountY;
+  UINT                 ThreadGroupCountZ;
+} SK_D3D11_DispatchArgs;
+
+typedef struct SK_D3D11_RSSetViewportsArgs {
+  SK_D3D11_EventHeader  hdr;
+  ID3D11DeviceContext*  pDevCtx;
+  UINT                  NumViewports;
+  const D3D11_VIEWPORT* pViewports;
+} SK_D3D11_RSSetViewportsArgs;
+
+typedef struct SK_D3D11_OMSetRenderTargetsArgs {
+  SK_D3D11_EventHeader           hdr;
+  ID3D11DeviceContext*           pDevCtx;
+  UINT                           NumViews;
+  ID3D11RenderTargetView* const* ppRenderTargetViews;
+  ID3D11DepthStencilView*        pDepthStencilView;
+} SK_D3D11_OMSetRenderTargetsArgs;
+
+typedef struct SK_D3D11_ResolveSubresourceArgs {
+  SK_D3D11_EventHeader hdr;
+  ID3D11DeviceContext* pDevCtx;
+  ID3D11Resource*      pDstResource;
+  UINT                 DstSubresource;
+  ID3D11Resource*      pSrcResource;
+  UINT                 SrcSubresource;
+  DXGI_FORMAT          Format;
+} SK_D3D11_ResolveSubresourceArgs;
+
+// args points at the event's args struct, which starts with SK_D3D11_EventHeader
+typedef void (SK_PLUGIN_CALL *SK_D3D11_Callback)(SK_D3D11_Event ev, SK_D3D11_EventHeader* args, void* user);
+
+// A pixel shader constant buffer override (Special K's existing mechanism):
+//   while enabled, bytes [start_addr, start_addr + size) of the constant buffer bound
+//   at slot, for the pixel shader with this hash and a buffer of buffer_size bytes,
+//   are replaced with values
+typedef struct SK_CBufferOverride {
+  uint32_t shader_crc32c;   // pixel shader hash, as shown in Special K's shader tools
+  uint32_t buffer_size;     // bytes
+  bool     enable;
+  uint32_t slot;
+  uint32_t start_addr;      // bytes
+  uint32_t size;            // bytes, at most sizeof (values)
+  float    values [128];
+} SK_CBufferOverride;
+
+//////////////////////////////////////////////////////////////////////////////
+// Settings
+//////////////////////////////////////////////////////////////////////////////
+
+typedef enum SK_CfgKey {
+  SK_CFG_FRAMERATE_TARGET_FPS       = 0, // float
+  SK_CFG_FRAMERATE_PRESENT_INTERVAL = 1, // int
+  SK_CFG_FRAMERATE_SLEEPLESS_WINDOW = 2, // bool
+  SK_CFG_FRAMERATE_SLEEPLESS_RENDER = 3, // bool
+  SK_CFG_SYSTEM_LOG_LEVEL           = 4, // int
+  SK_CFG_IMGUI_SHOW_EULA            = 5, // bool
+  SK_CFG_OSD_SHOW                   = 6, // bool
+  SK_CFG_DISPLAY_MAX_LUMINANCE      = 7, // float (read-only), nits
+  SK_CFG_FRAMERATE_LIMIT_NOW        = 8, // float: the limit the limiter applies now (may differ
+                                         //   from the setting, e.g. in the background)
+
+  SK_CFG_COUNT_V1_0
+} SK_CfgKey;
+
+//////////////////////////////////////////////////////////////////////////////
+// Console
+//////////////////////////////////////////////////////////////////////////////
+
+typedef enum SK_VarType {
+  SK_VAR_BOOL   = 0, // bool
+  SK_VAR_INT    = 1, // int32_t
+  SK_VAR_FLOAT  = 2, // float
+  SK_VAR_DOUBLE = 3  // double
+} SK_VarType;
+
+// Writes up to cap bytes (UTF-8, NUL-terminated) of reply text to out; returns the length written
+typedef size_t (SK_PLUGIN_CALL *SK_CommandFn)(const char* args, char* out, size_t cap);
+
+//////////////////////////////////////////////////////////////////////////////
+// UI helpers
+//////////////////////////////////////////////////////////////////////////////
+
+typedef struct SK_KeybindPOD {
+  const char* bind_name;            // label shown in the dialog
+  BOOL        ctrl, shift, alt;
+  USHORT      vKey;
+  wchar_t     human_readable [64];  // filled in by Special K
+} SK_KeybindPOD;
+
+typedef enum SK_LogLevel {
+  SK_LOG_INFO    = 0,
+  SK_LOG_WARNING = 1,
+  SK_LOG_ERROR   = 2,
+  SK_LOG_DEBUG   = 3
+} SK_LogLevel;
+
+//////////////////////////////////////////////////////////////////////////////
+// ImGui (see sdk/imgui_shim)
+//////////////////////////////////////////////////////////////////////////////
+
+//////////////////////////////////////////////////////////////////////////////
+// Folders and input state
+//////////////////////////////////////////////////////////////////////////////
+
+typedef enum SK_PathId {
+  SK_PATH_CONFIG      = 0, // the game's Special K profile folder, ending in a backslash
+  SK_PATH_HOST        = 1, // the game executable's folder, no trailing backslash
+  SK_PATH_DOCUMENTS   = 2, // the user's Documents folder, no trailing backslash
+  SK_PATH_SCREENSHOTS = 3  // Special K's screenshot folder for this game
+} SK_PathId;
+
+// imgui_wants_input flags
+#define SK_IMGUI_WANTS_MOUSE        0x1u // Special K's UI uses the mouse
+#define SK_IMGUI_WANTS_KEYBOARD     0x2u // Special K's UI uses the keyboard
+#define SK_IMGUI_CONTROL_PANEL_OPEN 0x4u // the control panel is open
+
+typedef enum SK_ImGuiStructGroup {
+  SK_IMGUI_STRUCTS_PUBLIC   = 0, // ImGuiIO, ImGuiStyle, ImDrawList and the other imgui.h structs
+  SK_IMGUI_STRUCTS_INTERNAL = 1  // ImGuiContext, ImGuiWindow and the other imgui_internal.h structs
+} SK_ImGuiStructGroup;
+
+//////////////////////////////////////////////////////////////////////////////
+// The API table
+//////////////////////////////////////////////////////////////////////////////
+
+typedef struct SK_PlugInAPI {
+  uint32_t size, major, minor;
+
+  // Registration, owned by the caller's HMODULE; returns a cookie (NULL on failure)
+  void*  (SK_PLUGIN_CALL *register_cb)  (HMODULE owner, SK_PlugIn_CallbackType type, void* fn);
+  void   (SK_PLUGIN_CALL *unregister_cb)(void* cookie);
+
+  // Hooks on game code, owned and removed on unload; returns an MH_STATUS (0 = MH_OK).
+  //   The hook is queued: it takes effect at the next apply_queued_hooks.
+  int    (SK_PLUGIN_CALL *create_hook)       (HMODULE owner, const wchar_t* name, void* target, void* detour, void** orig);
+  int    (SK_PLUGIN_CALL *apply_queued_hooks)(void);
+
+  // D3D11 before / after events; returns a cookie for unregister_cb
+  void*  (SK_PLUGIN_CALL *register_d3d11_cb)            (HMODULE owner, SK_D3D11_Event ev, SK_D3D11_Callback fn, void* user);
+  void*  (SK_PLUGIN_CALL *d3d11_add_ps_cbuffer_override)(HMODULE owner, const SK_CBufferOverride* pod); // returns a cookie
+  bool   (SK_PLUGIN_CALL *d3d11_set_ps_cbuffer_override)(void* cookie, const SK_CBufferOverride* pod);   // change it live
+  bool   (SK_PLUGIN_CALL *hdr_16bit_swap)               (void);
+
+  // Render, window and settings
+  IUnknown* (SK_PLUGIN_CALL *render_device)(void);            // AddRef'd, NULL when none
+  int       (SK_PLUGIN_CALL *render_api)   (void);            // SK_RenderAPI value
+  double    (SK_PLUGIN_CALL *frame_delta)  (void);            // seconds
+  HWND      (SK_PLUGIN_CALL *game_window)  (bool child);
+  bool      (SK_PLUGIN_CALL *get_cfg)      (SK_CfgKey key, void*       value, size_t cb);
+  bool      (SK_PLUGIN_CALL *set_cfg)      (SK_CfgKey key, const void* value, size_t cb);
+
+  // Console; returns a cookie for unregister_cb
+  void*  (SK_PLUGIN_CALL *add_command) (HMODULE owner, const char* name, SK_CommandFn fn);
+  void*  (SK_PLUGIN_CALL *add_variable)(HMODULE owner, const char* name, SK_VarType type, void* storage);
+
+  // Logging, input and UI helpers
+  void   (SK_PLUGIN_CALL *log)                (int level, const wchar_t* tag, const wchar_t* fmt, va_list args);
+  bool   (SK_PLUGIN_CALL *keybind_dialog)     (SK_KeybindPOD* kb);
+  bool   (SK_PLUGIN_CALL *xinput_poll)        (int slot, struct _XINPUT_STATE* pState);
+  SHORT  (SK_PLUGIN_CALL *get_async_key_state)(int vk);
+  bool   (SK_PLUGIN_CALL *take_screenshot)    (int stage, bool allow_sound);
+  void   (SK_PLUGIN_CALL *set_plugin_name)    (const wchar_t* name);
+
+  // ImGui functions by name, checked per function and per struct group (see sdk/imgui_shim)
+  void*  (SK_PLUGIN_CALL *imgui_resolve)  (const char* name, uint64_t sig_hash); // NULL on mismatch
+  bool   (SK_PLUGIN_CALL *imgui_struct_ok)(uint32_t group, uint64_t layout_hash);
+
+  // Folders, console, OSD, frames, window and input state, keybinds, HDR UI
+
+  // Writes a folder (SK_PathId) to out, up to cch characters; false when unknown
+  bool     (SK_PLUGIN_CALL *get_path)          (SK_PathId id, wchar_t* out, size_t cch);
+  // Runs a console command line (as typed in Special K's console); the reply,
+  //   UTF-8, goes to out (may be NULL).  False when the command failed.
+  bool     (SK_PLUGIN_CALL *console_exec)      (const char* cmd_line, char* out, size_t cap);
+  // Text in Special K's OSD under the plug-in's name (UTF-8; "" removes it)
+  void     (SK_PLUGIN_CALL *osd_text)          (const char* app_name, const char* text);
+  // Suspends (true) or resumes (false) Special K's frame rate limiter
+  void     (SK_PLUGIN_CALL *limiter_suspend)   (bool suspend);
+  uint64_t (SK_PLUGIN_CALL *frames_drawn)      (void);
+  bool     (SK_PLUGIN_CALL *game_window_active)(void);
+  HMONITOR (SK_PLUGIN_CALL *render_monitor)    (void);
+  // Which of SK_IMGUI_WANTS_* / SK_IMGUI_CONTROL_PANEL_OPEN hold now
+  uint32_t (SK_PLUGIN_CALL *imgui_wants_input) (void);
+  // The cursor position as Special K sees it (unaffected by its cursor hooks);
+  //   with local, in the game window's client coordinates
+  bool     (SK_PLUGIN_CALL *cursor_pos)        (POINT* pt, bool local);
+  // Frame of the last keybind editor shown; key presses within a few frames
+  //   of it belong to the editor
+  uint64_t (SK_PLUGIN_CALL *keybind_editor_frame)(void);
+  // kb->human_readable to vKey and modifiers (parse), or back (update)
+  void     (SK_PLUGIN_CALL *keybind_parse)     (SK_KeybindPOD* kb);
+  void     (SK_PLUGIN_CALL *keybind_update)    (SK_KeybindPOD* kb);
+  // An ImDrawCallback: the draws after it in the same draw list use the HDR
+  //   brightness in its UserCallbackData (a float's bits, in nits; 0 = the OSD's).
+  //   NULL when the renderer has no such support.
+  void*    (SK_PLUGIN_CALL *imgui_hdr_nits_callback)(void);
+} SK_PlugInAPI;
+
+// Exported by SpecialK64.dll / SpecialK32.dll; NULL when major differs or min_minor is too new
+typedef const SK_PlugInAPI* (SK_PLUGIN_CALL *SKX_GetPlugInAPI_pfn)(uint32_t major, uint32_t min_minor);
+
+//////////////////////////////////////////////////////////////////////////////
+// Plug-in entry points (exported by the plug-in)
+//////////////////////////////////////////////////////////////////////////////
+
+typedef enum SK_PlugInInitFlags {
+  SK_PLUGIN_INIT_BOOT   = 0x1, // first load in this process
+  SK_PLUGIN_INIT_RELOAD = 0x2  // a reload; boot-only steps already ran
+} SK_PlugInInitFlags;
+
+typedef enum SK_UnloadReason {
+  SK_UNLOAD_EXIT   = 0, // the game is closing
+  SK_UNLOAD_RELOAD = 1, // a newer copy is about to load
+  SK_UNLOAD_FAILED = 2  // init failed
+} SK_UnloadReason;
+
+// BOOL SK_PLUGIN_CALL SKPlugIn_InitEx     (HMODULE hSpecialK, const SK_PlugInAPI* api, uint32_t flags);
+// BOOL SK_PLUGIN_CALL SKPlugIn_ShutdownEx (SK_UnloadReason reason);
+//
+// The older pair, still called when the Ex versions are missing:
+// BOOL WINAPI         SKPlugIn_Init       (HMODULE hSpecialK);
+// BOOL WINAPI         SKPlugIn_Shutdown   (LPVOID  reserved);
+//
+// The Ex names are new rather than reused, because the old ones are __stdcall
+//   and a 32-bit plug-in exporting a __cdecl function under an old name would
+//   corrupt the stack of an older Special K.
+typedef BOOL (SK_PLUGIN_CALL *SKPlugIn_InitEx_pfn)  (HMODULE hSpecialK, const SK_PlugInAPI* api, uint32_t flags);
+typedef BOOL (SK_PLUGIN_CALL *SKPlugIn_ShutdownEx_pfn)(SK_UnloadReason reason);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SK_PLUGIN_API_H */
