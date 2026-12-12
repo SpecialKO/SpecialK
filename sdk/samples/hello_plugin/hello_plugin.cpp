@@ -15,6 +15,12 @@
 //    [PlugIns]
 //    DevFolders=<full path>\build\x64
 //
+//  Publishing: sdk\tools\skplugin.ps1 makes a signing key, packs a plug-in folder
+//    into a signed <name>.skplugin (opened from Explorer, SKIF hands it to Special K)
+//    and prints the archive lines of version.ini. plugin.json's "version", "build"
+//    and "update": { "manifest": <version.ini's URL>, "signing_key": ... } turn
+//    on Special K's update checks for the plug-in.
+//
 
 #include <SpecialK/plugin_api.h>
 #include <imgui/imgui.h>

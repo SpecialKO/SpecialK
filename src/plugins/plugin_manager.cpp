@@ -21,6 +21,7 @@
 
 #include <SpecialK/stdafx.h>
 #include <SpecialK/plugin/plugin_manager.h>
+#include <SpecialK/plugin/plugin_update.h>
 
 #include <json/json.hpp>
 
@@ -67,7 +68,6 @@ namespace
     return L"PlugIn." + name;
   }
 
-  // Names become INI sections and folder names
   bool valid_name (const std::wstring& name)
   {
     if (name.empty () || name.length () > 64)
@@ -194,6 +194,17 @@ namespace
 
     if (const auto live = j.find ("live_reload"); live != j.end () && live->is_boolean ())
       p.live_reload = live->get <bool> ();
+
+    p.manifest_version = json_string (j, "version");
+
+    if (const auto build = j.find ("build"); build != j.end () && build->is_number_integer ())
+      p.build = build->get <int> ();
+
+    if (const auto update = j.find ("update"); update != j.end () && update->is_object ())
+    {
+      p.update_url  = json_string (*update, "manifest");
+      p.signing_key = json_string (*update, "signing_key");
+    }
 
     return true;
   }
@@ -550,6 +561,10 @@ namespace
     // Before init: a plug-in may ask for its folder while it starts
     p.hModule = hModule;
 
+    // Cleared after the first frame; still set at the next launch, it flags the
+    //   plug-in for the recovery check
+    SK_PlugInUpdate_MarkStarting (p);
+
     if (! SK_PlugInAPI_InitModule (hModule, SK_PLUGIN_INIT_BOOT))
     {
       p.hModule = nullptr;
@@ -586,12 +601,58 @@ SK_PlugInManager_LoadStage (SK_PlugInStage stage)
   std::scoped_lock lock (m.lock);
 
   if (! std::exchange (m.found, true))
+  {
+    // Dropped .skplugin files and staged updates install before anything is found
+    SK_PlugInUpdate_BeforeFind ();
+
     find_plugins (m);
+
+    // A plug-in flagged after a game patch or a crash: maybe updated (then found
+    //   again), maybe held back for this session
+    if (SK_PlugInUpdate_RecoveryCheck (m.plugins))
+    {
+      std::vector <SK_ManagedPlugIn> held;
+
+      for (const auto& p : m.plugins)
+      {
+        if (p.status == SK_PlugInStatus::HeldBack)
+          held.push_back (p);
+      }
+
+      m.plugins.clear ();
+      find_plugins (m);
+
+      for (auto& p : m.plugins)
+      {
+        for (const auto& h : held)
+        {
+          if (p.status == SK_PlugInStatus::NotLoaded && _wcsicmp (p.folder.c_str (), h.folder.c_str ()) == 0)
+          {
+            p.status = SK_PlugInStatus::HeldBack;
+            p.detail = h.detail;
+          }
+        }
+      }
+    }
+  }
 
   for (auto& p : m.plugins)
   {
     if (p.status == SK_PlugInStatus::NotLoaded && p.stage <= stage)
       load (p);
+  }
+
+  // After the first frame: what loaded works with this game executable, and the
+  //   background update check starts
+  if (stage == SK_PlugInStage::Late && m.stage_done.load () < static_cast <int> (stage))
+  {
+    for (const auto& p : m.plugins)
+    {
+      if (p.status == SK_PlugInStatus::Loaded)
+        SK_PlugInUpdate_MarkWorking (p);
+    }
+
+    SK_PlugInUpdate_StartBackgroundCheck (m.plugins);
   }
 
   if (m.stage_done.load () < static_cast <int> (stage))
@@ -767,6 +828,12 @@ SK_PlugInManager_GetFolder (HMODULE hModule, std::wstring& folder)
   return false;
 }
 
+bool
+SK_PlugInManager_ValidName (const std::wstring& name)
+{
+  return valid_name (name);
+}
+
 const char*
 SK_PlugInManager_StatusName (SK_PlugInStatus status)
 {
@@ -779,6 +846,7 @@ SK_PlugInManager_StatusName (SK_PlugInStatus status)
     case SK_PlugInStatus::Imported:     return "Imported";
     case SK_PlugInStatus::Unavailable:  return "Unavailable";
     case SK_PlugInStatus::Incompatible: return "Incompatible";
+    case SK_PlugInStatus::HeldBack:     return "Held back";
     case SK_PlugInStatus::Failed:       return "Failed";
   }
 

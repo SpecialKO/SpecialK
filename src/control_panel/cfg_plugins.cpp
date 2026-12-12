@@ -24,6 +24,7 @@
 #include <SpecialK/stdafx.h>
 #include <SpecialK/control_panel/plugins.h>
 #include <SpecialK/plugin/plugin_manager.h>
+#include <SpecialK/plugin/plugin_update.h>
 #include <imgui/imfilebrowser.h>
 
 #include <filesystem>
@@ -246,6 +247,62 @@ SK_ImGui_DrawManagedPlugIns (void)
         ImGui::BulletText ("Made for:   %ws %ws", game.platform.c_str (), game.id.c_str ());
 
       ImGui::EndTooltip   ();
+    }
+
+    // Updates: only for installed plug-ins with an update address
+    if ( p.status != SK_PlugInStatus::Duplicate && p.kind != SK_PlugInFolder::Development &&
+       ! p.update_url.empty () )
+    {
+      const SK_PlugInUpdateInfo info =
+        SK_PlugInUpdate_GetInfo (p);
+
+      ImGui::TreePush     ("");
+      ImGui::TextDisabled ( "%ws%sbuild %d%s%ws",
+                              p.manifest_version.empty () ? L"" : (L"Version " + p.manifest_version).c_str (),
+                              p.manifest_version.empty () ? ""  : ", ",
+                              info.installed_build,
+                              info.last_check.empty () ? "" : "; checked ",
+                              info.last_check.c_str () );
+
+      if (info.checking)
+      {
+        ImGui::SameLine     ();
+        ImGui::TextDisabled ("- checking...");
+      }
+
+      else if (! info.status.empty ())
+      {
+        ImGui::SameLine     ();
+        ImGui::TextDisabled ("- %ws", info.status.c_str ());
+      }
+
+      else if (info.staged)
+      {
+        ImGui::SameLine     ();
+        ImGui::TextDisabled ("- an update installs at next start");
+      }
+
+      bool check = ! info.never;
+
+      if (ImGui::Checkbox ("Check for updates", &check))
+        SK_PlugInUpdate_SetNever (p, ! check);
+
+      ImGui::SameLine ();
+
+      ImGui::BeginDisabled (info.checking);
+
+      if (ImGui::SmallButton ("Check now"))
+        SK_PlugInUpdate_CheckNow (p);
+
+      ImGui::EndDisabled ();
+
+      if (p.signing_key.empty ())
+      {
+        ImGui::SameLine     ();
+        ImGui::TextDisabled ("(unsigned: each update asks first)");
+      }
+
+      ImGui::TreePop ();
     }
 
     if (p.game_scope && p.kind == SK_PlugInFolder::Global)

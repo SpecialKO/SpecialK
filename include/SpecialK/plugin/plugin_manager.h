@@ -59,6 +59,7 @@ enum class SK_PlugInStatus {
   Imported,     // an [Import.*] entry loads the same DLL
   Unavailable,  // no DLL for this architecture, or the DLL file is missing
   Incompatible, // built for another plug-in API version
+  HeldBack,     // the game changed or it crashed while starting, and the user chose to start without it
   Failed        // the copy, the load or the plug-in's init failed
 };
 
@@ -81,6 +82,10 @@ struct SK_ManagedPlugIn {
   uint32_t     api_major   = SK_PLUGIN_API_MAJOR;
   uint32_t     api_minor   = 0;
   bool         live_reload = false;
+  std::wstring manifest_version; // "version": shown to users
+  int          build       = 0;  // "build": compared with version.ini's builds
+  std::wstring update_url;       // "update": { "manifest": version.ini's address }
+  std::wstring signing_key;      // "update": { "signing_key": base64 of the P-256 key's X and Y }
 
   SK_PlugInFolder
                kind        = SK_PlugInFolder::Global;
@@ -118,6 +123,9 @@ void SK_PlugInManager_SetDevFolders (const std::vector <std::wstring>& folders);
 bool SK_PlugInManager_HasDLL      (const wchar_t* wszFileName);
 // The install folder (holding plugin.json) of the loaded plug-in that is hModule
 bool SK_PlugInManager_GetFolder   (HMODULE hModule, std::wstring& folder);
+
+// Plug-in names become INI sections and folder names: letters, digits, _ - . only
+bool SK_PlugInManager_ValidName   (const std::wstring& name);
 
 const char* SK_PlugInManager_StatusName (SK_PlugInStatus status);
 const char* SK_PlugInManager_StageName  (SK_PlugInStage  stage);
