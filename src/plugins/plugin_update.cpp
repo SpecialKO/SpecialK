@@ -998,20 +998,29 @@ namespace
         st.set (L"Staged", L"Folder",   p.folder);
         st.set (L"Staged", L"Name",     p.name);
 
-        // Signed, and neither the plug-in nor this build asks for a restart: installs now
-        if (! key.empty () && p.live_reload && b.live_reload)
+        // Signed, loaded, and neither the plug-in nor this build asks for a restart: installs
+        //   now, and SK_PlugInUpdate_ApplyStagedNow says how that went
+        const bool now =
+          ! key.empty () && p.live_reload && b.live_reload && p.status == SK_PlugInStatus::Loaded;
+
+        if (now)
         {
+          set_status (st, L"Downloaded " + widen (b.title) + L"; installing while the game runs");
+
           std::scoped_lock lock (live ().lock);
           live ().live_updates.push_back (p.folder);
         }
 
-        set_status (st, L"Downloaded " + widen (b.title) + L"; installs at next start");
+        else
+        {
+          set_status (st, L"Downloaded " + widen (b.title) + L"; installs at next start");
 
-        SK_ImGui_CreateNotification (
-          "PlugIn.Update", SK_ImGui_Toast::Info,
-            SK_FormatString ("%ws downloaded; it installs the next time the game starts", widen (b.title).c_str ()).c_str (),
-              SK_WideCharToUTF8 (p.title).c_str (),
-                8000, SK_ImGui_Toast::UseDuration | SK_ImGui_Toast::ShowCaption | SK_ImGui_Toast::ShowTitle );
+          SK_ImGui_CreateNotification (
+            "PlugIn.Update", SK_ImGui_Toast::Info,
+              SK_FormatString ("%ws downloaded; it installs the next time the game starts", widen (b.title).c_str ()).c_str (),
+                SK_WideCharToUTF8 (p.title).c_str (),
+                  8000, SK_ImGui_Toast::UseDuration | SK_ImGui_Toast::ShowCaption | SK_ImGui_Toast::ShowTitle );
+        }
       }
 
       else
@@ -1728,13 +1737,22 @@ SK_PlugInUpdate_ApplyStagedNow (const SK_ManagedPlugIn& p)
   if (st.get (L"Staged", L"Signed") != L"1")
     return false;
 
-  const int before = installed_build (p, st);
+  const int          before = installed_build (p, st);
+  const std::wstring title  = st.get (L"Staged", L"Title");
 
   apply_staged (st.dir);
 
   const bool installed = installed_build (p, st) != before;
 
-  set_status (st, installed ? L"Updated while the game runs" : L"The update could not install; see the log");
+  set_status (st, installed ? L"Updated to " + title + L" while the game runs"
+                            : L"The update could not install; see the log");
+
+  SK_ImGui_CreateNotification (
+    "PlugIn.Update", installed ? SK_ImGui_Toast::Info : SK_ImGui_Toast::Warning,
+      installed ? SK_FormatString ("Updated to %ws while the game runs",             title.c_str ()).c_str ()
+                : SK_FormatString ("%ws could not install; see SpecialK.log",         title.c_str ()).c_str (),
+        SK_WideCharToUTF8 (p.title).c_str (),
+          8000, SK_ImGui_Toast::UseDuration | SK_ImGui_Toast::ShowCaption | SK_ImGui_Toast::ShowTitle );
 
   return installed;
 }
