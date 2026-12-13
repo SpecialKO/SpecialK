@@ -273,6 +273,11 @@ typedef enum SK_CfgKey {
                                          //   ([Render.DXGI] HideHDRSupport; saved when set)
   SK_CFG_NVAPI_DISABLE_HDR          = 10,// bool: NVAPI's HDR is off for the game
                                          //   ([NVIDIA.API] DisableHDR; saved when set)
+  SK_CFG_DISPLAY_HDR_SUPPORTED      = 11,// bool (read-only): the game's display can show HDR,
+                                         //   whether or not HDR is on in Windows
+  SK_CFG_DISPLAY_HDR_ENABLED        = 12,// bool (read-only): HDR is on in Windows for the game's
+                                         //   display (both from Windows' display configuration,
+                                         //     so hiding HDR from the game does not change them)
 
   SK_CFG_COUNT_V1_0
 } SK_CfgKey;

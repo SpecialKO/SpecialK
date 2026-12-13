@@ -522,6 +522,18 @@ namespace
     return true;
   }
 
+  // The display the game's window is on, as Special K's display list has it
+  const SK_RenderBackend::output_s* active_display (void)
+  {
+    const SK_RenderBackend& rb =
+      SK_GetCurrentRenderBackend ();
+
+    if (rb.active_display < 0 || rb.active_display >= SK_RenderBackend::_MAX_DISPLAYS)
+      return nullptr;
+
+    return &rb.displays [rb.active_display];
+  }
+
   bool SK_PLUGIN_CALL api_get_cfg (SK_CfgKey key, void* value, size_t cb)
   {
     switch (key)
@@ -538,6 +550,17 @@ namespace
       case SK_CFG_FRAMERATE_LIMIT_NOW:        return cfg_read (__target_fps,                             value, cb);
       case SK_CFG_DXGI_HIDE_HDR_SUPPORT:      return cfg_read (config.render.dxgi.hide_hdr_support,      value, cb);
       case SK_CFG_NVAPI_DISABLE_HDR:          return cfg_read (config.apis.NvAPI.disable_hdr,            value, cb);
+      case SK_CFG_DISPLAY_HDR_SUPPORTED:
+      case SK_CFG_DISPLAY_HDR_ENABLED:
+      {
+        const auto* display = active_display ();
+
+        if (display == nullptr)
+          return false;
+
+        return cfg_read (key == SK_CFG_DISPLAY_HDR_SUPPORTED ? display->hdr.supported
+                                                             : display->hdr.enabled, value, cb);
+      }
       default:
         return false;
     }
@@ -571,7 +594,7 @@ namespace
         return true;
       }
 
-      default: // SK_CFG_DISPLAY_MAX_LUMINANCE is read-only
+      default: // SK_CFG_DISPLAY_MAX_LUMINANCE and SK_CFG_DISPLAY_HDR_* are read-only
         return false;
     }
   }
