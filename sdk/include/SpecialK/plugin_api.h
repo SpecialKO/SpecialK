@@ -269,6 +269,10 @@ typedef enum SK_CfgKey {
   SK_CFG_DISPLAY_MAX_LUMINANCE      = 7, // float (read-only), nits
   SK_CFG_FRAMERATE_LIMIT_NOW        = 8, // float: the limit the limiter applies now (may differ
                                          //   from the setting, e.g. in the background)
+  SK_CFG_DXGI_HIDE_HDR_SUPPORT      = 9, // bool: the game is not told the display supports HDR
+                                         //   ([Render.DXGI] HideHDRSupport; saved when set)
+  SK_CFG_NVAPI_DISABLE_HDR          = 10,// bool: NVAPI's HDR is off for the game
+                                         //   ([NVIDIA.API] DisableHDR; saved when set)
 
   SK_CFG_COUNT_V1_0
 } SK_CfgKey;

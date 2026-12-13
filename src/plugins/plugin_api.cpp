@@ -536,6 +536,8 @@ namespace
       case SK_CFG_DISPLAY_MAX_LUMINANCE:      return cfg_read (SK_GetCurrentRenderBackend ().display_gamut.maxLocalY,
                                                                                                          value, cb);
       case SK_CFG_FRAMERATE_LIMIT_NOW:        return cfg_read (__target_fps,                             value, cb);
+      case SK_CFG_DXGI_HIDE_HDR_SUPPORT:      return cfg_read (config.render.dxgi.hide_hdr_support,      value, cb);
+      case SK_CFG_NVAPI_DISABLE_HDR:          return cfg_read (config.apis.NvAPI.disable_hdr,            value, cb);
       default:
         return false;
     }
@@ -553,6 +555,22 @@ namespace
       case SK_CFG_IMGUI_SHOW_EULA:            return cfg_write (config.imgui.show_eula,                   value, cb);
       case SK_CFG_OSD_SHOW:                   return cfg_write (config.osd.show,                          value, cb);
       case SK_CFG_FRAMERATE_LIMIT_NOW:        return cfg_write (__target_fps,                             value, cb);
+
+      // Read by the game when it asks about HDR, which it may do only at startup: saved, so
+      //   the next start has it too
+      case SK_CFG_DXGI_HIDE_HDR_SUPPORT:
+      case SK_CFG_NVAPI_DISABLE_HDR:
+      {
+        bool& dst = (key == SK_CFG_DXGI_HIDE_HDR_SUPPORT) ? config.render.dxgi.hide_hdr_support
+                                                          : config.apis.NvAPI.disable_hdr;
+
+        if (! cfg_write (dst, value, cb))
+          return false;
+
+        config.utility.save_async ();
+        return true;
+      }
+
       default: // SK_CFG_DISPLAY_MAX_LUMINANCE is read-only
         return false;
     }
