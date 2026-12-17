@@ -9,6 +9,7 @@
  + Fixed ResolveSubresource rewriting the resolve format of valid calls.
  + Fixed ignored WARP devices being created on the GPU.
  + Only defer cross-thread SetWindowLongPtr calls that change window styles.
+ + Install the foreground WinEvent hook on the game window's thread.
  + Exported new SKX_CreateNotification (...) function so that external code can
      generate SK notifications.
 
