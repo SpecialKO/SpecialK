@@ -6,6 +6,8 @@
  + Avoid static lifetime on SK_RenderBackend to prevent DLL unload issues. #405
  + Avoid static lifetime on SK_ICommandProcessor for clean DLL unload. #405
  + Avoid double-free on memory manager command console varialbes. #405
+ + Ignore cached references in SK_ImGui_D3D11_BackbufferResourceIsolation
+     during DLL unload. #405
 
 26.12.16
 ========

@@ -108,6 +108,25 @@ struct SK_ImGui_D3D11_BackbufferResourceIsolation {
 
   int                       VertexBufferSize        = 5000,
                             IndexBufferSize         = 10000;
+
+  // By the time the static _Frame array is destroyed, the D3D11 device may
+  //   already have been released.
+  //
+  //  * We cannot rely on the ComPtr destructor to release our resources
+  //      during DLL unload. Detach them rather than trying to release.
+  //
+  ~SK_ImGui_D3D11_BackbufferResourceIsolation (void) noexcept
+  {
+    if (ReadAcquire (&__SK_DLL_Ending))
+    {
+      std::ignore = pBackBuffer.Detach            ();
+      std::ignore = pRenderTargetView.Detach      ();
+      std::ignore = pRenderTargetView_sRGB.Detach ();
+      std::ignore = pUnorderedAccessView.Detach   ();
+      std::ignore = snipping.pScreenCopy.Detach   ();
+      std::ignore = snipping.pScreenView.Detach   ();
+    }
+  }
 } _Frame [_MAX_BACKBUFFERS];
 
 SK_LazyGlobal <SK_ImGui_D3D11Ctx>  _imgui_d3d11;
