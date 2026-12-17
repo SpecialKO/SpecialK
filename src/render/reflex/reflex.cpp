@@ -1959,38 +1959,81 @@ SK_RenderBackend_V2::vk_reflex_s::getLatencyReport (NV_LATENCY_RESULT_PARAMS* la
       extern VkSemaphore    SK_Reflex_VkSemaphore;
       extern VkInstance     SK_Reflex_VkInstance;
 
-      VkLatencyTimingsFrameReportNV timings [64];
-
-      VkGetLatencyMarkerInfoNV
-        markerInfo             = {                                          };
-        markerInfo.sType       = VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV;
-        markerInfo.timingCount = 64;
-        markerInfo.pTimings    = &timings [0];
-
       extern PFN_vkGetLatencyTimingsNV vkGetLatencyTimingsNV_Original;
 
-      vkGetLatencyTimingsNV_Original (SK_Reflex_VkDevice, SK_Reflex_VkSwapchain, &markerInfo);
-      
-      for ( auto i = 0u ; i < 64 ; ++i )
+      if (vkGetLatencyTimingsNV_Original == nullptr ||
+          SK_Reflex_VkDevice             == nullptr ||
+          SK_Reflex_VkSwapchain          == 0)
       {
-        if (i >= markerInfo.timingCount)
-          break;
+        return false;
+      }
 
-        latencyReport->frameReport [i].frameID                = markerInfo.pTimings [i].presentID;
-        latencyReport->frameReport [i].inputSampleTime        = markerInfo.pTimings [i].inputSampleTimeUs;
-        latencyReport->frameReport [i].simStartTime           = markerInfo.pTimings [i].simStartTimeUs;
-        latencyReport->frameReport [i].simEndTime             = markerInfo.pTimings [i].simEndTimeUs;
-        latencyReport->frameReport [i].renderSubmitStartTime  = markerInfo.pTimings [i].renderSubmitStartTimeUs;
-        latencyReport->frameReport [i].renderSubmitEndTime    = markerInfo.pTimings [i].renderSubmitEndTimeUs;
-        latencyReport->frameReport [i].presentStartTime       = markerInfo.pTimings [i].presentStartTimeUs;
-        latencyReport->frameReport [i].presentEndTime         = markerInfo.pTimings [i].presentEndTimeUs;
-        latencyReport->frameReport [i].driverStartTime        = markerInfo.pTimings [i].driverStartTimeUs;
-        latencyReport->frameReport [i].driverEndTime          = markerInfo.pTimings [i].driverEndTimeUs;
-        latencyReport->frameReport [i].osRenderQueueStartTime = markerInfo.pTimings [i].osRenderQueueStartTimeUs;
-        latencyReport->frameReport [i].osRenderQueueEndTime   = markerInfo.pTimings [i].osRenderQueueEndTimeUs;
-        latencyReport->frameReport [i].gpuRenderStartTime     = markerInfo.pTimings [i].gpuRenderStartTimeUs;
-        latencyReport->frameReport [i].gpuRenderEndTime       = markerInfo.pTimings [i].gpuRenderEndTimeUs;
-        latencyReport->frameReport [i].gpuActiveRenderTimeUs  = static_cast <NvU32> (markerInfo.pTimings [i].gpuRenderEndTimeUs - markerInfo.pTimings [i].gpuRenderStartTimeUs);
+      constexpr uint32_t _MaxFrames =
+        _countof (latencyReport->frameReport);
+
+      VkLatencyTimingsFrameReportNV timings [_MaxFrames] = { };
+
+      for ( auto& timing : timings )
+      {
+        timing.sType = VK_STRUCTURE_TYPE_LATENCY_TIMINGS_FRAME_REPORT_NV;
+        timing.pNext = nullptr;
+      }
+
+      VkGetLatencyMarkerInfoNV
+        markerInfo       = {                                          };
+        markerInfo.sType = VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV;
+        markerInfo.pNext = nullptr;
+
+      // Query the number of frames the driver can report, then fill them in
+      markerInfo.timingCount = 0;
+      markerInfo.pTimings    = nullptr;
+
+      vkGetLatencyTimingsNV_Original (SK_Reflex_VkDevice, SK_Reflex_VkSwapchain, &markerInfo);
+
+      markerInfo.timingCount = std::min (markerInfo.timingCount, _MaxFrames);
+      markerInfo.pTimings    = &timings [0];
+
+      if (markerInfo.timingCount == 0)
+        return false;
+
+      vkGetLatencyTimingsNV_Original (SK_Reflex_VkDevice, SK_Reflex_VkSwapchain, &markerInfo);
+
+      const uint32_t count =
+        std::min (markerInfo.timingCount, _MaxFrames);
+
+      if (count == 0)
+        return false;
+
+      // NVAPI reports the most recent frame at index 63; the Vulkan extension
+      //   returns oldest-to-newest starting at index 0, so right-align them.
+      const uint32_t first = _MaxFrames - count;
+
+      for ( auto i = 0u ; i < first ; ++i )
+      {
+        latencyReport->frameReport [i] = { };
+      }
+
+      for ( auto j = 0u ; j < count ; ++j )
+      {
+        const auto i = first + j;
+
+        const auto& timing = timings [j];
+
+        latencyReport->frameReport [i].frameID                = timing.presentID;
+        latencyReport->frameReport [i].inputSampleTime        = timing.inputSampleTimeUs;
+        latencyReport->frameReport [i].simStartTime           = timing.simStartTimeUs;
+        latencyReport->frameReport [i].simEndTime             = timing.simEndTimeUs;
+        latencyReport->frameReport [i].renderSubmitStartTime  = timing.renderSubmitStartTimeUs;
+        latencyReport->frameReport [i].renderSubmitEndTime    = timing.renderSubmitEndTimeUs;
+        latencyReport->frameReport [i].presentStartTime       = timing.presentStartTimeUs;
+        latencyReport->frameReport [i].presentEndTime         = timing.presentEndTimeUs;
+        latencyReport->frameReport [i].driverStartTime        = timing.driverStartTimeUs;
+        latencyReport->frameReport [i].driverEndTime          = timing.driverEndTimeUs;
+        latencyReport->frameReport [i].osRenderQueueStartTime = timing.osRenderQueueStartTimeUs;
+        latencyReport->frameReport [i].osRenderQueueEndTime   = timing.osRenderQueueEndTimeUs;
+        latencyReport->frameReport [i].gpuRenderStartTime     = timing.gpuRenderStartTimeUs;
+        latencyReport->frameReport [i].gpuRenderEndTime       = timing.gpuRenderEndTimeUs;
+        latencyReport->frameReport [i].gpuActiveRenderTimeUs  = static_cast <NvU32> (timing.gpuRenderEndTimeUs - timing.gpuRenderStartTimeUs);
         latencyReport->frameReport [i].gpuFrameTimeUs         = 0;
       }
 

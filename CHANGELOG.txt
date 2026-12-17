@@ -4,6 +4,8 @@
      as UTF-8.
  + Fixed Aspect Ratio Stretch centering the window too high.
  + Fixed non-conformant Vulkan usage in the Reflex / present-id path.
+ + Fixed all-zero Reflex latency readout in Vulkan games using SK's own
+     VK_NV_low_latency2 implementation.
  + Only defer cross-thread SetWindowLongPtr calls that change window styles.
  + Exported new SKX_CreateNotification (...) function so that external code can
      generate SK notifications.
