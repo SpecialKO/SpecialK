@@ -1,4 +1,9 @@
-﻿26.11.26
+﻿26.12.16
+========
+ + Fixed various conversions of ANSI strings to UTF-16 by misinterpreting them
+     as UTF-8.
+
+26.11.26
 ========
  + Merged pull request #404 from Aemony:fix/crash-stutters
     * Fixes stutters when exceptions are thrown, e.g. in Unity/il2cpp games.

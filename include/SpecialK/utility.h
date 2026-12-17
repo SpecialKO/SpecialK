@@ -395,8 +395,13 @@ SK_GetBitness (void)
 
 // Avoid the C++ stdlib and use CPU interlocked instructions instead, so this
 //   is safe to use even by parts of the DLL that run before the CRT initializes
-#define SK_RunOnce(x) do { static volatile LONG __once = TRUE; \
-               if (InterlockedCompareExchange (&__once, FALSE, TRUE)) { x; } } while (0)
+//
+//  * A plain load is tested first, so that once the code has run, subsequent
+//      calls cost a single (uncontended, shared) read instead of a locked RMW
+//      that takes exclusive ownership of the cache line on every invocation.
+#define SK_RunOnce(x) do { static volatile LONG __once = TRUE;            \
+               if (ReadAcquire (&__once) &&                               \
+                   InterlockedCompareExchange (&__once, FALSE, TRUE)) { x; } } while (0)
 static inline auto
         SK_RunOnceEx =
               [](auto x){ static std::once_flag the_wuncler;

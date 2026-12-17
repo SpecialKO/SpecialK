@@ -665,7 +665,7 @@ SK_D3D11_ActivateSRVOnSlot ( shader_stage_s&            stage,
               SK_D3D11_GetDebugNameW (pSRV);
 
             if (wide_name.empty ())
-                wide_name = SK_UTF8ToWideChar (
+                wide_name = SK_ANSIToWideChar (
                               SK_D3D11_GetDebugNameA (pSRV) );
 
             SK_D3D11_SetDebugName (pTex, wide_name);

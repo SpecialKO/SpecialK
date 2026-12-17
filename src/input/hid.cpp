@@ -1634,7 +1634,7 @@ CreateFileA_Detour (LPCSTR                lpFileName,
       ( config.system.log_level > 0 || config.file_io.trace_reads );
 
     std::wstring widefilename =
-       SK_UTF8ToWideChar (lpFileName);
+       SK_ANSIToWideChar (lpFileName);
 
     const auto lpWideFileName =
                  widefilename.c_str ();

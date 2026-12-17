@@ -10324,7 +10324,7 @@ public:
             PathRemoveExtensionW (wszHostApp);
 
             if (StrStrIA (szSource, "SpecialK_import") ||
-                StrStrIA (szSource, SK_WideCharToUTF8 (wszHostApp).c_str ()))
+                StrStrIA (szSource, SK_WideCharToANSI (wszHostApp).c_str ()))
             {
               std::filesystem::path dest =
                 SK_GetConfigPath ();

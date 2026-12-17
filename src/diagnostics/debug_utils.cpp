@@ -2119,7 +2119,7 @@ ZwCreateThreadEx_Detour (
 #define SK_SymGetTypeInfo     SK_DBGHELP_STUB_ (SymGetTypeInfo)
 
     auto szDupName =
-      SK_WideCharToUTF8 (
+      SK_WideCharToANSI (
         SK_GetModuleFullNameFromAddr (StartRoutine)
       ) + '\0';
 
@@ -2304,7 +2304,7 @@ NtCreateThreadEx_Detour (
 #define SK_SymGetTypeInfo     SK_DBGHELP_STUB_ (SymGetTypeInfo)
 
     auto szDupName =
-      SK_WideCharToUTF8 (
+      SK_WideCharToANSI (
         SK_GetModuleFullNameFromAddr (StartRoutine)
       ) + '\0';
 
@@ -2323,6 +2323,7 @@ NtCreateThreadEx_Detour (
     char* pszShortName = szDupName.data ();
 
     PathStripPathA (pszShortName);
+
     if ( dbghelp_callers.find (hModStart) ==
          dbghelp_callers.cend (         ) && cs_dbghelp != nullptr && cs_dbghelp2 != nullptr )
     {
@@ -2895,7 +2896,7 @@ SK_Exception_HandleThreadName (
         SK_TLS_BottomEx (dwTid);
 
       std::wstring wide_name (
-        SK_UTF8ToWideChar (info->szName).c_str ()
+        SK_ANSIToWideChar (info->szName).c_str ()
       );
 
       if (pTLS != nullptr)

@@ -569,8 +569,8 @@ SK_Bypass_CRT (LPVOID)
           {
             SK_Inject_SwitchToGlobalInjector ();
 
-            temp_dll = SK_UTF8ToWideChar (
-                         SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+            temp_dll = std::wstring (
+                         SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                            SK_GetInstallPath (),
 #ifdef _M_IX86
                              32
@@ -606,8 +606,8 @@ SK_Bypass_CRT (LPVOID)
           {
             SK_Inject_SwitchToGlobalInjector ();
 
-            temp_dll = SK_UTF8ToWideChar (
-                         SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+            temp_dll = std::wstring (
+                         SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                            SK_GetInstallPath (),
 #ifdef _M_IX86
                              32
@@ -663,8 +663,9 @@ SK_Bypass_CRT (LPVOID)
           else
           {
             SK_Inject_SwitchToGlobalInjector ();
-            temp_dll = SK_UTF8ToWideChar (
-                         SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+
+            temp_dll = std::wstring (
+                         SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                            SK_GetInstallPath (),
 #ifdef _M_IX86
                              32
@@ -691,8 +692,9 @@ SK_Bypass_CRT (LPVOID)
           else
           {
             SK_Inject_SwitchToGlobalInjector ();
-            temp_dll = SK_UTF8ToWideChar (
-                         SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+
+            temp_dll = std::wstring (
+                         SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                            SK_GetInstallPath (),
 #ifdef _M_IX86
                              32
@@ -719,8 +721,9 @@ SK_Bypass_CRT (LPVOID)
           else
           {
             SK_Inject_SwitchToGlobalInjector ();
-            temp_dll = SK_UTF8ToWideChar (
-                         SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+
+            temp_dll = std::wstring (
+                         SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                            SK_GetInstallPath (),
 #ifdef _M_IX86
                              32
@@ -757,8 +760,9 @@ SK_Bypass_CRT (LPVOID)
             else
             {
               SK_Inject_SwitchToGlobalInjector ();
-              temp_dll = SK_UTF8ToWideChar (
-                           SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+
+              temp_dll = std::wstring (
+                           SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                              SK_GetInstallPath (),
 #ifdef _M_IX86
                                32
@@ -787,8 +791,8 @@ SK_Bypass_CRT (LPVOID)
             {
               SK_Inject_SwitchToGlobalInjector ();
 
-              temp_dll = SK_UTF8ToWideChar (
-                           SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+              temp_dll = std::wstring (
+                           SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                              SK_GetInstallPath (),
 #ifdef _M_IX86
                                32

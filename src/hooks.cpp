@@ -190,7 +190,7 @@ SK_Hook_PredictTarget (       sk_hook_cache_record_s &cache,
       ini->get_section (wszSectionName);
 
     std::wstring wide_symbol (
-      SK_UTF8ToWideChar (cache.target.symbol_name)
+      SK_ANSIToWideChar (cache.target.symbol_name)
     );
 
     if (hook_cfg.contains_key (wide_symbol.c_str ()))
@@ -229,7 +229,7 @@ SK_Hook_RemoveTarget (       sk_hook_cache_record_s &cache,
     iSK_INISection& hook_cfg =
       ini->get_section (wszSectionName);
 
-    hook_cfg.remove_key (SK_UTF8ToWideChar (cache.target.symbol_name).c_str ());
+    hook_cfg.remove_key (SK_ANSIToWideChar (cache.target.symbol_name).c_str ());
 
   // The INI parser can take as many as 1-2 ms to complete this operation,
   //    so don't bother immediately flushing.
@@ -296,7 +296,7 @@ SK_Hook_CacheTarget (       sk_hook_cache_record_s &cache,
     //  SK_MakePrettyAddress (cache.target.target_addr).c_str (),
     //                        cache.hits ),
     //           L"Hook Cache" );
-    std::wstring wide_symbol (SK_UTF8ToWideChar (szSymbol));
+    std::wstring wide_symbol (SK_ANSIToWideChar (szSymbol));
     std::wstring serialized  (cache.target.serialize_ini ());
 
     if (cache.active && wszSectionName)
@@ -925,7 +925,7 @@ SK_CreateDLLHook ( const wchar_t  *pwszModule, const char  *pszProcName,
     //
     //SK_ValidateHookAddress (
     //  pwszModule,
-    //    SK_UTF8ToWideChar (proc_name).c_str (),
+    //    SK_ANSIToWideChar (proc_name).c_str (),
     //      hModTest,
     //        pFuncAddr );
 
@@ -1122,7 +1122,7 @@ SK_CreateDLLHook2 ( const wchar_t  *pwszModule, const char  *pszProcName,
     //
     //SK_ValidateHookAddress (
     //  pwszModule,
-    //    SK_UTF8ToWideChar (proc_name).c_str (),
+    //    SK_ANSIToWideChar (proc_name).c_str (),
     //      hModTest,
     //        pFuncAddr );
 

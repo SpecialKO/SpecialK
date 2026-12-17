@@ -645,7 +645,7 @@ SK_TraceLoadLibrary (       HMODULE hCallingMod,
     for (const auto& callback : plugin_mgr->load_library_fns)
     {
       if (typeid (_T) == typeid (char))
-           callback (SK_UTF8ToWideChar ((const char   *)lpFileName).c_str ());
+           callback (SK_ANSIToWideChar ((const char   *)lpFileName).c_str ());
       else callback (                  (const wchar_t *)lpFileName);
     }
   }
@@ -1209,7 +1209,7 @@ LoadLibraryA_Detour (LPCSTR lpFileName)
 
   // Stupidity for idTechLauncher
   if (lpFileName != nullptr)
-    wFileName = SK_UTF8ToWideChar (lpFileName) + std::wstring (L"\0");
+    wFileName = SK_ANSIToWideChar ((const char *)lpFileName) + std::wstring (L"\0");
 
   return
     LoadLibrary_Marshal (
@@ -1526,7 +1526,7 @@ LoadLibraryExA_Detour (
   std::wstring wszFileName;
 
   if (lpFileName != nullptr)
-    wszFileName = SK_UTF8ToWideChar (lpFileName) + std::wstring (L"\0");
+    wszFileName = SK_ANSIToWideChar ((const char *)lpFileName) + std::wstring (L"\0");
 
   return
     LoadLibraryEx_Marshal (
