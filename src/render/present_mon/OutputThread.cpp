@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/*
+﻿/*
 Copyright 2017-2020 Intel Corporation
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
@@ -33,7 +31,7 @@ extern HANDLE __SK_DLL_TeardownEvent;
 #include <shlwapi.h>
 #include <thread>
 
-static std::thread gOutputThread;
+static SK_PresentMon_Thread gOutputThread;
 static bool        gQuit   =   false;
 
 // When we collect realtime ETW events, we don't receive the events in real

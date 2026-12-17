@@ -2,15 +2,19 @@
 ========
  + Refactor DXGI dummy window detection code used to avoid hooking overlays.
  + Ignore GLFW's hidden helper window when testing NVIDIA D3D12/Vk Interop.
- + Fix Windows Game Config registration breaking Xbox presence- #443
+ + Fix Windows Game Config registration breaking Xbox presence. #443
  + Avoid static lifetime on SK_RenderBackend to prevent DLL unload issues. #405
  + Avoid static lifetime on SK_ICommandProcessor for clean DLL unload. #405
- + Avoid double-free on memory manager command console varialbes. #405
+ + Avoid double-free on memory manager command console variables. #405
  + Ignore cached references in SK_ImGui_D3D11_BackbufferResourceIsolation
      during DLL unload. #405
  + Leave HID device file maps allocated -AFTER- DLL unload to ensure calls to
      hooked functions (i.e. WriteFile / ReadFile) that reference them work
        for any code that still runs after DLL unload. #405
+ + Use static destructor to join PresentMon threads at DLL unload instead of
+     using the normal shutdown path, which is more likely to deadlock. #405
+       - Potential for deadlock still exists; this is inadequately tested.
+       - Previous builds avoided joining threads to avoid deadlock.
 
 26.12.16
 ========
