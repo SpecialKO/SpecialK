@@ -2,6 +2,7 @@
 ========
  + Fixed various conversions of ANSI strings to UTF-16 by misinterpreting them
      as UTF-8.
+ + Fixed Aspect Ratio Stretch centering the window too high.
 
 26.11.26
 ========
