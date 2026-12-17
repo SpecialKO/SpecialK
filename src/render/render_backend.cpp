@@ -636,6 +636,151 @@ PFN_vkCreateSemaphore                      vkCreateSemaphore_SK                 
 PFN_vkWaitSemaphores                       vkWaitSemaphores_SK                             = nullptr;
 PFN_vkGetSemaphoreCounterValue             vkGetSemaphoreCounterValue_SK                   = nullptr;
 
+// Read-only view of a structure in a Vulkan pNext chain
+struct VkExtension {
+  VkStructureType sType;
+  const void*     pNext;
+
+  VkExtension* getFirstInstanceOf (VkStructureType type)
+  {
+    for (VkExtension* pInstance = this     ;
+                      pInstance != nullptr ;
+                      pInstance =
+        (VkExtension*)pInstance->pNext )
+    {
+      if (pInstance->sType == type)
+        return pInstance;
+    }
+
+    return nullptr;
+  }
+};
+
+// Changes to application-owned structures in a pNext chain that are only
+//   valid for the duration of one call into the driver; the destructor (or
+//     restore) puts the application's values back.
+class SK_VK_ChainPatch {
+public:
+ ~SK_VK_ChainPatch (void) { restore (); }
+
+  void setPtr (const void** ppField, const void* pValue)
+  {
+    if (count < _countof (ptrs))
+    {
+      ptrs [count++] = { ppField, *ppField };
+                                  *ppField = pValue;
+    }
+  }
+
+  void setBool (VkBool32* pField, VkBool32 value)
+  {
+    if (bool_count < _countof (bools))
+    {
+      bools [bool_count++] = { pField, *pField };
+                                       *pField = value;
+    }
+  }
+
+  // Removes the first structure of the given type that follows pHead; pHead
+  //   itself is expected to be SK's own copy of the base structure.
+  bool unlink (VkExtension* pHead, VkStructureType type)
+  {
+    for (VkExtension* pPrev = pHead    ;
+                      pPrev != nullptr &&
+                      pPrev->pNext != nullptr ;
+                      pPrev = (VkExtension *)pPrev->pNext)
+    {
+      auto pNode =
+        (const VkExtension *)pPrev->pNext;
+
+      if (pNode->sType == type)
+      {
+        if (pPrev == pHead)
+          pHead->pNext = pNode->pNext; // SK's own copy, nothing to restore
+        else
+          setPtr (&pPrev->pNext, pNode->pNext);
+
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  void restore (void)
+  {
+    while (     count > 0) { auto& p = ptrs  [--count];      *p.first = p.second; }
+    while (bool_count > 0) { auto& b = bools [--bool_count]; *b.first = b.second; }
+  }
+
+private:
+  std::pair <const void**, const void*> ptrs  [4] = { };
+  std::pair <VkBool32*,    VkBool32>    bools [4] = { };
+  size_t                                count      = 0;
+  size_t                                bool_count = 0;
+};
+
+// Device extensions and features that were actually enabled on a VkDevice,
+//   SK may only chain the structures belonging to these when they are.
+struct SK_VK_DeviceState {
+  bool low_latency2 = false; // VK_NV_low_latency2
+  bool present_id   = false; // VK_KHR_present_id + presentId feature
+  bool timeline     = false; // timelineSemaphore feature
+  bool fse          = false; // VK_EXT_full_screen_exclusive
+};
+
+// The instance has what VK_EXT_full_screen_exclusive needs on the device:
+//   VK_KHR_surface, VK_KHR_get_surface_capabilities2 and physical device
+//     properties2 (Vulkan 1.1 or VK_KHR_get_physical_device_properties2).
+static bool SK_VK_InstanceSupportsFSE = false;
+
+static SRWLOCK                                          SK_VK_DeviceStateLock = SRWLOCK_INIT;
+static std::unordered_map <VkDevice, SK_VK_DeviceState> SK_VK_DeviceStates;
+
+static void
+SK_VK_SetDeviceState (VkDevice device, const SK_VK_DeviceState& state)
+{
+  AcquireSRWLockExclusive (&SK_VK_DeviceStateLock);
+  SK_VK_DeviceStates [device] = state;
+  ReleaseSRWLockExclusive (&SK_VK_DeviceStateLock);
+}
+
+// Devices that were not created through SK's hook report nothing enabled
+static SK_VK_DeviceState
+SK_VK_GetDeviceState (VkDevice device)
+{
+  SK_VK_DeviceState state;
+
+  AcquireSRWLockShared (&SK_VK_DeviceStateLock);
+  if (const auto it  = SK_VK_DeviceStates.find (device);
+                 it != SK_VK_DeviceStates.cend ())
+    state = it->second;
+  ReleaseSRWLockShared (&SK_VK_DeviceStateLock);
+
+  return state;
+}
+
+// Set once the game supplies its own VkPresentIdKHR; submissions are then
+//   tagged with the id the game's next present is expected to use.
+static volatile LONG     SK_VK_GameUsesPresentIds  = FALSE;
+static volatile uint64_t SK_VK_LastNativePresentId = 0;
+
+// Id of the last present SK instrumented. VkPresentIdKHR requires the ids
+//   sent for a swapchain to be strictly increasing, which SK_GetFramesDrawn
+//     is not (it does not advance on every Vulkan present).
+static volatile uint64_t SK_VK_LastPresentId       = 0;
+
+// The id of the present that the work currently being recorded or submitted
+//   belongs to (i.e. the next one).
+static uint64_t
+SK_VK_GetSubmissionPresentId (void)
+{
+  if (ReadAcquire (&SK_VK_GameUsesPresentIds) != FALSE)
+    return ReadULong64Acquire (&SK_VK_LastNativePresentId) + 1;
+
+  return ReadULong64Acquire (&SK_VK_LastPresentId) + 1;
+}
+
 VkResult
 VKAPI_CALL
 SK_VK_EnumerateInstanceExtensionProperties (
@@ -761,36 +906,219 @@ SK_VK_CreateDevice (
 {
   SK_LOG_FIRST_CALL
 
-  std::vector <const char*> extns;
+  if (pCreateInfo == nullptr)
+    return vkCreateDevice_Original (physicalDevice, pCreateInfo, pAllocator, pDevice);
 
-  for (auto i = 0u ; i < pCreateInfo->enabledExtensionCount ; ++i)
+  auto _HasName = [](const std::vector <const char*>& names, const char* name)
   {
-    extns.push_back (pCreateInfo->ppEnabledExtensionNames [i]);
+    return std::any_of (names.cbegin (), names.cend (),
+      [&](const char* n) { return n != nullptr && strcmp (n, name) == 0; });
+  };
+
+  const std::vector <const char*> app_extns (
+    pCreateInfo->ppEnabledExtensionNames,
+    pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount
+  );
+
+  // Only ask for extensions the device supports, so that adding SK's
+  //   extensions does not make device creation fail.
+  std::vector <const char*>           supported_extns;
+  std::vector <VkExtensionProperties> supported_props;
+
+  auto vkEnumerateDeviceExtensionProperties_SK =
+    vkEnumerateDeviceExtensionProperties_Original != nullptr ?
+    vkEnumerateDeviceExtensionProperties_Original            :
+    (PFN_vkEnumerateDeviceExtensionProperties)vkGetInstanceProcAddr_SK (
+           SK_Reflex_VkInstance, "vkEnumerateDeviceExtensionProperties" );
+
+  uint32_t                                                                       prop_count = 0;
+  if ( vkEnumerateDeviceExtensionProperties_SK != nullptr &&
+       vkEnumerateDeviceExtensionProperties_SK (physicalDevice, nullptr, &prop_count, nullptr) == VK_SUCCESS )
+  {
+    supported_props.resize (prop_count);
+
+    if ( VK_SUCCESS ==
+           vkEnumerateDeviceExtensionProperties_SK (physicalDevice, nullptr, &prop_count, supported_props.data ()) )
+    {
+      supported_props.resize (prop_count);
+
+      for ( const auto& prop : supported_props )
+        supported_extns.push_back (prop.extensionName);
+    }
   }
 
-  extns.push_back ("VK_NV_low_latency2");
-  extns.push_back ("VK_KHR_present_id");
-  extns.push_back ("VK_KHR_timeline_semaphore");
-  extns.push_back ("VK_KHR_swapchain");
+  std::vector <const char*> extns (app_extns);
+
+  auto _EnableExtension = [&](const char* name) -> bool
+  {
+    if (_HasName (app_extns, name)) return true;
+    if (_HasName (extns,     name)) return true;
+
+    if (! _HasName (supported_extns, name))
+      return false;
+
+    extns.push_back (name);
+    return true;
+  };
+
+  // Which of the features SK needs does the device support?
+  VkPhysicalDeviceTimelineSemaphoreFeatures
+    timeline_support                     = { };
+    timeline_support.sType               = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+  VkPhysicalDevicePresentIdFeaturesKHR
+    present_id_support                   = { };
+    present_id_support.sType             = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+    present_id_support.pNext             = &timeline_support;
+  VkPhysicalDeviceFeatures2
+    features2                            = { };
+    features2.sType                      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features2.pNext                      = &present_id_support;
+
+  auto vkGetPhysicalDeviceFeatures2_SK =
+    (PFN_vkGetPhysicalDeviceFeatures2)vkGetInstanceProcAddr_SK (SK_Reflex_VkInstance, "vkGetPhysicalDeviceFeatures2");
+  if (vkGetPhysicalDeviceFeatures2_SK == nullptr)
+      vkGetPhysicalDeviceFeatures2_SK =
+    (PFN_vkGetPhysicalDeviceFeatures2)vkGetInstanceProcAddr_SK (SK_Reflex_VkInstance, "vkGetPhysicalDeviceFeatures2KHR");
+
+  if (vkGetPhysicalDeviceFeatures2_SK != nullptr)
+      vkGetPhysicalDeviceFeatures2_SK (physicalDevice, &features2);
+  else
+  { // Can't ask; vkCreateDevice fails if they are not supported, and
+    //   the fallback below then creates the device as the game asked.
+    timeline_support.timelineSemaphore = VK_TRUE;
+    present_id_support.presentId       = VK_TRUE;
+  }
 
   VkDeviceCreateInfo _CreateInfo = *pCreateInfo;
+  SK_VK_ChainPatch   chain_patch;
+
+  // Turns a VkBool32 device feature on in the create info; reuses the game's
+  //   structure if it chained one (duplicate sTypes are not allowed).
+  auto _EnableFeature = [&]( VkStructureType type, size_t offset,
+                             VkExtension*    pOwnStruct,
+                             VkStructureType alt_type   = VK_STRUCTURE_TYPE_MAX_ENUM,
+                             size_t          alt_offset = 0 ) -> bool
+  {
+    auto pBase = (VkExtension *)&_CreateInfo;
+
+    VkExtension* pExisting =                                          pBase->getFirstInstanceOf (type);
+    if (        pExisting == nullptr && alt_type != VK_STRUCTURE_TYPE_MAX_ENUM)
+    {           pExisting =                                           pBase->getFirstInstanceOf (alt_type);
+      if (      pExisting != nullptr) offset = alt_offset;
+    }
+
+    if (pExisting != nullptr)
+    {
+      auto pFeature =
+        (VkBool32 *)((uint8_t *)pExisting + offset);
+
+      if (*pFeature == VK_TRUE)
+        return true;
+
+      chain_patch.setBool (pFeature, VK_TRUE);
+      return true;
+    }
+
+    pOwnStruct->pNext  = _CreateInfo.pNext;
+    _CreateInfo.pNext  = pOwnStruct;
+
+    return true;
+  };
+
+  VkPhysicalDevicePresentIdFeaturesKHR
+    present_id_features                   = { };
+    present_id_features.sType             = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+    present_id_features.presentId         = VK_TRUE;
+  VkPhysicalDeviceTimelineSemaphoreFeatures
+    timeline_features                     = { };
+    timeline_features.sType               = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    timeline_features.timelineSemaphore   = VK_TRUE;
+
+  SK_VK_DeviceState state;
+
+  const bool swapchain =
+    _EnableExtension (VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+
+  // VkPhysicalDeviceVulkan12Features may already be in the chain, in which
+  //   case VkPhysicalDeviceTimelineSemaphoreFeatures must not be added.
+  state.timeline =
+    timeline_support.timelineSemaphore                         &&
+    _EnableExtension (VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) &&
+    _EnableFeature   (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+              offsetof (VkPhysicalDeviceVulkan12Features,          timelineSemaphore),
+                        (VkExtension *)&timeline_features,
+                      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+              offsetof (VkPhysicalDeviceTimelineSemaphoreFeatures, timelineSemaphore));
+
+  state.present_id =
+    swapchain && present_id_support.presentId                  &&
+    _EnableExtension (VK_KHR_PRESENT_ID_EXTENSION_NAME)         &&
+    _EnableFeature   (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+              offsetof (VkPhysicalDevicePresentIdFeaturesKHR, presentId),
+                        (VkExtension *)&present_id_features);
+
+  // VK_NV_low_latency2 requires VK_KHR_present_id and timeline semaphores
+  state.low_latency2 =
+    state.present_id && state.timeline &&
+    _EnableExtension (VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+
+  // SK disallows Fullscreen Exclusive through this extension; SK_VK_CreateInstance
+  //   added the instance extensions it depends on if the game did not.
+  state.fse =
+    _HasName (app_extns, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME) ||
+    ( swapchain && SK_VK_InstanceSupportsFSE &&
+      _EnableExtension (VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME) );
 
   _CreateInfo.ppEnabledExtensionNames =                         extns.data ();
   _CreateInfo.enabledExtensionCount   = static_cast <uint32_t> (extns.size ());
 
-  if ( VK_SUCCESS == vkCreateDevice_Original (physicalDevice, &_CreateInfo, pAllocator, pDevice) )
-  {
-    SK_Reflex_VkDevice  =  *pDevice;
-    SK_VK_HookFirstDevice (*pDevice);
+  auto result =
+    vkCreateDevice_Original (physicalDevice, &_CreateInfo, pAllocator, pDevice);
 
-    return VK_SUCCESS;
+  chain_patch.restore ();
+
+  if (VK_SUCCESS != result)
+  {
+    SK_LOGi0 (
+      L"vkCreateDevice (...) failed with SK's extensions (%d), retrying with "
+      L"the game's create info...", result );
+
+    result =
+      vkCreateDevice_Original (physicalDevice, pCreateInfo, pAllocator, pDevice);
+
+    // Only what the game enabled on its own is available now
+    auto pBase =
+      (VkExtension *)pCreateInfo;
+
+    auto pPresentId = (const VkPhysicalDevicePresentIdFeaturesKHR *)
+      pBase->getFirstInstanceOf (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR);
+    auto pVk12      = (const VkPhysicalDeviceVulkan12Features *)
+      pBase->getFirstInstanceOf (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
+    auto pTimeline  = (const VkPhysicalDeviceTimelineSemaphoreFeatures *)
+      pBase->getFirstInstanceOf (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES);
+
+    state.present_id =
+      _HasName (app_extns, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+          pPresentId != nullptr && pPresentId->presentId == VK_TRUE;
+    state.timeline =
+      (pVk12     != nullptr && pVk12->timelineSemaphore     == VK_TRUE) ||
+      (pTimeline != nullptr && pTimeline->timelineSemaphore == VK_TRUE);
+    state.low_latency2 =
+      _HasName (app_extns, VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+    state.fse =
+      _HasName (app_extns, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
   }
 
-  auto result =
-    vkCreateDevice_Original (physicalDevice, pCreateInfo, pAllocator, pDevice);
-
-  if ( VK_SUCCESS == result )
+  if (VK_SUCCESS == result)
   {
+    SK_LOGi0 (
+      L"Vulkan Device Features: VK_NV_low_latency2=%d, presentId=%d, "
+      L"timelineSemaphore=%d, VK_EXT_full_screen_exclusive=%d",
+        state.low_latency2, state.present_id,
+        state.timeline,     state.fse );
+
+    SK_VK_SetDeviceState (*pDevice, state);
+
     SK_Reflex_VkDevice  =  *pDevice;
     SK_VK_HookFirstDevice (*pDevice);
   }
@@ -808,6 +1136,12 @@ SK_VK_CreateSwapchainKHR (
 {
   SK_LOG_FIRST_CALL
 
+  if (pCreateInfo == nullptr)
+    return vkCreateSwapchainKHR_Original (device, pCreateInfo, pAllocator, pSwapchain);
+
+  const auto dev_state =
+    SK_VK_GetDeviceState (device);
+
   VkSwapchainLatencyCreateInfoNV
     reflex_info                   = { };
     reflex_info.sType             = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV;
@@ -817,15 +1151,33 @@ SK_VK_CreateSwapchainKHR (
     fse_info.sType                = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT;
     fse_info.fullScreenExclusive  = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
 
-  const void *pNext =     pCreateInfo->pNext;
   auto _CreateInfoCopy = *pCreateInfo;
+  auto pBaseStruct     = (VkExtension *)&_CreateInfoCopy;
 
-         fse_info.pNext = (void *)pNext;
-  _CreateInfoCopy.pNext =     &fse_info;
+  SK_VK_ChainPatch chain_patch;
 
-  SK_LOG0 (
-    ( L"Disabling Fullscreen Exclusive" ), L" VulkanIK "
-  );
+  // VkSurfaceFullScreenExclusiveInfoEXT may only be chained when the game
+  //   enabled VK_EXT_full_screen_exclusive on the device.
+  if (dev_state.fse)
+  {
+    if (auto pGameFSE = (VkSurfaceFullScreenExclusiveInfoEXT *)
+          pBaseStruct->getFirstInstanceOf (VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT))
+    {
+      SK_LOGi0 (
+        L"Game requested Fullscreen Exclusive mode %d, leaving it alone.",
+          pGameFSE->fullScreenExclusive );
+    }
+
+    else
+    {
+      SK_LOG0 (
+        ( L"Disabling Fullscreen Exclusive" ), L" VulkanIK "
+      );
+
+             fse_info.pNext = const_cast <void *> (_CreateInfoCopy.pNext);
+      _CreateInfoCopy.pNext =       &fse_info;
+    }
+  }
 
   const wchar_t* wszPresentMode = L"";
 
@@ -881,25 +1233,55 @@ SK_VK_CreateSwapchainKHR (
     SK_LOGi0 ("Vulkan Present Mode Override: %ws", wszPresentMode);
   }
 
+  bool latency_mode_enabled = false;
+
   if (SK_VK_HasLowLatency2)
   {
     SK_VK_HookFirstDevice (device);
 
-    SK_LOGi0 (L"Enabling VK_NV_low_latency2...");
+    // VkSwapchainLatencyCreateInfoNV is only valid when VK_NV_low_latency2
+    //   was enabled on the device.
+    if (dev_state.low_latency2)
+    {
+      SK_LOGi0 (L"Enabling VK_NV_low_latency2...");
 
-    reflex_info.pNext =     fse_info.pNext;
-       fse_info.pNext = &reflex_info;
+      if (auto pGameReflexInfo = (VkSwapchainLatencyCreateInfoNV *)
+            pBaseStruct->getFirstInstanceOf (VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV))
+      {
+        if (pGameReflexInfo->latencyModeEnable != VK_TRUE)
+          chain_patch.setBool (&pGameReflexInfo->latencyModeEnable, VK_TRUE);
+      }
+
+      else
+      {
+              reflex_info.pNext = const_cast <void *> (_CreateInfoCopy.pNext);
+        _CreateInfoCopy.pNext   =    &reflex_info;
+      }
+
+      latency_mode_enabled = true;
+    }
   }
 
   auto ret =
     vkCreateSwapchainKHR_Original (device, &_CreateInfoCopy, pAllocator, pSwapchain);
 
+  chain_patch.restore ();
+
   if (SUCCEEDED (ret))
   {
-    if (*pSwapchain != SK_Reflex_VkSwapchain)
+    const bool new_swapchain =
+      (*pSwapchain != SK_Reflex_VkSwapchain);
+
+    if (new_swapchain)
     {
       SK_Reflex_VkDevice    =      device;
       SK_Reflex_VkSwapchain = *pSwapchain;
+    }
+
+    // SK's Reflex sleep signals a timeline semaphore, which is only valid
+    //   with the timelineSemaphore feature enabled.
+    if (new_swapchain && dev_state.timeline)
+    {
 
       VkSemaphoreCreateInfo
         create_info       = {                                     };
@@ -923,7 +1305,13 @@ SK_VK_CreateSwapchainKHR (
       vkCreateSemaphore_SK (device, &create_info, nullptr, &SK_Reflex_VkSemaphore);
     }
 
-    if (SK_VK_HasLowLatency2)
+    else if (new_swapchain)
+    {
+      // A semaphore from another device can't be used with this swapchain
+      SK_Reflex_VkSemaphore = 0;
+    }
+
+    if (latency_mode_enabled)
     {
       config.nvidia.reflex.vulkan_supported = true;
     }
@@ -957,7 +1345,7 @@ SK_VK_BeginCommandBuffer(
     if (! bUseOldReflex)
     {
       const auto frame_id =
-        SK_GetFramesDrawn ();
+        SK_VK_GetSubmissionPresentId ();
 
       auto last_batched_frame =
         ReadULong64Acquire (&renderbatch_frame);
@@ -983,6 +1371,52 @@ SK_VK_BeginCommandBuffer(
     vkBeginCommandBuffer_Original (commandBuffer, pBeginInfo);
 }
 
+// VkLatencySubmissionPresentIdNV extends VkSubmitInfo / VkSubmitInfo2 (not
+//   VkPresentInfoKHR); tag each submission that has none with the id of the
+//     present it belongs to. Returns nullptr if pSubmits can be used as-is.
+template <typename _SubmitInfo>
+static const _SubmitInfo*
+SK_VK_TagSubmissionsWithPresentId (uint32_t submitCount, const _SubmitInfo* pSubmits)
+{
+  if (submitCount == 0 || pSubmits == nullptr)
+    return nullptr;
+
+  if (! SK_VK_HasLowLatency2 || config.nvidia.reflex.native)
+    return nullptr; // A game using Reflex tags its own submissions
+
+  static bool bUseOldReflex =
+    SK_IsModuleLoaded (L"NvLowLatencyVk.dll");
+
+  if (bUseOldReflex || ! SK_VK_GetDeviceState (SK_Reflex_VkDevice).low_latency2)
+    return nullptr;
+
+  thread_local std::vector <_SubmitInfo>                    submits;
+  thread_local std::vector <VkLatencySubmissionPresentIdNV> present_ids;
+
+  submits.assign     (pSubmits, pSubmits + submitCount);
+  present_ids.resize (submitCount);
+
+  const uint64_t id =
+    SK_VK_GetSubmissionPresentId ();
+
+  for ( uint32_t i = 0 ; i < submitCount ; ++i )
+  {
+    if (((VkExtension *)&pSubmits [i])->getFirstInstanceOf (VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV) != nullptr)
+      continue;
+
+    auto& present_id =
+      present_ids [i];
+
+    present_id           = {                                                };
+    present_id.sType     = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV;
+    present_id.presentID = id;
+    present_id.pNext     = const_cast <void *> (submits [i].pNext);
+    submits [i].pNext    = &present_id;
+  }
+
+  return submits.data ();
+}
+
 VkResult
 VKAPI_CALL
 SK_VK_QueueSubmit2 (
@@ -999,7 +1433,7 @@ SK_VK_QueueSubmit2 (
     if (! bUseOldReflex)
     {
       const auto frame_id =
-        SK_GetFramesDrawn ();
+        SK_VK_GetSubmissionPresentId ();
 
       auto last_batched_frame =
         ReadULong64Acquire (&renderbatch_frame);
@@ -1020,6 +1454,9 @@ SK_VK_QueueSubmit2 (
       }
     }
   }
+
+  if (auto pTaggedSubmits = SK_VK_TagSubmissionsWithPresentId (submitCount, pSubmits))
+    return vkQueueSubmit2_Original (queue, submitCount, pTaggedSubmits, fence);
 
   return
     vkQueueSubmit2_Original (queue, submitCount, pSubmits, fence);
@@ -1041,7 +1478,7 @@ SK_VK_QueueSubmit (
     if (! bUseOldReflex)
     {
       const auto frame_id =
-        SK_GetFramesDrawn ();
+        SK_VK_GetSubmissionPresentId ();
 
       auto last_batched_frame =
         ReadULong64Acquire (&renderbatch_frame);
@@ -1062,6 +1499,9 @@ SK_VK_QueueSubmit (
       }
     }
   }
+
+  if (auto pTaggedSubmits = SK_VK_TagSubmissionsWithPresentId (submitCount, pSubmits))
+    return vkQueueSubmit_Original (queue, submitCount, pTaggedSubmits, fence);
 
   return
     vkQueueSubmit_Original (queue, submitCount, pSubmits, fence);
@@ -1108,103 +1548,48 @@ SK_Reflex_WaitOnSemaphore (VkDevice device, VkSemaphore semaphore, uint64_t valu
   }
 }
 
-struct VkExtension {
-  VkStructureType sType;
-  const void*     pNext;
-
-  VkExtension* getFirstInstanceOf (VkStructureType type)
-  {
-    if (sType == type)
-      return this;
-
-    else
-    {
-      if (pNext != nullptr)
-      {
-        return
-          ((VkExtension *)pNext)->getFirstInstanceOf (type);
-      }
-
-      return nullptr;
-    }
-  }
-
-  bool removeFrom (VkExtension* pBase)
-  {
-    if (pBase == this)
-      return false;
-
-    for (VkExtension* pInstance = pBase    ;
-                      pInstance != nullptr ;
-                      pInstance =
-        (VkExtension*)pInstance->pNext )
-    {
-      if (pInstance->pNext == this)
-      {
-        pInstance->pNext = pNext;
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  void insertInto (VkExtension* pBase, bool front = true)
-  {
-    if (front)
-    {
-             pNext = pBase->pNext;
-      pBase->pNext = this;
-    }
-
-    else
-    {
-      for (VkExtension* pInstance = pBase    ;
-                        pInstance != nullptr ;
-                        pInstance =
-          (VkExtension*)pInstance->pNext )
-      {
-        if (pInstance->pNext == nullptr)
-        {
-          pInstance->pNext = this;
-          break;
-        }
-      }
-    }
-  }
-};
-
 VkResult
 VKAPI_CALL
 SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
   SK_LOG_FIRST_CALL
 
-  SK_ReleaseAssert (pPresentInfo->swapchainCount == 1);
+  // Presenting to more than one swapchain at once is legal, but SK's Reflex
+  //   code only tracks one swapchain; pass these through as they are.
+  if (pPresentInfo == nullptr || pPresentInfo->swapchainCount != 1)
+  {
+    SK_RunOnce (
+      SK_LOGi0 (L"Not instrumenting a present to %d swapchains",
+                  pPresentInfo != nullptr ? pPresentInfo->swapchainCount : 0)
+    );
 
-  uint64_t id = SK_GetFramesDrawn ();
+    return
+      vkQueuePresentKHR_Original (queue, pPresentInfo);
+  }
 
-  if (VkPresentIdKHR *pNativePresentId =
-     (VkPresentIdKHR *)((VkExtension *)pPresentInfo)->getFirstInstanceOf (VK_STRUCTURE_TYPE_PRESENT_ID_KHR))
+  // Never change the game's VkPresentInfoKHR, SK's structures go in a copy
+  VkPresentInfoKHR present_info = *pPresentInfo;
+  auto             pBaseStruct  = (VkExtension *)&present_info;
+  SK_VK_ChainPatch chain_patch;
+
+  uint64_t id = SK_VK_GetSubmissionPresentId ();
+
+  auto pNativePresentId = (const VkPresentIdKHR *)
+    pBaseStruct->getFirstInstanceOf (VK_STRUCTURE_TYPE_PRESENT_ID_KHR);
+
+  if (pNativePresentId != nullptr && pNativePresentId->pPresentIds != nullptr
+                                  && pNativePresentId->pPresentIds [0] != 0)
   {
     id =
-      (pNativePresentId)->pPresentIds [0];
+      pNativePresentId->pPresentIds [0];
+
+    WriteULong64Release (&SK_VK_LastNativePresentId, id);
+    WriteRelease        (&SK_VK_GameUsesPresentIds,  TRUE);
 
     SK_RunOnce (
       SK_LOGi0 (L"Game provided a native present id (%llu)", id)
     );
   }
-
-  VkLatencySubmissionPresentIdNV
-    latency_present_id           = {                                                };
-    latency_present_id.sType     = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV;
-    latency_present_id.presentID = id;
-
-  VkPresentIdKHR
-    present_id                = {                              };
-    present_id.sType          = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
-    present_id.swapchainCount = 1;
-    present_id.pPresentIds    = &id;
 
   static bool bUseOldReflex =
     SK_IsModuleLoaded (L"NvLowLatencyVk.dll");
@@ -1215,25 +1600,33 @@ SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
     marker.presentID = id;
     marker.marker    = VK_LATENCY_MARKER_SIMULATION_START_NV;
 
-  auto pPresentConfigNV = (VkSetPresentConfigNV *)
-    ((VkExtension *)pPresentInfo)->getFirstInstanceOf (VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV);
-
-  if (pPresentConfigNV != nullptr)
+  // Take VkSetPresentConfigNV out of the chain for this call (instead of
+  //   changing its sType); the game's chain is restored afterwards.
+  if (auto pPresentConfigNV = (const VkSetPresentConfigNV *)
+        pBaseStruct->getFirstInstanceOf (VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV))
   {
-    SK_LOGi0 (L"Ignoring VkSetPresentConfigNV w/ numFramesPerBatch=%d", pPresentConfigNV->numFramesPerBatch);
+    SK_RunOnce (
+      SK_LOGi0 (L"Ignoring VkSetPresentConfigNV w/ numFramesPerBatch=%d", pPresentConfigNV->numFramesPerBatch)
+    );
 
-    pPresentConfigNV->sType                 = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    pPresentConfigNV->presentConfigFeedback = 0;
+    chain_patch.unlink (pBaseStruct, VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV);
   }
+
+  VkPresentIdKHR
+    present_id                = {                              };
+    present_id.sType          = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+    present_id.swapchainCount = 1;
+    present_id.pPresentIds    = &id;
 
   if ((! bUseOldReflex) && SK_VK_HasLowLatency2)
   {
-    auto pBaseStruct       = (VkExtension *)pPresentInfo;
-    auto pPresentId        = (VkExtension *)&present_id;
-    auto pLatencyPresentId = (VkExtension *)&latency_present_id;
-
-    pPresentId->insertInto        (pBaseStruct);
-    pLatencyPresentId->insertInto (pBaseStruct);
+    // Use the game's VkPresentIdKHR if it has one, a second one is invalid,
+    //   and only add SK's when the presentId feature is enabled.
+    if (pNativePresentId == nullptr && SK_VK_GetDeviceState (SK_Reflex_VkDevice).present_id)
+    {
+         present_id.pNext = present_info.pNext;
+      present_info.pNext  = &present_id;
+    }
 
     if (id == 0) {
       SK_VK_SetLatencyMarker (marker, VK_LATENCY_MARKER_SIMULATION_START_NV);
@@ -1250,7 +1643,13 @@ SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
   }
 
   auto ret =
-    vkQueuePresentKHR_Original (queue, pPresentInfo);
+    vkQueuePresentKHR_Original (queue, &present_info);
+
+  chain_patch.restore ();
+
+  // The next present gets a new id, whether or not this one succeeded
+  if (pNativePresentId == nullptr)
+    WriteULong64Release (&SK_VK_LastPresentId, id);
 
   if (bUseOldReflex)
     return ret;
@@ -1346,8 +1745,100 @@ SK_VK_CreateInstance (
 
   SK_LOG_FIRST_CALL
 
-  auto result =
-    vkCreateInstance_Original (pCreateInfo, pAllocator, pInstance);
+  auto _HasName = [](const std::vector <const char*>& names, const char* name)
+  {
+    return std::any_of (names.cbegin (), names.cend (),
+      [&](const char* n) { return n != nullptr && strcmp (n, name) == 0; });
+  };
+
+  // SK disallows Fullscreen Exclusive with VK_EXT_full_screen_exclusive, which
+  //   needs these instance extensions; add the ones the game did not enable.
+  std::vector <const char*> extns;
+  bool                      can_fse = false;
+
+  if (pCreateInfo != nullptr)
+  {
+    extns.assign (
+      pCreateInfo->ppEnabledExtensionNames,
+      pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount
+    );
+
+    std::vector <VkExtensionProperties> supported_props;
+    std::vector <const char*>           supported;
+
+    auto vkEnumerateInstanceExtensionProperties_SK =
+      vkGetInstanceProcAddr_SK == nullptr ? nullptr :
+      (PFN_vkEnumerateInstanceExtensionProperties)vkGetInstanceProcAddr_SK (
+                        nullptr, "vkEnumerateInstanceExtensionProperties" );
+
+    uint32_t                                                                 count = 0;
+    if ( vkEnumerateInstanceExtensionProperties_SK != nullptr &&
+         vkEnumerateInstanceExtensionProperties_SK (nullptr, &count, nullptr) == VK_SUCCESS )
+    {
+      supported_props.resize (count);
+
+      if (vkEnumerateInstanceExtensionProperties_SK (nullptr, &count, supported_props.data ()) == VK_SUCCESS)
+      {
+        supported_props.resize (count);
+
+        for ( const auto& prop : supported_props )
+          supported.push_back (prop.extensionName);
+      }
+    }
+
+    auto _EnableExtension = [&](const char* name) -> bool
+    {
+      if (_HasName (extns, name))
+        return true;
+
+      if (! _HasName (supported, name))
+        return false;
+
+      extns.push_back (name);
+      return true;
+    };
+
+    const uint32_t api_version =
+      pCreateInfo->pApplicationInfo != nullptr ?
+      pCreateInfo->pApplicationInfo->apiVersion : VK_API_VERSION_1_0;
+
+    can_fse =
+      _HasName (extns, VK_KHR_SURFACE_EXTENSION_NAME) &&
+      ( VK_API_VERSION_MAJOR (api_version) > 1 || VK_API_VERSION_MINOR (api_version) >= 1 ||
+        _EnableExtension (VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) ) &&
+      _EnableExtension (VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+  }
+
+  VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+
+  if (can_fse && extns.size () != pCreateInfo->enabledExtensionCount)
+  {
+    VkInstanceCreateInfo _CreateInfo = *pCreateInfo;
+
+    _CreateInfo.ppEnabledExtensionNames =                         extns.data ();
+    _CreateInfo.enabledExtensionCount   = static_cast <uint32_t> (extns.size ());
+
+    result =
+      vkCreateInstance_Original (&_CreateInfo, pAllocator, pInstance);
+
+    if (VK_SUCCESS != result)
+    {
+      SK_LOGi0 (
+        L"vkCreateInstance (...) failed with SK's extensions (%d), retrying with "
+        L"the game's create info...", result );
+
+      can_fse = false;
+    }
+  }
+
+  if (VK_SUCCESS != result)
+  {
+    result =
+      vkCreateInstance_Original (pCreateInfo, pAllocator, pInstance);
+  }
+
+  if (VK_SUCCESS == result)
+    SK_VK_InstanceSupportsFSE = can_fse;
 
   if (VK_SUCCESS == result && pInstance != nullptr)
   {

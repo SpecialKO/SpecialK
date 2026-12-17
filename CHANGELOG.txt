@@ -4,6 +4,7 @@
      as UTF-8.
  + Fixed Aspect Ratio Stretch centering the window too high.
  + Only defer cross-thread SetWindowLongPtr calls that change window styles.
+ + Fix non-conformant Vulkan usage in the Reflex / present-id path.
 
 26.11.26
 ========
