@@ -2,6 +2,7 @@
 ========
  + Refactor DXGI dummy window detection code used to avoid hooking overlays.
  + Ignore GLFW's hidden helper window when testing NVIDIA D3D12/Vk Interop.
+ + Fix Windows Game Config registration breaking Xbox presence- #443
 
 26.12.16
 ========
