@@ -1,4 +1,8 @@
-﻿26.12.17
+﻿26.12.17.1
+==========
+ + Fix typos in CPUID code for LLVM intrinsic and bit shift for MWAITX support.
+
+26.12.17
 ========
  + Refactor DXGI dummy window detection code used to avoid hooking overlays.
  + Ignore GLFW's hidden helper window when testing NVIDIA D3D12/Vk Interop.
