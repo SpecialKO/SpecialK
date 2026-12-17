@@ -1,4 +1,9 @@
-﻿26.12.16
+﻿26.12.17
+========
+ + Refactor DXGI dummy window detection code used to avoid hooking overlays.
+ + Ignore GLFW's hidden helper window when testing NVIDIA D3D12/Vk Interop.
+
+26.12.16
 ========
  + Fixed various conversions of ANSI strings to UTF-16 by misinterpreting them
      as UTF-8.

@@ -100,11 +100,16 @@ NvAPI_SK_DRS_SetSetting (NvDRSSessionHandle hSession, NvDRSProfileHandle hProfil
 {
   if (NvAPI_DRS_SetSettingEx != nullptr)
   {
+    // Unnecessary, but am not comfortable calling this function with the undocumented pointer arguments,
+    //   we will fallback to the original function if this fails for any reason.
     __try {
       return
         NvAPI_DRS_SetSettingEx (hSession, hProfile, pSetting, (uintptr_t)0, (uintptr_t)0);
     }
-    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+      SK_LOGi0 (L"Structured Exception during NvAPI_DRS_SetSettingEx (...), "
+                L"falling back to NvAPI_DRS_SetSetting (...).");
+    }
   }
 
   return
@@ -117,12 +122,17 @@ NvAPI_SK_DRS_GetSetting (NvDRSSessionHandle hSession, NvDRSProfileHandle hProfil
 {
   if (NvAPI_DRS_GetSettingEx != nullptr)
   {
+    // Unnecessary, but am not comfortable calling this function with the undocumented pointer arguments,
+    //   we will fallback to the original function if this fails for any reason.
     __try {
       uint32_t x = 0;
       return
         NvAPI_DRS_GetSettingEx (hSession, hProfile, settingId, pSetting, (uintptr_t)&x);
     }
-    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+      SK_LOGi0 (L"Structured Exception during NvAPI_DRS_GetSettingEx (...), "
+                L"falling back to NvAPI_DRS_GetSetting (...).");
+    }
   }
 
   return

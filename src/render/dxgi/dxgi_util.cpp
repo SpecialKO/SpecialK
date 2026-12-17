@@ -2421,17 +2421,6 @@ SK_DXGI_GetColorSpace1 (IDXGISwapChain *pSwapChain) noexcept
 bool
 SK_DXGI_IsSwapChainReal (const DXGI_SWAP_CHAIN_DESC& desc) noexcept
 {
-  // 0x0 is implicitly sized to match its HWND's client rect,
-  //
-  //   => Anything ( 1x1 - 31x31 ) has no practical application.
-  //
-#if 0
-  if (desc.BufferDesc.Height > 0 && desc.BufferDesc.Height < 32)
-    return false;
-  if (desc.BufferDesc.Width > 0  && desc.BufferDesc.Width  < 32)
-    return false;
-#endif
-
   bool dummy_window =
     SK_Win32_IsDummyWindowClass (desc.OutputWindow);
 
@@ -2441,7 +2430,11 @@ SK_DXGI_IsSwapChainReal (const DXGI_SWAP_CHAIN_DESC& desc) noexcept
 
   // Square windows are exceptionally rare and unlikely to be
   //   intended for actual rendering.
-  if (desc.BufferDesc.Width == desc.BufferDesc.Height && !dummy_window)
+  //
+  //  * However a 0 is implicitly sized to match its HWND's client rect,
+  //      and therefore a 0x0 square window could actually be intended.
+  if (desc.BufferDesc.Width != 0                      &&
+      desc.BufferDesc.Width == desc.BufferDesc.Height && !dummy_window)
   {
     // Ignores something called "medal-hook64.dll"
     if (desc.BufferDesc.Width == 2 && !wcscmp (wszClass, L"Static"))
@@ -2449,15 +2442,13 @@ SK_DXGI_IsSwapChainReal (const DXGI_SWAP_CHAIN_DESC& desc) noexcept
       dummy_window = true;
     }
 
-    else
+    // Ubisoft's crap
+    else if (!wcscmp (wszClass, L"ScimitarEngineWindowClass"))
     {
-      // Ubisoft's crap
-      if ( ( desc.BufferDesc.Width  == 1   &&
-             desc.BufferDesc.Height == 1 ) &&
-             !wcscmp (wszClass, L"ScimitarEngineWindowClass"))
-      {
-        dummy_window = true;
-      }
+      // Problem window has always been seen as a 1x1 square.
+      SK_ReleaseAssert (desc.BufferDesc.Width == 1);
+
+      dummy_window = true;
     }
   }
 
@@ -2472,27 +2463,18 @@ SK_DXGI_IsSwapChainReal (const DXGI_SWAP_CHAIN_DESC& desc) noexcept
     (! dummy_window);
 }
 
+// Specialization necessary to implement this test during CreateSwapChainForHwnd (...)
 bool
 SK_DXGI_IsSwapChainReal1 (const DXGI_SWAP_CHAIN_DESC1& desc, HWND OutputWindow) noexcept
 {
-  (void)desc;
-
-  wchar_t              wszClass [64] = { };
-  RealGetWindowClassW (
-         OutputWindow, wszClass, 63);
-
-  bool dummy_window =
-    SK_Win32_IsDummyWindowClass (OutputWindow);
-
-  if (dummy_window)
-    SK_LOGi0 ( L"Ignoring SwapChain associated with Window Class: %ws",
-                 wszClass );
-  else
-    SK_LOGi1 ( L"Typical SwapChain Associated with Window Class: %ws",
-                 wszClass );
-
+  // Assume that SK_DXGI_IsSwapChainReal (...) only needs the OutputWindow and
+  //   BufferDesc.Width/Height fields from its supplied desc.
   return
-    (! dummy_window);
+    SK_DXGI_IsSwapChainReal (
+      { .BufferDesc   = { .Width  = desc.Width,
+                          .Height = desc.Height },
+        .OutputWindow = OutputWindow }
+    );
 }
 
 bool

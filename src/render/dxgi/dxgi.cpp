@@ -7510,6 +7510,34 @@ _In_opt_       IDXGIOutput                     *pRestrictToOutput,
     {
       const uint8_t                                                 x = 1;
       (*ppSwapChain)->SetPrivateData (SKID_DXGI_DummySwapChain, 1, &x);
+
+      // A dummy window may be the first thing NVIDIA's driver creates a Vulkan/D3D12
+      //   SwapChain for (i.e. GLFW + Zink), D3D12 interop must be disabled before the
+      //     game's actual window gets its SwapChain.
+      if (pStreamlineFactory.p == nullptr && !bAMDOpenGLInterop)
+      {
+        SK_ComQIPtr <ID3D12CommandQueue>
+            pDummyCmdQueue (pDevice);
+        if (pDummyCmdQueue.p != nullptr)
+        {
+          HMODULE hModNVOGLV  = SK_GetModuleHandleW (SK_RunLHIfBitness (64, L"nvoglv64", L"nvoglv"));
+
+          bool nvoglv_caller  = SK_IsModuleInCallstack (hModNVOGLV);
+          bool vulkan1_caller = SK_IsModuleInCallstack (SK_GetModuleHandleW (L"vulkan-1"));
+
+          // The vulkan1 test is suspected to be overreaching; it may trigger for VkOn12 (Dozen) scenarios without NVIDIA
+          //   interop, so add an extra test for the presence of NVIDIA's OpenGL/Vulkan driver first.
+          if (nvoglv_caller || (vulkan1_caller && hModNVOGLV != 0))
+          {
+            SK_LOGi0 (
+              L"Suspected NVIDIA Vulkan/D3D12 interop detected, disabling D3D12/Vulkan "
+              L"interop for the rest of the session."
+            );
+
+            SK_NV_DisableVulkanOn12Interop ();
+          }
+        }
+      }
     }
 
     return ret;
