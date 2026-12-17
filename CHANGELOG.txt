@@ -8,6 +8,9 @@
  + Avoid double-free on memory manager command console varialbes. #405
  + Ignore cached references in SK_ImGui_D3D11_BackbufferResourceIsolation
      during DLL unload. #405
+ + Leave HID device file maps allocated -AFTER- DLL unload to ensure calls to
+     hooked functions (i.e. WriteFile / ReadFile) that reference them work
+       for any code that still runs after DLL unload. #405
 
 26.12.16
 ========
