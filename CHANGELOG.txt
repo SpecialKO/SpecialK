@@ -12,6 +12,8 @@
  + Install the foreground WinEvent hook on the game window's thread.
  + Exported new SKX_CreateNotification (...) function so that external code can
      generate SK notifications.
+ + Eliminate need to run a command as admin to change Vulkan Bridge settings,
+     and avoid destroying NV DRS sessions multiple times.
 
 26.11.26
 ========
