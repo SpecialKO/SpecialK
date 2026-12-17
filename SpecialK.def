@@ -643,6 +643,7 @@ SK_SteamAPI_SetOverlayState  = SK_SteamAPI_SetOverlayState
 
 SKX_DrawExternalOSD          = SKX_DrawExternalOSD            ; No more C++ string across DLL boundaries
 SKX_SetPluginName            = SKX_SetPluginName              ; No more C++ string across DLL boundaries
+SKX_CreateNotification       = SKX_CreateNotification
 
 RunDLL_ElevateMe             = RunDLL_ElevateMe               PRIVATE
 RunDLL_RestartGame           = RunDLL_RestartGame             PRIVATE

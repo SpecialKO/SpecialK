@@ -520,6 +520,12 @@ int SK_ImGui_DismissNotification (const char* szID);
 void
 SK_ImGui_DrawNotifications (void);
 
+int
+__stdcall
+SKX_CreateNotification ( const char* szID,    int   iType,
+                         const char* szTitle, const char* szText,
+                              DWORD  dwMilliseconds );
+
 #define SK_ReleaseAssertEx(_expr,_msg,_file,_line,_func) {                \
   if (! (_expr)) [[unlikely]]                                             \
   {                                                                       \

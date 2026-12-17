@@ -3,8 +3,10 @@
  + Fixed various conversions of ANSI strings to UTF-16 by misinterpreting them
      as UTF-8.
  + Fixed Aspect Ratio Stretch centering the window too high.
+ + Fixed non-conformant Vulkan usage in the Reflex / present-id path.
  + Only defer cross-thread SetWindowLongPtr calls that change window styles.
- + Fix non-conformant Vulkan usage in the Reflex / present-id path.
+ + Exported new SKX_CreateNotification (...) function so that external code can
+     generate SK notifications.
 
 26.11.26
 ========
