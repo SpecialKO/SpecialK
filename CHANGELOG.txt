@@ -3,6 +3,9 @@
  + Refactor DXGI dummy window detection code used to avoid hooking overlays.
  + Ignore GLFW's hidden helper window when testing NVIDIA D3D12/Vk Interop.
  + Fix Windows Game Config registration breaking Xbox presence- #443
+ + Avoid static lifetime on SK_RenderBackend to prevent DLL unload issues. #405
+ + Avoid static lifetime on SK_ICommandProcessor for clean DLL unload. #405
+ + Avoid double-free on memory manager command console varialbes. #405
 
 26.12.16
 ========
