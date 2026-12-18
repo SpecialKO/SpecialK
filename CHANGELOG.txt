@@ -1,4 +1,9 @@
-﻿26.12.18.3
+﻿26.12.18.4
+==========
+ + Run thread widget periodic thread rebalancing code on a separate thread to
+     take frametime variability off of the render thread.
+
+26.12.18.3
 ==========
  + Disable MinHook Loader Lock code because it is causing deadlocks again.
 
