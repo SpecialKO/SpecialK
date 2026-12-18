@@ -3230,7 +3230,7 @@ SK_IsServiceHost (void)
   static const bool     bSvchost   =
     nullptr != StrStrIW (wszHostApp, L"svchost"             ) ||
     nullptr != StrStrIW (wszHostApp, L"dllhost"             ) ||
-  //nullptr != StrStrIW (wszHostApp, L"sihost"              ) ||
+    nullptr != StrStrIW (wszHostApp, L"sihost"              ) ||
   //nullptr != StrStrIW (wszHostApp, L"pwahelper"           ) ||
     nullptr != StrStrIW (wszHostApp, L"PerfWatson"          ) ||
     nullptr != StrStrIW (wszHostApp, L"DataExchangeHost"    ) ||

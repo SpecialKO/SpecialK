@@ -6,6 +6,7 @@
  + Avoid potential "GetMessage failed" errors when Special K shuts down.   #427
  + Let Call of Duty: Infinite Warfare load into levels.                    #428
  + Log and passthrough hooked calls to wglSetPixelFormat (...) with NULL ppfd.
+ + Abort DLL initialization early if injection into sihost.exe is detected.
 
 26.12.18
 ========
