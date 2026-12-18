@@ -1,7 +1,6 @@
 ﻿26.12.18.3
 ==========
- + Move the Loader Lock Acquisition code in MinHook Freeze to after thread
-     enumeration finds candidate unfrozen threads; avoids deadlock.
+ + Disable MinHook Loader Lock code because it is causing deadlocks again.
 
 26.12.18.2
 ==========
