@@ -4832,7 +4832,10 @@ wglChoosePixelFormat ( HDC                     hDC,
 
   if (ppfd == nullptr)
   {
-    SK_LOGi0 (L"wglChoosePixelFormat: ppfd is nullptr, passing through...");
+    if (wgl_choose_pixel_format == nullptr)
+      return FALSE;
+
+    SK_LOGi0 (L" -> No PFD, passing through to wglChoosePixelFormat (...)");
 
     return wgl_choose_pixel_format (hDC, ppfd);
   }
@@ -4892,6 +4895,7 @@ wglChoosePixelFormat ( HDC                     hDC,
     pfd.cDepthBits   = cDepthBits;
 
     ret =
+      wgl_choose_pixel_format == nullptr ? 0 :
       wgl_choose_pixel_format (hDC, &pfd);
 
     if (ret != 0)
@@ -4924,6 +4928,7 @@ wglChoosePixelFormat ( HDC                     hDC,
 #endif
 
   ret =
+    wgl_choose_pixel_format == nullptr ? 0 :
     wgl_choose_pixel_format (hDC, ppfd);
 
   return ret;
@@ -4944,13 +4949,17 @@ wglSetPixelFormat ( HDC                    hDC,
               SK_Thread_GetCurrentId (   ), hDC, iPixelFormat, SK_GetCallerName ().c_str () ),
               L" OpenGL32 " );
 
+  if (wgl_set_pixel_format == nullptr)
+  {
+    SK_LOGi0 (L"No function pointer for wglSetPixelFormat, cannot continue!");
+
+    return 0;
+  }
+
   // Some GDI / SetPixelFormat call paths reach this hook with no PFD,
   //   we cannot log or override these calls, so pass them through.
   if (ppfd == nullptr)
   {
-    if (wgl_set_pixel_format == nullptr)
-      return FALSE;
-
     SK_LOGi0 (L" -> No PFD, passing through to wglSetPixelFormat (...)");
 
     return wgl_set_pixel_format (hDC, iPixelFormat, ppfd);
