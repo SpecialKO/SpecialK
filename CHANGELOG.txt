@@ -7,6 +7,7 @@
  + Keep SK_HookGL from calling null functions when OpenGL32 fails to load. #426
  + Avoid potential "GetMessage failed" errors when Special K shuts down.   #427
  + Let Call of Duty: Infinite Warfare load into levels.                    #428
+ + Create the GL interop D3D11 device on the GPU the GL context runs on.   #422
  + Stop wglCreateContext recursing forever on Intel's OpenGL driver.       #423
  + Export wglChoosePixelFormat again from the OpenGL32.dll wrapper.        #424
  + Log and passthrough hooked calls to wglSetPixelFormat (...) with NULL ppfd.
