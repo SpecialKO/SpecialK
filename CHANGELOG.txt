@@ -1,4 +1,9 @@
-﻿26.12.18.2
+﻿26.12.18.3
+==========
+ + Move the Loader Lock Acquisition code in MinHook Freeze to after thread
+     enumeration finds candidate unfrozen threads; avoids deadlock.
+
+26.12.18.2
 ==========
  + Stop swallowing certain crashes and preventing WER from processing them.
  + Fix 32-bit games that use the wrong x86 calling convention for their
