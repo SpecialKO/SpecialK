@@ -1506,9 +1506,17 @@ SK_PlugInUpdate_RecoveryCheck (std::vector <SK_ManagedPlugIn>& plugins)
     {
       for (auto& f : *work)
       {
+        // Nothing to ask: answered at once, with the reason
+        if (f->copy.update_url.empty ())
+        {
+          f->why = L"Its plugin.json has no update address";
+          f->checked.store (true);
+          continue;
+        }
+
         const DWORD spent = GetTickCount () - start;
 
-        if (spent >= recovery_budget_ms || f->copy.update_url.empty ())
+        if (spent >= recovery_budget_ms)
           continue;
 
         ini_text_s ini;
