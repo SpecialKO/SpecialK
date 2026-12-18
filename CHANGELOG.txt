@@ -1,4 +1,8 @@
-﻿26.12.18.4
+﻿26.12.18.5
+==========
+ + Move the game's cursor clip rect as necessary when the window moves.    #455
+
+26.12.18.4
 ==========
  + Run thread widget periodic thread rebalancing code on a separate thread to
      take frametime variability off of the render thread.

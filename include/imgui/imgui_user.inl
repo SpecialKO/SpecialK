@@ -4549,7 +4549,11 @@ SK_ImGui_User_NewFrame (void)
     else if (config.window.confine_cursor)
       SK_ClipCursor (&rcWindow);
     else
+    {
+      // The game may have set it before the window was moved
+      SK_Window_RebaseGameClipRect ();
       SK_ClipCursor (&game_window.cursor_clip);
+    }
   }
 
 

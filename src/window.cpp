@@ -462,6 +462,8 @@ public:
         {
           if (! config.window.unconfine_cursor)
           {
+            SK_Window_RebaseGameClipRect ();
+
             SK_ClipCursor   (&game_window.cursor_clip);
             SK_AdjustWindow ();
           }
@@ -506,6 +508,8 @@ public:
 
         else
         {
+          SK_Window_RebaseGameClipRect ();
+
           SK_ClipCursor   (&game_window.cursor_clip);
           SK_AdjustWindow ();
         }
@@ -1987,7 +1991,7 @@ ClipCursor_Detour (const RECT *lpRect)
 
               if (active)
               {
-                game_window.cursor_clip = _rect;
+                SK_Window_SetGameClipRect (_rect);
               }
 
               else
@@ -2023,15 +2027,15 @@ ClipCursor_Detour (const RECT *lpRect)
       // Mouse cursor movement caused by cursor clipping keeps the cursor in the game, so
       //   this is a valid clip rect.
       else
-        game_window.cursor_clip = _rect;
+        SK_Window_SetGameClipRect (_rect);
     }
   }
 
   else if (! config.window.confine_cursor)
   {
     // Save a nullptr clip rect as an infinite rect
-    game_window.cursor_clip = { LONG_MIN, LONG_MIN,
-                                LONG_MAX, LONG_MAX };
+    SK_Window_SetGameClipRect ({ LONG_MIN, LONG_MIN,
+                                 LONG_MAX, LONG_MAX });
 
     return SK_ClipCursor (nullptr);
   }
@@ -2530,6 +2534,54 @@ SK_IsClipRectFinite (_In_ const tagRECT *lpRect)
   return (! ( SK_IsRectZero       (lpRect) ||
               SK_IsRectInfinite   (lpRect) ||
               SK_IsRectFullscreen (lpRect) ) );
+}
+
+void
+SK_Window_SetGameClipRect (const RECT& rect)
+{
+  game_window.cursor_clip         = rect;
+  game_window.       clip_follows = false;
+
+  // Only a clip rect inside the window is relative to it (a game may also clip to a monitor)
+  if (game_window.hWnd != 0 && SK_IsClipRectFinite (&rect))
+  {
+    RECT  rcWindow = { };
+    POINT origin   = { 0, 0 };
+
+    if ( SK_GetWindowRect (game_window.hWnd, &rcWindow) &&
+         ClientToScreen   (game_window.hWnd, &origin)   &&
+         rect.left  >= rcWindow.left  && rect.top    >= rcWindow.top &&
+         rect.right <= rcWindow.right && rect.bottom <= rcWindow.bottom )
+    {
+      game_window.clip_origin  = origin;
+      game_window.clip_follows = true;
+    }
+  }
+}
+
+void
+SK_Window_RebaseGameClipRect (void)
+{
+  if ((! game_window.clip_follows) || game_window.hWnd == 0)
+    return;
+
+  POINT origin = { 0, 0 };
+
+  if (! ClientToScreen (game_window.hWnd, &origin))
+    return;
+
+  const LONG dx = origin.x - game_window.clip_origin.x,
+             dy = origin.y - game_window.clip_origin.y;
+
+  if (dx != 0 || dy != 0)
+  {
+    OffsetRect (&game_window.cursor_clip, dx, dy);
+
+    game_window.clip_origin = origin;
+
+    SK_LOGi1 ( L"Window moved by (%li, %li); moved the game's cursor clip rect along",
+                 dx, dy );
+  }
 }
 
 BOOL
@@ -4217,35 +4269,8 @@ SK_AdjustClipRect (void)
         clip = game_window.actual.window;
       }
 
-      // TODO: Transform clip rectangle using existing rectangle
-      //
-      else
-      {
-        SK_LOG2 ( ( L"Need to transform original clip rect..." ),
-                    L"Cursor Mgr" );
-
-      ////SK_ReleaseAssert (SK_Window_HasBorder () == !config.window.borderless);
-        //
-        //if (! SK_Window_HasBorder ())
-        //{
-        //  clip.left   = game_window.actual.window.left + game_window.actual.client.left;
-        //  clip.top    = game_window.actual.window.top  + game_window.actual.client.top;
-        //  clip.right  = game_window.actual.window.left + game_window.actual.client.right;
-        //  clip.bottom = game_window.actual.window.top  + game_window.actual.client.bottom;
-        //}
-        //
-        //else
-        //{
-        //  clip.left   = game_window.actual.window.left;
-        //  clip.top    = game_window.actual.window.top;
-        //  clip.right  = game_window.actual.window.right;
-        //  clip.bottom = game_window.actual.window.bottom;
-        //}
-      }
-
       DescribeClipRect (L"OUT ", &clip);
 
-      //if (! wm_dispatch->moving_windows.count (game_window.hWnd))
       if (SK_IsGameWindowActive ())
           SK_ClipCursor (&clip);
       else

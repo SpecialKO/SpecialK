@@ -473,6 +473,11 @@ struct sk_window_s {
   RECT        cursor_clip { LONG_MIN, LONG_MIN,
                             LONG_MAX, LONG_MAX };
 
+  // The client area's origin (screen coordinates) when the game set cursor_clip; a clip
+  //   rect inside the window is moved along with the window (SK_Window_RebaseGameClipRect)
+  POINT       clip_origin { 0, 0 };
+  bool        clip_follows     = false;
+
   // Cursor position when window activation changed
   POINT       cursor_pos  { 0, 0 };
   HCURSOR     game_cursor      = (HCURSOR)-1;
@@ -946,6 +951,11 @@ void SK_Win32_DestroyBackgroundWindow (void);
 
 bool WINAPI SK_IsRectZero     (_In_ const    RECT *lpRect);
 bool WINAPI SK_IsRectInfinite (_In_ const tagRECT *lpRect);
+
+// Stores the clip rect the game wants, and moves it along when the window is moved
+//   (games often set it only once, e.g. when the mouse is locked)
+void        SK_Window_SetGameClipRect    (const RECT& rect);
+void        SK_Window_RebaseGameClipRect (void);
 
 void        SK_Win32_BringBackgroundWindowToTop (void);
 void        SK_Win32_CreateBackgroundWindow     (void);
