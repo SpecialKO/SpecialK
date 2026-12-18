@@ -522,6 +522,30 @@ SK_ImGui_ProcessRawInput ( _In_      HRAWINPUT hRawInput,
   filter =
     FilterRawInput (uiCommand, (RAWINPUT *)pData, mouse, keyboard) && (! self);
 
+  // Buttons the game saw go down, and that go up in an event that is blocked
+  USHORT usReleased = 0;
+
+  // pData may only have the header, the cache always has the full event
+  if ((! self) && pRawCtx->cached_input.hRawInput              == hRawInput &&
+                  pRawCtx->cached_input.Data [0].header.dwType == RIM_TYPEMOUSE)
+  {
+    const RAWMOUSE& raw_mouse =
+      pRawCtx->cached_input.Data [0].data.mouse;
+
+    if (filter)
+    {
+      usReleased =
+        SK_RawInput_GetMouseReleases (raw_mouse);
+
+      // Give the game the same answer if it reads this event again
+      if (pRawCtx->mouse_release.hRawInput == hRawInput)
+        usReleased |= (raw_mouse.usButtonFlags & pRawCtx->mouse_release.usReleased);
+    }
+
+    else if (uiCommand == RID_INPUT)
+      SK_RawInput_TrackMouseButtons (raw_mouse);
+  }
+
 
   if (uiCommand == RID_INPUT)
   {
@@ -578,7 +602,23 @@ SK_ImGui_ProcessRawInput ( _In_      HRAWINPUT hRawInput,
 
 
 
-  if (filter)
+  // The game needs to see the button go up, or it would be stuck until pressed
+  //   again. The header is unchanged, because an event with no device or that
+  //     was received in the background may be ignored.
+  if (filter && usReleased != 0)
+  {
+    if (uiCommand == RID_INPUT)
+    {
+      pRawCtx->mouse_release.hRawInput  = hRawInput;
+      pRawCtx->mouse_release.usReleased = usReleased;
+
+      SK_RawInput_KeepMouseReleases (
+        ((RAWINPUT *)pData)->data.mouse, usReleased
+      );
+    }
+  }
+
+  else if (filter)
   {
     // Tell the game this event happened in the background, most will
     //   throw it out quick and easy.
@@ -1026,6 +1066,13 @@ MessageProc ( const HWND&   hWnd,
                                                mouse,
                                                  keyboard,
                                                    gamepad );
+
+        // Let the game read this event, it will only see the button release
+        if (mouse && bWantMouseCapture &&
+              SK_RawInput_IsMouseReleaseNeeded ((HRAWINPUT)lParam))
+        {
+          return false;
+        }
       }
 
       if (dwSize > 0)

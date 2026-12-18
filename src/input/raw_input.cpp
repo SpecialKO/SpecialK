@@ -709,6 +709,75 @@ SK_GetRawInputData (HRAWINPUT hRawInput,
     GetRawInputData (hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
 }
 
+static constexpr USHORT SK_RI_MOUSE_ANY_BUTTON_DOWN =
+  ( RI_MOUSE_LEFT_BUTTON_DOWN   | RI_MOUSE_RIGHT_BUTTON_DOWN |
+    RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_BUTTON_4_DOWN     |
+                                  RI_MOUSE_BUTTON_5_DOWN );
+
+static constexpr USHORT SK_RI_MOUSE_ANY_BUTTON_UP =
+  ( RI_MOUSE_LEFT_BUTTON_UP     | RI_MOUSE_RIGHT_BUTTON_UP   |
+    RI_MOUSE_MIDDLE_BUTTON_UP   | RI_MOUSE_BUTTON_4_UP       |
+                                  RI_MOUSE_BUTTON_5_UP );
+
+// The UP flag for each button is the DOWN flag shifted left by one
+static_assert ((SK_RI_MOUSE_ANY_BUTTON_DOWN << 1) == SK_RI_MOUSE_ANY_BUTTON_UP);
+
+// RI_MOUSE_..._DOWN flags the game has seen without a matching RI_MOUSE_..._UP
+static std::atomic <USHORT> raw_mouse_buttons_down = 0;
+
+// Call for every mouse event the game is allowed to see
+void
+SK_RawInput_TrackMouseButtons (const RAWMOUSE& mouse) noexcept
+{
+  const auto down =
+    static_cast <USHORT> ( mouse.usButtonFlags & SK_RI_MOUSE_ANY_BUTTON_DOWN);
+  const auto up   =
+    static_cast <USHORT> ((mouse.usButtonFlags & SK_RI_MOUSE_ANY_BUTTON_UP) >> 1);
+
+  if (down != 0) raw_mouse_buttons_down.fetch_or  (down);
+  if (up   != 0) raw_mouse_buttons_down.fetch_and (static_cast <USHORT> (~up));
+}
+
+// RI_MOUSE_..._UP flags in this event that match buttons the game thinks are down
+USHORT
+SK_RawInput_GetMouseReleases (const RAWMOUSE& mouse) noexcept
+{
+  return
+    static_cast <USHORT> ( mouse.usButtonFlags & SK_RI_MOUSE_ANY_BUTTON_UP &
+                           (raw_mouse_buttons_down.load () << 1) );
+}
+
+// Reduce a blocked event to nothing but button releases
+//   (no motion, wheel or button presses)
+void
+SK_RawInput_KeepMouseReleases (RAWMOUSE& mouse, USHORT usReleased) noexcept
+{
+  RtlZeroMemory (&mouse, sizeof (RAWMOUSE));
+
+  mouse.usButtonFlags = usReleased;
+
+  SK_RawInput_TrackMouseButtons (mouse);
+}
+
+// Requires that SK has already read this event on the calling thread
+bool
+SK_RawInput_IsMouseReleaseNeeded (HRAWINPUT hRawInput) noexcept
+{
+  SK_TLS* pTLS =
+    SK_TLS_Bottom ();
+
+  if (pTLS == nullptr || hRawInput == nullptr)
+    return false;
+
+  const auto& cached_input =
+    pTLS->raw_input->cached_input;
+
+  return
+    cached_input.hRawInput              == hRawInput     &&
+    cached_input.Data [0].header.dwType == RIM_TYPEMOUSE &&
+      SK_RawInput_GetMouseReleases (cached_input.Data [0].data.mouse) != 0;
+}
+
 UINT
 WINAPI
 SK_GetRegisteredRawInputDevices (PRAWINPUTDEVICE pRawInputDevices,
@@ -860,10 +929,42 @@ GetRawInputBuffer_Detour (_Out_opt_ PRAWINPUT pData,
     if (config.input.ui.capture)
       remove = true;
 
+    RAWMOUSE* pMouse     = nullptr;
+    USHORT    usReleased = 0;
+
+    if (pItem->header.dwType == RIM_TYPEMOUSE &&
+        pItem->header.dwSize >= sizeof (RAWINPUTHEADER) + sizeof (RAWMOUSE))
+    {
+      // RAWMOUSE is at the end; in WOW64, buffered input has a 64-bit header, so
+      //   pItem->data.mouse is not the correct address.
+      pMouse =
+        (RAWMOUSE *)((uintptr_t)pItem + pItem->header.dwSize - sizeof (RAWMOUSE));
+
+      if (remove)
+        usReleased =
+          SK_RawInput_GetMouseReleases (*pMouse);
+
+      else
+        SK_RawInput_TrackMouseButtons  (*pMouse);
+    }
+
     // If item is not removed, append it to the buffer of RAWINPUT
     //   packets we are allowing the game to see
     if (! remove)
     {
+      memcpy (pOutput, pItem, pItem->header.dwSize);
+              pOutput = NEXTRAWINPUTBLOCK (pOutput);
+
+      ++count;
+    }
+
+    // The game saw this button go down, so it needs to see it go up. The header
+    //   is unchanged, because an event with no device or that was received in
+    //     the background may be ignored.
+    else if (usReleased != 0)
+    {
+      SK_RawInput_KeepMouseReleases (*pMouse, usReleased);
+
       memcpy (pOutput, pItem, pItem->header.dwSize);
               pOutput = NEXTRAWINPUTBLOCK (pOutput);
 
