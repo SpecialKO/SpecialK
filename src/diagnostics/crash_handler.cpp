@@ -220,6 +220,8 @@ SetUnhandledExceptionFilter_Detour (_In_opt_ LPTOP_LEVEL_EXCEPTION_FILTER lpTopL
 }
 
 
+#include <WerApi.h>
+
 void
 CrashHandler::Reinstall (void)
 {
@@ -252,7 +254,8 @@ CrashHandler::Reinstall (void)
       MH_EnableHook (pHook);
     }
 
-    SetErrorMode (SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS | SEM_NOALIGNMENTFAULTEXCEPT);
+    SetErrorMode (SEM_FAILCRITICALERRORS | SEM_NOALIGNMENTFAULTEXCEPT);
+    WerSetFlags  (WER_FAULT_REPORTING_NO_UI);
   }
 
 
@@ -1464,9 +1467,11 @@ LONG
 WINAPI
 SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
 {
+  const bool ending =
+    ReadAcquire (&__SK_DLL_Ending) != 0;
   // Sadly, if this ever happens, there's no way to report the problem, so just
   //   terminate with exit code = -666.
-  if ( ReadAcquire (&__SK_DLL_Ending) != 0 )
+  if (ending)
   {
     if (SK_IsDebuggerPresent ())
     {
@@ -1478,10 +1483,6 @@ SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
       // Notify anything that was waiting for injection into this game,
       //   we didn't quite live that long :)
       SK_RunOnce (SK_Inject_BroadcastExitNotify ());
-
-      SK_SelfDestruct     (   );
-      SK_TerminateProcess (0x0);
-      SK_ExitProcess      (0x0);
     }
   }
 
@@ -2089,6 +2090,12 @@ SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
   last_ctx = *ExceptionInfo->ContextRecord;
   last_exc = *ExceptionInfo->ExceptionRecord;
 
+  if (ending)
+  {
+    SK_SelfDestruct     (   );
+    SK_TerminateProcess (0x0);
+    SK_ExitProcess      (0x0);
+  }
 
   if ( ExceptionInfo->ExceptionRecord->ExceptionFlags == 0 )
   {
