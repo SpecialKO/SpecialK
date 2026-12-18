@@ -1,4 +1,8 @@
-﻿26.12.18
+﻿26.12.18.1
+==========
+ + Fix toast queue hang and ignored duration of DoNotSaveINI toasts. #440
+
+26.12.18
 ========
  + Added additional logic to detect previously unknown AMD Zen CPUs that have
      unexpected Family/Model values.

@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -22,214 +20,6 @@
 **/
 
 #include <SpecialK/stdafx.h>
-
-
-#ifdef _HAS_CEGUI_REPLACEMENT
-SK_PopupWindow::SK_PopupWindow (const char* szLayout)
-{
-  if (! (config.cegui.enable && config.cegui.frames_drawn > 0)) return;
-
-
-  try
-  {
-    CEGUI::WindowManager& window_mgr =
-      CEGUI::WindowManager::getDllSingleton ();
-
-    window_ =
-      window_mgr.loadLayoutFromFile (szLayout);
-  }
-
-  catch (const CEGUI::GenericException& e)
-  {
-    dll_log->Log (L"CEGUI Exception: %hs", e.getMessage ().c_str ());
-  }
-}
-
-SK_PopupWindow::~SK_PopupWindow (void)
-{
-  if (! (config.cegui.enable && config.cegui.frames_drawn > 0)) return;
-
-
-  if (window_ != nullptr)
-  {
-    try
-    {
-      CEGUI::WindowManager& window_mgr =
-        CEGUI::WindowManager::getDllSingleton ();
-
-      window_mgr.destroyWindow (window_);
-
-      window_ = nullptr;
-    }
-
-    catch (const CEGUI::GenericException&)
-    {
-    }
-  }
-}
-
-CEGUI::Window*
-SK_PopupWindow::getChild (const char* szName)
-{
-  if (window_ == nullptr)
-    return nullptr;
-
-  try
-  {
-    return window_->getChild (szName);
-  }
-
-  catch (const CEGUI::GenericException&)
-  {
-  }
-
-  return nullptr;
-}
-
-SK_PopupWindow::operator CEGUI::Window* (void)
-{
-  return window_;
-}
-
-
-
-
-CRITICAL_SECTION SK_PopupManager::cs;
-SK_PopupManager* SK_PopupManager::__manager__ = nullptr;
-
-SK_PopupManager*
-SK_PopupManager::getInstance (void)
-{
-  if (__manager__ == nullptr)
-  {
-    __manager__ =
-      new SK_PopupManager ();
-  }
-
-  return __manager__;
-}
-
-SK_PopupManager::SK_PopupManager (void)
-{
-  gui_ctx_ = nullptr;
-}
-
-bool
-SK_PopupManager::isPopup (SK_PopupWindow* popup)
-{
-  if (popups_.count (popup))
-    return true;
-
-  return false;
-}
-
-
-SK_PopupWindow*
-SK_PopupManager::createPopup (const char* szLayout)
-{
-  if (! (config.cegui.enable && config.cegui.frames_drawn > 0)) return nullptr;
-
-
-  if (gui_ctx_ == nullptr)
-  {
-    gui_ctx_ =
-      &CEGUI::System::getDllSingleton ().getDefaultGUIContext ();
-  }
-
-  try {
-    auto* popup =
-      new SK_PopupWindow (szLayout);
-
-    if (popup->window_ != nullptr)
-    {
-      popups_.addKeyValue (popup, popup->window_);
-
-      popup->window_->subscribeEvent (
-        "DestructStart",//CEGUI::Window::EventDestructionStarted,
-          CEGUI::Event::Subscriber ( &SK_PopupManager::OnDestroyPopup,
-                                       this
-                                   )
-      );
-
-      //gui_ctx_->setRootWindow (popup->window_);
-
-      return popup;
-    }
-
-    delete popup;
-  }
-
-  catch (...)
-  {
-  }
-
-  return nullptr;
-}
-
-void
-SK_PopupManager::destroyPopup (SK_PopupWindow* popup)
-{
-  if (! (config.cegui.enable && config.cegui.frames_drawn > 0)) return;
-
-
-  if (isPopup (popup))
-  {
-    CEGUI::WindowManager& window_mgr =
-      CEGUI::WindowManager::getDllSingleton ();
-
-    popups_.erase (popup->window_);
-
-    //popup->window_->hide ();
-    window_mgr.destroyWindow (popup->window_);
-
-    popup->window_ = nullptr;
-
-    delete popup;
-  }
-
-  //SK_TextOverlayFactory::getInstance ()->drawAllOverlays (0.0f, 0.0f, true);
-}
-
-void
-SK_PopupManager::destroyAllPopups (void)
-{
-  if (gui_ctx_ != nullptr)
-    CEGUI::System::getDllSingleton ().destroyGUIContext (*gui_ctx_);
-
-  gui_ctx_ = nullptr;
-
-  auto it = popups_.cbegin ();
-
-  CEGUI::WindowManager& window_mgr =
-    CEGUI::WindowManager::getDllSingleton ();
-
-  while (it != popups_.cend ())
-  {
-    SK_PopupWindow* popup =
-      (it)->first;
-
-    window_mgr.destroyWindow (popup->window_);
-
-    popup->window_ = nullptr;
-
-    delete (it++)->first;
-  }
-
-  popups_.clear     ();
-}
-
-
-bool
-SK_PopupManager::OnDestroyPopup (const CEGUI::EventArgs& e)
-{
-  auto& win_event =
-    (CEGUI::WindowEventArgs &)e;
-
-  popups_.erase (win_event.window);
-
-  return true;
-}
-#endif
 
 #include <control_panel.h>
 #include <concurrent_queue.h>
@@ -323,12 +113,9 @@ SK_ImGui_DismissNotification (const char* szID)
 
   std::vector <SK_ImGui_Toast> notifications;
 
-  while (! SK_ImGui_Notifications.empty ())
+  SK_ImGui_Toast                          toast;
+  while (SK_ImGui_Notifications.try_pop (toast))
   {
-    SK_ImGui_Toast                           toast;
-    while (! SK_ImGui_Notifications.try_pop (toast))
-      ;
-
     notifications.emplace_back (std::move (toast));
   }
 
@@ -454,6 +241,15 @@ SK_ImGui_CreateNotificationEx ( const char* szID,
       config.utility.save_async ();
   }
 
+  // No INI settings for this notification, use the caller's duration as-is.
+  //
+  //  * INFINITE is left at 0: Callers (e.g. Platform.Pause, battery charge) re-create
+  //      these for as long as they apply, and may never dismiss the last one.
+  else if (dwMilliseconds != INFINITE)
+  {
+    toast.duration = dwMilliseconds;
+  }
+
   toast.inserted   = SK::ControlPanel::current_time;
   toast.type       = type;
   toast.flags      = (SK_ImGui_Toast::Flags)flags;
@@ -495,12 +291,9 @@ SK_ImGui_CreateNotificationEx ( const char* szID,
       {
         std::vector <SK_ImGui_Toast> notifications;
 
-        while (! SK_ImGui_Notifications.empty ())
+        SK_ImGui_Toast                          existing_toast;
+        while (SK_ImGui_Notifications.try_pop (existing_toast))
         {
-          SK_ImGui_Toast                           existing_toast;
-          while (! SK_ImGui_Notifications.try_pop (existing_toast))
-            ;
-
           notifications.emplace_back (std::move (existing_toast));
         }
 
@@ -589,12 +382,9 @@ SK_ImGui_UnsilenceNotifications (void)
   std::vector <SK_ImGui_Toast> regular_notifications;
   std::vector <SK_ImGui_Toast> unsilenced_notifications;
 
-  while (! SK_ImGui_Notifications.empty ())
+  SK_ImGui_Toast                          toast;
+  while (SK_ImGui_Notifications.try_pop (toast))
   {
-    SK_ImGui_Toast                           toast;
-    while (! SK_ImGui_Notifications.try_pop (toast))
-      ;
-
     if (! (toast.flags & SK_ImGui_Toast::Silenced))
     {
       regular_notifications.emplace_back (std::move (toast));
@@ -634,13 +424,10 @@ SK_ImGui_DrawNotifications (void)
 
   std::vector <SK_ImGui_Toast> notifications;
 
-  while (! SK_ImGui_Notifications.empty ())
+  SK_ImGui_Toast                          queued_toast;
+  while (SK_ImGui_Notifications.try_pop (queued_toast))
   {
-    SK_ImGui_Toast                           toast;
-    while (! SK_ImGui_Notifications.try_pop (toast))
-      ;
-
-    notifications.emplace_back (std::move (toast));
+    notifications.emplace_back (std::move (queued_toast));
   }
 
   float fHeight = 0.0F;
