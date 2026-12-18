@@ -10,7 +10,8 @@
  + Create the GL interop D3D11 device on the GPU the GL context runs on.   #422
  + Stop wglCreateContext recursing forever on Intel's OpenGL driver.       #423
  + Export wglChoosePixelFormat again from the OpenGL32.dll wrapper.        #424
- + Log and passthrough hooked calls to wglSetPixelFormat (...) with NULL ppfd.
+ + Log and passthrough hooked calls to wglSetPixelFormat (...) and
+     wglChoosePixelFormat (...) that pass NULL for ppfd.
  + Abort DLL initialization early if injection into sihost.exe is detected.
 
 26.12.18

@@ -4830,6 +4830,13 @@ wglChoosePixelFormat ( HDC                     hDC,
               SK_Thread_GetCurrentId (   ), hDC ),
               L" OpenGL32 " );
 
+  if (ppfd == nullptr)
+  {
+    SK_LOGi0 (L"wglChoosePixelFormat: ppfd is nullptr, passing through...");
+
+    return wgl_choose_pixel_format (hDC, ppfd);
+  }
+
   int ret = 0;
 
   const bool bOverridePixelFormat =
