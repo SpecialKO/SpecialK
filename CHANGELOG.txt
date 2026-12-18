@@ -1,6 +1,8 @@
 ﻿26.12.18.5
 ==========
  + Move the game's cursor clip rect as necessary when the window moves.    #455
+ + Allow DXGI deferred hook installation even if Present (...) is called
+     before the hook crawler thread starts, and log it.                    @454
 
 26.12.18.4
 ==========

@@ -10672,12 +10672,22 @@ HookDXGI (LPVOID user)
 
   SetCurrentThreadDescription (L"[SK] DXGI Hook Crawler");
 
-  // "Normal" games don't change render APIs mid-game; Talos does, but it's
-  //   not normal :)
+
+
+  // Logic may not work as intended; if DXGI Quick Hook is enabled, frames may
+  //   have been drawn before we start applying these deferred hooks.
   if (SK_GetFramesDrawn ())
   {
+#if 0
     SK_Thread_CloseSelf ();
     return 0;
+#else
+    // Allow initialization to proceed, just log it and deal with it later.
+    SK_LOGi0 (
+      L"HookDXGI: Present hook invoked before hook crawler thread started,"
+      L" is QuickHook causing problems...?"
+    );
+#endif
   }
 
 
