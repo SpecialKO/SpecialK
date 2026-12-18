@@ -4298,6 +4298,17 @@ auto DeclKeybind =
         //       SteamAPI integration the game quits right after its first frames.
         config.window.dont_hook_wndproc                = true;
         config.platform.silent                         = true;
+
+        //
+        // More accurately, we only need to avoid hooks on:
+        //
+        //   IsDebuggerPresent
+        //   OutputDebugStringA
+        //   OutputDebugStringW
+        //
+        //  * There is no way of conveying this yet, so non_debuggable_games
+        //      will unnecessarily disable a few additional hooks too.
+        //
         break;
 
       case SK_GAME_ID::CONTROL_Resonant:

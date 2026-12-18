@@ -3,6 +3,7 @@
  + Report originally requested format in GetDesc (...) for typeless D3D11
      proxy backbuffers used for DXGI Flip Model promotion.                 #452
  + Fix toast queue hang and ignored duration of DoNotSaveINI toasts.       #440
+ + Avoid potential "GetMessage failed" errors when Special K shuts down.   #427
  + Let Call of Duty: Infinite Warfare load into levels.                    #428
  + Log and passthrough hooked calls to wglSetPixelFormat (...) with NULL ppfd.
 
