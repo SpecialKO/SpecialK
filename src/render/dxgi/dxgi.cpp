@@ -10674,8 +10674,16 @@ HookDXGI (LPVOID user)
 
   // "Normal" games don't change render APIs mid-game; Talos does, but it's
   //   not normal :)
+  //
+  // Frames are also drawn first when Special K's start-up took longer than the game's
+  //   (D3D11CreateDevice waits only 250 ms): the game's swap chain is in use and its
+  //     Present hooked, and start-up waits for DXGI to be ready, so it is
   if (SK_GetFramesDrawn ())
   {
+    dll_log->Log (L"[   DXGI   ] The game drew frames before DXGI was hooked; using its swap chain as it is");
+
+    WriteRelease (&__dxgi_ready, TRUE);
+
     SK_Thread_CloseSelf ();
     return 0;
   }
