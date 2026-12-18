@@ -1,4 +1,8 @@
-﻿26.12.18.1
+﻿26.12.18.2
+==========
+ + Fix D3D11 textures not injecting after "Reload All Injected Textures".  #432
+
+26.12.18.1
 ==========
  + Fix unused force_high_res_timers config variable.                       #374
  + Report originally requested format in GetDesc (...) for typeless D3D11
