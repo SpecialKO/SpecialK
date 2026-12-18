@@ -6,6 +6,7 @@
  + Fix toast queue hang and ignored duration of DoNotSaveINI toasts.       #440
  + Avoid potential "GetMessage failed" errors when Special K shuts down.   #427
  + Let Call of Duty: Infinite Warfare load into levels.                    #428
+ + Stop wglCreateContext recursing forever on Intel's OpenGL driver.       #423
  + Export wglChoosePixelFormat again from the OpenGL32.dll wrapper.        #424
  + Log and passthrough hooked calls to wglSetPixelFormat (...) with NULL ppfd.
  + Abort DLL initialization early if injection into sihost.exe is detected.
