@@ -2,6 +2,7 @@
 ==========
  + Run thread widget periodic thread rebalancing code on a separate thread to
      take frametime variability off of the render thread.
+ + Avoid repeatedly logging crash callstacks for threads without TLS.
 
 26.12.18.3
 ==========
