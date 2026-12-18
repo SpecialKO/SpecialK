@@ -25,7 +25,7 @@
 //
 //  The one header an external plug-in needs to talk to Special K.
 //
-//  Rules (see the design document):
+//  Rules (sdk/README.md has the whole design and how to use it):
 //
 //   * C types only: no std:: types and no Special K classes cross the boundary,
 //       strings are passed in caller-owned buffers.  Special K and every plug-in
