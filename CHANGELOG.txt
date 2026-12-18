@@ -1,4 +1,9 @@
-﻿26.12.17.1
+﻿26.12.18
+========
+ + Added additional logic to detect previously unknown AMD Zen CPUs that have
+     unexpected Family/Model values.
+
+26.12.17.1
 ==========
  + Fix typos in CPUID code for LLVM intrinsic and bit shift for MWAITX support.
 

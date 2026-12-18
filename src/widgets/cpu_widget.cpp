@@ -1049,11 +1049,29 @@ SK_CPU_IsZen (void)
       (InstructionSet::Model  () == 0x00 || // Mainstream
        InstructionSet::Model  () == 0x01 || // HEDT
        InstructionSet::Model  () == 0x04 || // Laptop
+       InstructionSet::Model  () == 0x05 || // "Premium (?)" Laptop
        InstructionSet::Model  () == 0x07 || // Xbox Series X
        InstructionSet::Model  () == 0x08)   // Mobile APU
      )
   {
     return true;
+  }
+
+  // Generic catch-all for AMD CPUs that support MWAITX (Zen and newer), but
+  //   the Model is unknown.
+  if (InstructionSet::Vendor () == "AuthenticAMD" ||
+      InstructionSet::Vendor () == "HygonGenuine")
+  {
+    if (SK_CPU_HasMWAITX)
+    {
+      SK_LOG0 (
+        ( L"AMD CPU supporting MWAITX detected, has unknown Family/Model Combination: %02xh/%02xh!",
+          InstructionSet::Family (),
+          InstructionSet::Model  () ), L"CPU Driver"
+      );
+
+      return true;
+    }
   }
 
   return false;
