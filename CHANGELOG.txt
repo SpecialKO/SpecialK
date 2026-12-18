@@ -1,5 +1,7 @@
 ﻿26.12.18.2
 ==========
+ + Fix 32-bit games that use the wrong x86 calling convention for their
+     window procedure crashing when the control panel opens.               #416
  + Fix D3D11 textures not injecting after "Reload All Injected Textures".  #432
 
 26.12.18.1
