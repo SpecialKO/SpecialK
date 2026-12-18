@@ -1159,6 +1159,7 @@ MH_Initialize (VOID)
       status = MH_ERROR_MEMORY_ALLOC;
     }
 
+#ifdef ALLOW_DEADLOCKS
     // Initialize these functions now so they do not defer init during
     //   hook application...
     ULONG     ldrState  = LDR_LOCK_LOADER_LOCK_DISPOSITION_INVALID;
@@ -1166,6 +1167,7 @@ MH_Initialize (VOID)
 
     SK_NtLdr_LockLoaderLock   (0x0, &ldrState, &ldrCookie);
     SK_NtLdr_UnlockLoaderLock (0x0,             ldrCookie);
+#endif
   }
 
   else
