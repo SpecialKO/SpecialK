@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -727,6 +725,115 @@ IWrapDXGISwapChain::Present (UINT SyncInterval, UINT Flags)
                                 nullptr, SK_DXGI_PresentSource::Wrapper );
 }
 
+using D3D11Texture2D_GetDesc_pfn   = void (STDMETHODCALLTYPE *)(ID3D11Texture2D  *This, D3D11_TEXTURE2D_DESC  *pDesc);
+using D3D11Texture2D1_GetDesc1_pfn = void (STDMETHODCALLTYPE *)(ID3D11Texture2D1 *This, D3D11_TEXTURE2D_DESC1 *pDesc);
+
+static D3D11Texture2D_GetDesc_pfn   D3D11Texture2D_GetDesc_Original   = nullptr;
+static D3D11Texture2D1_GetDesc1_pfn D3D11Texture2D1_GetDesc1_Original = nullptr;
+
+// Proxy backbuffers are typeless so that typed views of them can be created, but
+//   a -real- SwapChain's buffers never are, and some engines cannot handle it.
+//
+//  * Report the format the game requested, except to Special K, which needs to
+//      see the real format.
+static DXGI_FORMAT
+SK_D3D11_GetProxyBackbufferReportedFormat ( ID3D11Texture2D *pTex,
+                                            DXGI_FORMAT      Format,
+                                            UINT             BindFlags,
+                                            UINT             MiscFlags,
+                                            LPCVOID          pReturn )
+{
+  // Cheap tests first, this is called for every texture in the game
+  if ( (BindFlags & D3D11_BIND_RENDER_TARGET)   == 0 ||
+       (MiscFlags & D3D11_RESOURCE_MISC_SHARED) == 0 || (! DirectX::IsTypeless (Format)) )
+  {
+    return DXGI_FORMAT_UNKNOWN;
+  }
+
+  const HMODULE hModCaller =
+    SK_GetCallingDLL (pReturn);
+
+  if (hModCaller == SK_GetDLL ())
+    return DXGI_FORMAT_UNKNOWN;
+
+  UINT        size            = sizeof (DXGI_FORMAT);
+  DXGI_FORMAT requestedFormat = DXGI_FORMAT_UNKNOWN;
+
+  if (FAILED (pTex->GetPrivateData (SKID_DXGI_SwapChainRequestedFormat_D3D11, &size, &requestedFormat)))
+    return DXGI_FORMAT_UNKNOWN;
+
+  SK_RunOnce (
+    SK_LOGi0 ( L"Reporting %hs in place of %hs to %ws in GetDesc (...) of a proxy backbuffer",
+                 SK_DXGI_FormatToStr (requestedFormat).data (),
+                 SK_DXGI_FormatToStr (Format).data (),
+                 SK_GetModuleName (hModCaller).c_str () )
+  );
+
+  return requestedFormat;
+}
+
+static void
+STDMETHODCALLTYPE
+D3D11Texture2D_GetDesc_Detour (ID3D11Texture2D *This, D3D11_TEXTURE2D_DESC *pDesc)
+{
+  D3D11Texture2D_GetDesc_Original (This, pDesc);
+
+  if (pDesc != nullptr)
+  {
+    const DXGI_FORMAT reportedFormat =
+      SK_D3D11_GetProxyBackbufferReportedFormat ( This, pDesc->Format,
+                                                        pDesc->BindFlags,
+                                                        pDesc->MiscFlags, _ReturnAddress () );
+
+    if (reportedFormat != DXGI_FORMAT_UNKNOWN)
+      pDesc->Format = reportedFormat;
+  }
+}
+
+static void
+STDMETHODCALLTYPE
+D3D11Texture2D1_GetDesc1_Detour (ID3D11Texture2D1 *This, D3D11_TEXTURE2D_DESC1 *pDesc)
+{
+  D3D11Texture2D1_GetDesc1_Original (This, pDesc);
+
+  if (pDesc != nullptr)
+  {
+    const DXGI_FORMAT reportedFormat =
+      SK_D3D11_GetProxyBackbufferReportedFormat ( This, pDesc->Format,
+                                                        pDesc->BindFlags,
+                                                        pDesc->MiscFlags, _ReturnAddress () );
+
+    if (reportedFormat != DXGI_FORMAT_UNKNOWN)
+      pDesc->Format = reportedFormat;
+  }
+}
+
+static void
+SK_D3D11_HookProxyBackbufferGetDesc (ID3D11Texture2D *pProxy)
+{
+  static volatile LONG              hooked = FALSE;
+  if (InterlockedCompareExchange (&hooked, TRUE, FALSE) != FALSE)
+    return;
+
+  void** vftable =
+    *reinterpret_cast <void ***> (pProxy);
+
+  SK_CreateVFTableHook ( L"ID3D11Texture2D::GetDesc",
+                           vftable, 10,
+                            D3D11Texture2D_GetDesc_Detour,
+                  (void **)&D3D11Texture2D_GetDesc_Original );
+
+  SK_ComQIPtr <ID3D11Texture2D1>
+      pProxy1 (pProxy);
+  if (pProxy1 != nullptr)
+  {
+    SK_CreateVFTableHook ( L"ID3D11Texture2D1::GetDesc1",
+                             *reinterpret_cast <void ***> (pProxy1.p), 11,
+                              D3D11Texture2D1_GetDesc1_Detour,
+                    (void **)&D3D11Texture2D1_GetDesc1_Original );
+  }
+}
+
 HRESULT
 STDMETHODCALLTYPE
 IWrapDXGISwapChain::GetBuffer (UINT Buffer, REFIID riid, void **ppSurface)
@@ -873,6 +980,21 @@ IWrapDXGISwapChain::GetBuffer (UINT Buffer, REFIID riid, void **ppSurface)
             backbuffer->SetPrivateData (
               SKID_DXGI_SwapChainBackbufferFormat, size,
                                  &swapDesc.BufferDesc.Format);
+
+            // Games get the format they requested from GetDesc (...), the same as from
+            //   IDXGISwapChain::GetDesc (...), instead of this buffer's typeless format
+            if (DirectX::IsTypeless (texDesc.Format))
+            {
+              const DXGI_FORMAT requestedFormat =
+                _last_requested_format != DXGI_FORMAT_UNKNOWN ?
+                _last_requested_format : swapDesc.BufferDesc.Format;
+
+              backbuffer->SetPrivateData (
+                SKID_DXGI_SwapChainRequestedFormat_D3D11, size,
+                                                &requestedFormat);
+
+              SK_D3D11_HookProxyBackbufferGetDesc (backbuffer);
+            }
 
             // Set the underlying resource type as the format, unless using HDR...
             //   in which case all access to the REAL backbuffer is handled by a

@@ -61,6 +61,11 @@ static const GUID SKID_DXGI_SwapChainProxyBackbuffer_D3D11 =
 static const GUID SKID_DXGI_SwapChainRealBackbuffer_D3D11 =
 { 0x7ae4681, 0x102f, 0x4015, { 0xa9, 0x18, 0x61, 0x62, 0xa2, 0x85, 0x3a, 0x26 } };
 
+// For D3D11 Flip Model Upgrade Only: Format the game requested for its SwapChain,
+//   reported in place of a typeless proxy backbuffer's format by GetDesc (...)
+static const GUID SKID_DXGI_SwapChainRequestedFormat_D3D11 =
+{ 0x692c49c3, 0xaeff, 0x4e08, { 0xa1, 0x30, 0x0, 0x99, 0x19, 0x6e, 0x6c, 0xd8 } };
+
 static const GUID SKID_DXGI_SwapChainSkipBackbufferCopy_D3D11 =
 { 0x712afc45, 0xa320, 0x4fcf, { 0x9b, 0xce, 0xe9, 0x7f, 0x9c, 0x55, 0x21, 0xa1 } };
 
