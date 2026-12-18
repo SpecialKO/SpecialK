@@ -3,6 +3,7 @@
  + Report originally requested format in GetDesc (...) for typeless D3D11
      proxy backbuffers used for DXGI Flip Model promotion.                 #452
  + Fix toast queue hang and ignored duration of DoNotSaveINI toasts.       #440
+ + Log and passthrough hooked calls to wglSetPixelFormat (...) with NULL ppfd.
 
 26.12.18
 ========

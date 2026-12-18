@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -4761,6 +4759,18 @@ wglSetPixelFormat ( HDC                    hDC,
               SK_TLS_Bottom ()->render->gl->current_hwnd,
               SK_Thread_GetCurrentId (   ), hDC, iPixelFormat, SK_GetCallerName ().c_str () ),
               L" OpenGL32 " );
+
+  // Some GDI / SetPixelFormat call paths reach this hook with no PFD,
+  //   we cannot log or override these calls, so pass them through.
+  if (ppfd == nullptr)
+  {
+    if (wgl_set_pixel_format == nullptr)
+      return FALSE;
+
+    SK_LOGi0 (L" -> No PFD, passing through to wglSetPixelFormat (...)");
+
+    return wgl_set_pixel_format (hDC, iPixelFormat, ppfd);
+  }
 
   int iPixelFormatOverride = iPixelFormat;
 
