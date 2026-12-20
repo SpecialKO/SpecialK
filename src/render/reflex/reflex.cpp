@@ -791,9 +791,16 @@ SK_NvAPI_HookReflex (void)
   static bool          init = false;
   if (! std::exchange (init, true))
   {
-    const auto wszLibName =
-      SK_RunLHIfBitness (64, L"nvapi64.dll",
-                             L"nvapi.dll");
+    const wchar_t* wszLibName =
+      SK_RunLHIfBitness (64, L"nvapi64_impl.dll",
+                             L"nvapi_impl.dll");
+
+    if (! SK_GetModuleHandleW (wszLibName))
+    {
+      wszLibName = SK_RunLHIfBitness (64, L"nvapi64.dll",
+                                          L"nvapi.dll");
+    }
+
     HMODULE hLib =
       SK_Modules->LoadLibraryLL (wszLibName);
 

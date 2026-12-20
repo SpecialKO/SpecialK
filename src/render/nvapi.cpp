@@ -2290,22 +2290,40 @@ SK_NvAPI_PreInitHDR (void)
   if (NvAPI_Disp_HdrColorControl_Original == nullptr)
   {
 #ifdef _WIN64
+    const wchar_t* nvapi_dll_name = L"nvapi64_impl.dll";
+
     HMODULE hLib =
-      SK_Modules->LoadLibraryLL (L"nvapi64.dll");
+      SK_Modules->LoadLibraryLL (nvapi_dll_name);
+
+    if (hLib == nullptr)
+    {
+      nvapi_dll_name = L"nvapi64.dll";
+      hLib =
+        SK_Modules->LoadLibraryLL (nvapi_dll_name);
+    }
 
     if (hLib)
     {
       GetModuleHandleEx (
-        GET_MODULE_HANDLE_EX_FLAG_PIN, L"nvapi64.dll", &hLib
+        GET_MODULE_HANDLE_EX_FLAG_PIN, nvapi_dll_name, &hLib
       );
 #else
+    const wchar_t* nvapi_dll_name = L"nvapi_impl.dll";
+
     HMODULE hLib =
-      SK_Modules->LoadLibraryLL (L"nvapi.dll");
+      SK_Modules->LoadLibraryLL (nvapi_dll_name);
+
+    if (hLib == nullptr)
+    {
+      nvapi_dll_name = L"nvapi.dll";
+      hLib =
+        SK_Modules->LoadLibraryLL (nvapi_dll_name);
+    }
 
     if (hLib)
     {
       GetModuleHandleEx (
-        GET_MODULE_HANDLE_EX_FLAG_PIN, L"nvapi.dll",   &hLib
+        GET_MODULE_HANDLE_EX_FLAG_PIN, nvapi_dll_name, &hLib
       );
 #endif
 
@@ -2564,11 +2582,20 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
     //
     static HMODULE hLib = nullptr;
 
-#ifdef _WIN64
-    GetModuleHandleEx (GET_MODULE_HANDLE_EX_FLAG_PIN, L"nvapi64.dll", &hLib);
-#else
-    GetModuleHandleEx (GET_MODULE_HANDLE_EX_FLAG_PIN, L"nvapi.dll",   &hLib);
-#endif
+    const wchar_t* nvapi_dll_name =
+      SK_RunLHIfBitness (64, L"nvapi64_impl.dll",
+                             L"nvapi_impl.dll");
+
+    if (! SK_GetModuleHandleW (nvapi_dll_name))
+    {
+      nvapi_dll_name = SK_RunLHIfBitness (64, L"nvapi64.dll",
+                                              L"nvapi.dll");
+    }
+
+    if (hLib == nullptr)
+    {
+      GetModuleHandleEx (GET_MODULE_HANDLE_EX_FLAG_PIN, nvapi_dll_name, &hLib);
+    }
 
     if (hLib != nullptr)
     {
@@ -2685,8 +2712,7 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
 
         MH_QueueEnableHook (NvAPI_QueryInterface (0x73BF8338));
 
-        SK_CreateDLLHook2 ( SK_RunLHIfBitness (64, L"nvapi64.dll",
-                                                   L"nvapi.dll"),
+        SK_CreateDLLHook2 ( nvapi_dll_name,
                                   "nvapi_QueryInterface",
                                    NvAPI_QueryInterface_Detour,
           static_cast_p2p <void> (&NvAPI_QueryInterface_Original) );
@@ -3122,23 +3148,6 @@ SK_NvAPI_SetAntiAliasingOverride ( const wchar_t** pwszPropertyList )
 
   if (! already_set)
   {
-#if 0
-#ifndef _WIN64
-    HMODULE hLib = SK_Modules->LoadLibraryLL (L"nvapi.dll");
-#else
-    HMODULE hLib = SK_Modules->LoadLibraryLL (L"nvapi64.dll");
-#endif
-#define __NvAPI_RestartDisplayDriver                      0xB4B26B65
-    typedef void* (*NvAPI_QueryInterface_pfn)(unsigned int offset);
-    typedef NvAPI_Status(__cdecl *NvAPI_RestartDisplayDriver_pfn)(void);
-    NvAPI_QueryInterface_pfn          NvAPI_QueryInterface       =
-      (NvAPI_QueryInterface_pfn)SK_GetProcAddress (hLib, "nvapi_QueryInterface");
-    NvAPI_RestartDisplayDriver_pfn NvAPI_RestartDisplayDriver =
-      (NvAPI_RestartDisplayDriver_pfn)NvAPI_QueryInterface (__NvAPI_RestartDisplayDriver);
-
-    NvAPI_RestartDisplayDriver ();
-#endif
-
     NVAPI_CALL (SK_DRS_SaveSettings   (hSession, hProfile));
   } NVAPI_CALL (   DRS_DestroySession (hSession));
 
@@ -5230,25 +5239,6 @@ SK_NvAPI_AddLauncherToProf (void)
 
   NVAPI_CALL (SK_DRS_SaveSettings   (hSession, hProfile));
   NVAPI_CALL (   DRS_DestroySession (hSession));
-
-#if 0
-  if (! already_set) {
-#ifdef WIN32
-    HMODULE hLib = SK_LoadLibraryW (L"nvapi.dll");
-#else
-    HMODULE hLib = SK_LoadLibraryW (L"nvapi64.dll");
-#endif
-#define __NvAPI_RestartDisplayDriver                      0xB4B26B65
-    typedef void* (*NvAPI_QueryInterface_pfn)(unsigned int offset);
-    typedef NvAPI_Status(__cdecl *NvAPI_RestartDisplayDriver_pfn)(void);
-    NvAPI_QueryInterface_pfn       NvAPI_QueryInterface       =
-      (NvAPI_QueryInterface_pfn)SK_GetProcAddress (hLib, "nvapi_QueryInterface");
-    NvAPI_RestartDisplayDriver_pfn NvAPI_RestartDisplayDriver =
-      (NvAPI_RestartDisplayDriver_pfn)NvAPI_QueryInterface (__NvAPI_RestartDisplayDriver);
-
-    NvAPI_RestartDisplayDriver ();
-  }
-#endif
 
   return true;
 }
