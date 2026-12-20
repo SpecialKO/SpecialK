@@ -4640,7 +4640,8 @@ WINAPI
 SK_NtLdr_LockLoaderLock (ULONG Flags, ULONG* State, ULONG_PTR* Cookie)
 {
   // The lock must not be acquired until DllMain (...) returns!
-  if (ReadAcquire (&__SK_DLL_Refs) < 1)
+  //   Unless the flag to not wait is set, in which case this is fine.
+  if (ReadAcquire (&__SK_DLL_Refs) < 1 && (Flags & LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY) != LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY)
     return STATUS_SUCCESS; // No-Op
 
   static LdrLockLoaderLock_pfn LdrLockLoaderLock =

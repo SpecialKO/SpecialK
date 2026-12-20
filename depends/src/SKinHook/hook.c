@@ -698,14 +698,14 @@ FreezeEx (PFROZEN_THREADS pThreads, UINT pos, UINT action, UINT idx)
                                               pThreads->boost = -1;
   else  SetThreadPriorityBoost (hThreadSelf, FALSE);
 
-
-#ifdef ALLOW_DEADLOCKS
+#define ALLOW_DEADLOCKS
+#ifdef  ALLOW_DEADLOCKS
   ULONG     ldrState  = LDR_LOCK_LOADER_LOCK_DISPOSITION_INVALID;
   ULONG_PTR ldrCookie = 0x0;
 
   // Unsafe (deadlock possible) due to DirectInput 8 hook code
   //
-  SK_NtLdr_LockLoaderLock (0x0, &ldrState, &ldrCookie);
+  SK_NtLdr_LockLoaderLock (LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY, &ldrState, &ldrCookie);
 #endif
 
   EnumerateThreads (pThreads);
@@ -726,6 +726,7 @@ FreezeEx (PFROZEN_THREADS pThreads, UINT pos, UINT action, UINT idx)
       GetCurrentThreadId ();
 
     do {
+#if 0
       if (spinCount != 0)
       {
         wchar_t wszOutput [256];
@@ -742,14 +743,15 @@ FreezeEx (PFROZEN_THREADS pThreads, UINT pos, UINT action, UINT idx)
 
         OutputDebugStringW (wszOutput);
       }
+#endif
 
       frozen  = 0;
       running = 0;
 
-      if ((spinCount % 7) == 0)
+      if (spinCount > 0 && (spinCount % 7) == 0)
         MicroSleep ();
 
-      if (spinCount >= 56)
+      if (spinCount >= 28)
         break;
 
       for (i = 0; i < pThreads->size; ++i)
@@ -1159,14 +1161,15 @@ MH_Initialize (VOID)
       status = MH_ERROR_MEMORY_ALLOC;
     }
 
-#ifdef ALLOW_DEADLOCKS
+#define ALLOW_DEADLOCKS
+#ifdef  ALLOW_DEADLOCKS
     // Initialize these functions now so they do not defer init during
     //   hook application...
     ULONG     ldrState  = LDR_LOCK_LOADER_LOCK_DISPOSITION_INVALID;
     ULONG_PTR ldrCookie = 0x0;
 
-    SK_NtLdr_LockLoaderLock   (0x0, &ldrState, &ldrCookie);
-    SK_NtLdr_UnlockLoaderLock (0x0,             ldrCookie);
+    SK_NtLdr_LockLoaderLock   (LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY, &ldrState, &ldrCookie);
+    SK_NtLdr_UnlockLoaderLock (0x0,                                            ldrCookie);
 #endif
   }
 

@@ -1591,6 +1591,12 @@ SK_ApplyQueuedHooks (void)
   const DWORD dwStart =
     SK_timeGetTime ();
 
+  ULONG     ldrState  = LDR_LOCK_LOADER_LOCK_DISPOSITION_INVALID;
+  ULONG_PTR ldrCookie = 0x0;
+
+  if (ReadULongAcquire (&SK_MinHook_HooksEnqueued) > 0)
+    SK_NtLdr_LockLoaderLock (LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY, &ldrState, &ldrCookie);
+
   MH_STATUS status =
     MH_ApplyQueued ();
 
@@ -1601,6 +1607,9 @@ SK_ApplyQueuedHooks (void)
 
   const int lvl =
     SK_IsDebug () ? 0 : 1;
+
+  if (ldrState == LDR_LOCK_LOADER_LOCK_DISPOSITION_LOCK_ACQUIRED)
+    SK_NtLdr_UnlockLoaderLock (0x0, ldrCookie);
 
   SK_LOG ((L" >> %lu ms", SK_timeGetTime () - dwStart), lvl, L" Min Hook ");
 
