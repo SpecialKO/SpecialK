@@ -1740,8 +1740,6 @@ SK_VK_CreateInstance (
 {
   if (sk::NVAPI::nv_hardware && !SK_IsCurrentGame (SK_GAME_ID::DOOMTheDarkAges))
   {
-    SK_LOGi0 (L"Game is using native Vulkan, checking for Special K VulkanBridge...");
-
     if (config.apis.NvAPI.vulkan_bridge == -1)
     {
       const auto ret = config.apis.d3d9.native_dxvk == 1
