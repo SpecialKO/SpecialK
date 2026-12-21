@@ -432,7 +432,7 @@ static volatile LONG __SK_DXGI_Booted = FALSE;
 //       fails with "Graphic::Startup() FAILED", 2026-12-21).  Bounded, in case that thread waits on
 //         something this one holds (the loader lock)
 void
-SK_DXGI_WaitForBoot (void)
+SK_DXGI_WaitForBoot (DWORD dwTimeoutMs)
 {
   if (ReadAcquire (&__SK_DXGI_Booted) != 1)
     return;
@@ -449,10 +449,10 @@ SK_DXGI_WaitForBoot (void)
 
   while (ReadAcquire (&__SK_DXGI_Booted) == 1)
   {
-    if (SK_timeGetTime () - dwStart > 2000UL)
+    if (SK_timeGetTime () - dwStart > dwTimeoutMs)
     {
-      SK_LOGi0 (L"DXGI start-up on another thread has taken 2 s; this thread goes on (tid=%x)",
-                  GetCurrentThreadId ());
+      SK_LOGi0 (L"DXGI start-up on another thread has taken %lu ms; this thread goes on (tid=%x)",
+                  dwTimeoutMs, GetCurrentThreadId ());
       return;
     }
 
