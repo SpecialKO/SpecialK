@@ -1168,7 +1168,9 @@ namespace
   // inbox: <Special K>\PlugIns\Inbox, where SKIF puts a package that was opened from
   //   Explorer. A plug-in for every game installs from there into PlugIns\ThirdParty;
   //   one for a game waits there for that game. The file goes once handled.
-  void install_drop (const fs::path& file, bool inbox, const fs::path& processed_ini)
+  // downloads: false while Special K's DLL starts (no thread runs before it returns, and a
+  //   download needs some); a pointer, which downloads its plug-in, is then left (left = true)
+  void install_drop (const fs::path& file, bool inbox, const fs::path& processed_ini, bool downloads, bool& left)
   {
     std::string data;
 
@@ -1211,6 +1213,12 @@ namespace
     {
       SK_LOGs0 (__SK_SUBSYSTEM__, L"%ws is neither a plug-in package nor a pointer", file.filename ().c_str ());
       mark_done ();
+      return;
+    }
+
+    if (pointer && ! downloads)
+    {
+      left = true;
       return;
     }
 
@@ -1451,10 +1459,10 @@ namespace
   }
 }
 
-void
-SK_PlugInUpdate_BeforeFind (void)
+bool
+SK_PlugInUpdate_BeforeFind (bool downloads)
 {
-  // Staged updates
+  // Staged updates: downloaded already, unpacked and copied here
   std::error_code ec;
 
   for (const auto& entry : fs::directory_iterator (staged_root (), ec))
@@ -1465,43 +1473,12 @@ SK_PlugInUpdate_BeforeFind (void)
 
   const fs::path processed = processed_ini ();
 
-  for (const auto& [file, inbox] : dropped_files ())
-    install_drop (file, inbox, processed);
-}
-
-bool
-SK_PlugInUpdate_InstallPending (void)
-{
-  std::error_code ec;
-
-  for (const auto& entry : fs::directory_iterator (staged_root (), ec))
-  {
-    if (entry.is_directory (ec) && ! state_s { entry.path () }.get (L"Staged", L"Archive").empty ())
-      return true;
-  }
-
-  const fs::path processed = processed_ini ();
+  bool left = false;
 
   for (const auto& [file, inbox] : dropped_files ())
-  {
-    // A package in the inbox stays there while it is for another game: what it is for
-    //   is only known once it is unpacked, which install_drop does
-    if (inbox)
-      return true;
+    install_drop (file, inbox, processed, downloads, left);
 
-    std::string data;
-
-    if (! read_bytes (file, data) || data.empty ())
-      continue; // install_drop skips it too
-
-    uint8_t hash [32];
-    sha256 (data.data (), data.size (), hash);
-
-    if (! already_processed (processed, to_hex (hash, 32)))
-      return true;
-  }
-
-  return false;
+  return left;
 }
 
 bool

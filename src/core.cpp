@@ -633,8 +633,8 @@ extern void BasicInit (void);
   for (auto& init_fn : plugin_mgr->init_fns)
              init_fn ();
 
-  // Plug-ins (plugin.json) that patch start-up code: loaded by SK_StartupCore, unless an
-  //   install or a recovery check was due, which this stage does (with its dialogs)
+  // Plug-ins (plugin.json) that patch start-up code: loaded by SK_StartupCore, unless a
+  //   download was due (a dropped pointer, a recovery check), which this stage does
   SK_PlugInManager_LoadStage (SK_PlugInStage::Boot);
 
   // Legacy plugin init for plugins that do not register a callback fn

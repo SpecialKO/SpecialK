@@ -896,11 +896,12 @@ SK_PlugInManager_WaitForBootStage (void)
 //   patches are in before the game gets there, and Special K's init thread no longer
 //     spends their start-up time before its DXGI start-up while the game runs on.
 //
-// This runs under the loader lock: nothing here waits for another thread or shows a
-//   window. What does (installing a dropped package or a staged update, the check
-//     after a crash or a game update) is left to the boot stage on Special K's init
-//       thread, which then finds and loads every plug-in as before. With nothing left
-//         to do, that stage only ends
+// This runs under the loader lock: nothing here waits for another thread. Staged updates
+//   and dropped packages install first, on this thread, so the game waits for them and
+//     for any question they ask. What needs threads (a dropped pointer downloads its
+//       plug-in; the check after a crash or a game update downloads fixes) is left to the
+//         boot stage on Special K's init thread, which then finds and loads every plug-in
+//           as before. With nothing left to do, that stage only ends
 void
 SK_PlugInManager_LoadBootAtStartup (void)
 {
@@ -911,9 +912,12 @@ SK_PlugInManager_LoadBootAtStartup (void)
   if (m.found)
     return;
 
-  if (SK_PlugInUpdate_InstallPending ())
+  // Staged updates and dropped packages install here, before anything loads: the game
+  //   waits, with any question they ask. A dropped pointer downloads its plug-in, which
+  //     needs threads: that waits for the boot stage on Special K's init thread
+  if (SK_PlugInUpdate_BeforeFind (false))
   {
-    SK_LOGs0 ( __SK_SUBSYSTEM__, L"A plug-in package or update waits to install: "
+    SK_LOGs0 ( __SK_SUBSYSTEM__, L"A dropped plug-in pointer downloads its plug-in: "
                                  L"plug-ins load on Special K's init thread" );
     return;
   }

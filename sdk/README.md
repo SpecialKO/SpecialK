@@ -274,7 +274,7 @@ with its status, folder kind, version and details, and has the on / off switch.
 
 | Stage | When |
 |---|---|
-| `boot` | While Special K's DLL starts, before any of the game's code runs. For plug-ins that patch the game's start-up code. This is under the loader lock, and init gets `SK_PLUGIN_INIT_LOADER_LOCK`: no thread starts until init returns, so init must not wait for one (thread pool work included) or show a window. Do such work inline, on a thread that is not waited for, or in `SK_PLUGIN_CB_FIRST_FRAME`. On a start where Special K first installs a package or update, or checks plug-ins after a crash or a game update, the boot stage runs on Special K's init thread instead, while the game starts; the game's D3D11 / DXGI start-up then waits for it. |
+| `boot` | While Special K's DLL starts, before any of the game's code runs. For plug-ins that patch the game's start-up code. This is under the loader lock, and init gets `SK_PLUGIN_INIT_LOADER_LOCK`: no thread starts until init returns, so init must not wait for one (thread pool work included) or show a window. Do such work inline, on a thread that is not waited for, or in `SK_PLUGIN_CB_FIRST_FRAME`. Staged updates and dropped packages install before it, and the game waits for them. On a start where Special K first downloads a plug-in (a dropped pointer file) or checks plug-ins after a crash or a game update, the boot stage runs on Special K's init thread instead, while the game starts; the game's D3D11 / DXGI start-up then waits for it. |
 | `early` | With the `When=PlugIn` imports: render and input hooks are in, the first frame has not been drawn. |
 | `late` | At the game's first Present. |
 

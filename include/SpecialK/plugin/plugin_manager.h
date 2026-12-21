@@ -46,8 +46,8 @@ enum class SK_PlugInFolder {
 };
 
 enum class SK_PlugInStage {
-  Boot  = 0, // SK_StartupCore, before the game's code runs (SK_InitCore when an install
-             //   or a recovery check is due)
+  Boot  = 0, // SK_StartupCore, before the game's code runs (SK_InitCore when a download
+             //   is due: a dropped pointer, a recovery check)
   Early = 1, // render and input hooks installed, before the first frame
   Late  = 2  // after the first frame
 };
@@ -108,9 +108,10 @@ struct SK_ManagedPlugIn {
 //   also finds them); each plug-in loads once
 void SK_PlugInManager_LoadStage   (SK_PlugInStage stage);
 // While Special K's DLL starts (SK_StartupCore, under the loader lock, before the
-//   game's code runs): finds the plug-ins and loads the boot stage's. Does nothing when
-//   an install or a recovery check is due: that needs dialogs, downloads and threads,
-//   so the boot stage does it all on Special K's init thread, as before
+//   game's code runs): installs staged updates and dropped packages (asking first where
+//   it has to), finds the plug-ins and loads the boot stage's. Loads nothing when a
+//   download is due (a dropped pointer, a recovery check): that needs threads, so the
+//   boot stage does it on Special K's init thread, as before
 void SK_PlugInManager_LoadBootAtStartup (void);
 // While the boot stage runs (install dialogs, downloads, plug-in start-up), other
 //   threads that call this wait for it to finish
