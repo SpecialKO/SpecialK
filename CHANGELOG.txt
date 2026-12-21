@@ -1,4 +1,9 @@
-﻿26.12.21
+﻿26.12.21.1
+==========
+ + Flush any pending async INI file saves during game exit/restart.
+     * Fixes potential infinite game restart loop in some Unity games.
+
+26.12.21
 ========
  + Added Vulkan debug output, tied to the OpenGL debug output config setting.
  + Force-enable Reflex framerate limiter in Vulkan on fixed-refresh displays if

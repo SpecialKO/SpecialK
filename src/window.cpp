@@ -8173,6 +8173,11 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
           config.input.gamepad.scepad.hide_ds4_v2_pid =  SK_Enabled;
           changed = true;
       }
+
+      if (config.input.gamepad.scepad.show_ds4_v1_as_v2 == SK_NoPreference) {
+          config.input.gamepad.scepad.show_ds4_v1_as_v2 =  SK_Disabled;
+          changed = true;
+      }
     }
 
     if ( config.apis.last_known != SK_RenderAPI::Reserved &&
@@ -8190,8 +8195,7 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
       }
     }
 
-                   
-    if (changed)
+    if (changed && SK_IsFirstRun ())
     {
       config.utility.save_async ();
 

@@ -3828,6 +3828,11 @@ SK_RestartGame (const wchar_t* wszDLL, const wchar_t* wszFailMsg)
   if (SK_IsDebuggerPresent ())
     __debugbreak ();
 
+  if (WaitForSingleObject (config.utility.hSignalAsyncSave, 0) == WAIT_OBJECT_0)
+  {
+    SK_SaveConfig ();
+  }
+
   wchar_t wszShortPath [MAX_PATH + 2] = { };
   wchar_t wszFullname  [MAX_PATH + 2] = { };
 
