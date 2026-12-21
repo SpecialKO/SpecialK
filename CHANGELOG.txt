@@ -1,4 +1,9 @@
-﻿26.12.19
+﻿26.12.20
+========
+ + Correct recent change that prevented SK from preventing Fullscreen Exclusive
+     in Vulkan games.
+
+26.12.19
 ========
  + Use safer form of DLL loader lock code that will not block if the loader
      lock is already held.

@@ -1172,20 +1172,55 @@ SK_VK_CreateSwapchainKHR (
     if (auto pGameFSE = (VkSurfaceFullScreenExclusiveInfoEXT *)
           pBaseStruct->getFirstInstanceOf (VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT))
     {
-      SK_LOGi0 (
-        L"Game requested Fullscreen Exclusive mode %d, leaving it alone.",
-          pGameFSE->fullScreenExclusive );
+      const wchar_t* wszFullscreenExclusive = L"";
+
+      switch (pGameFSE->fullScreenExclusive)
+      {
+        case VK_FULL_SCREEN_EXCLUSIVE_DEFAULT_EXT:                wszFullscreenExclusive = L"Default";                break;
+        case VK_FULL_SCREEN_EXCLUSIVE_ALLOWED_EXT:                wszFullscreenExclusive = L"Allowed";                break;
+        case VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT:             wszFullscreenExclusive = L"Disallowed";             break;
+        case VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT: wszFullscreenExclusive = L"Application Controlled"; break;
+        default:                                                  wszFullscreenExclusive = L"Other";                  break;
+      }
+
+      if (pGameFSE->fullScreenExclusive == VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT)
+      {
+        SK_LOG0 (
+          ( L"Game Explicitly Disabled Fullscreen Exclusive Mode; no action necessary." ),
+            L" VulkanIK "
+        );
+      }
+
+      else
+      {
+        SK_LOG0 (
+          ( L"Disabling Fullscreen Exclusive (overriding %ws)", wszFullscreenExclusive ),
+            L" VulkanIK "
+        );
+
+               fse_info.pNext = const_cast <void *> (_CreateInfoCopy.pNext);
+        _CreateInfoCopy.pNext =       &fse_info;
+      }
     }
 
     else
     {
       SK_LOG0 (
-        ( L"Disabling Fullscreen Exclusive" ), L" VulkanIK "
+        ( L"Disabling Fullscreen Exclusive" ),
+          L" VulkanIK "
       );
 
              fse_info.pNext = const_cast <void *> (_CreateInfoCopy.pNext);
       _CreateInfoCopy.pNext =       &fse_info;
     }
+  }
+
+  else
+  {
+    SK_LOG0 (
+      ( L"Unable to Disable Fullscreen Exclusive !!" ),
+        L" VulkanIK "
+    );
   }
 
   const wchar_t* wszPresentMode = L"";
