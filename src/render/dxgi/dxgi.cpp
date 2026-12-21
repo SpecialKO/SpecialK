@@ -4883,6 +4883,18 @@ DXGISwap3_ResizeBuffers1_Override (IDXGISwapChain3* This,
   if (BufferCount != 0 && ppPresentQueue == nullptr)
     return DXGI_ERROR_INVALID_CALL;
 
+  // Do not allow DXGI_FORMAT_UNKNOWN
+  if (NewFormat == DXGI_FORMAT_UNKNOWN)
+  {
+    DXGI_SWAP_CHAIN_DESC swapDesc = { };
+    This->GetDesc      (&swapDesc);
+    SK_LOGi0 (
+      L"Replacing DXGI_FORMAT_UNKNOWN with %hs",
+        SK_DXGI_FormatToStr (swapDesc.BufferDesc.Format).data ()
+    );
+    NewFormat = swapDesc.BufferDesc.Format;
+  }
+
   SwapChainFlags =
     SK_DXGI_FixUpLatencyWaitFlag (This, SwapChainFlags);
   NewFormat      =
@@ -5096,6 +5108,18 @@ DXGISwap_ResizeBuffers_Override (IDXGISwapChain* This,
                      Width, Height,
   SK_DXGI_FormatToStr (NewFormat).data (),
                          SwapChainFlags );
+
+  // Do not allow DXGI_FORMAT_UNKNOWN
+  if (NewFormat == DXGI_FORMAT_UNKNOWN)
+  {
+    DXGI_SWAP_CHAIN_DESC swapDesc = { };
+    This->GetDesc      (&swapDesc);
+    SK_LOGi0 (
+      L"Replacing DXGI_FORMAT_UNKNOWN with %hs",
+        SK_DXGI_FormatToStr (swapDesc.BufferDesc.Format).data ()
+    );
+    NewFormat = swapDesc.BufferDesc.Format;
+  }
 
   return
     SK_DXGI_SwapChain_ResizeBuffers_Impl (

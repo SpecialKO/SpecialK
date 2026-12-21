@@ -1,4 +1,11 @@
-﻿26.12.21.1
+﻿26.12.21.2
+==========
+ + Replace DXGI_FORMAT_UNKNOWN with the actual existing format of the SwapChain
+     during processing of DXGI SwapChain ResizeBuffers to prevent weirdness.
+
+       (i.e. No Man's Sky turning into HDR10 when it should be scRGB)
+
+26.12.21.1
 ==========
  + Flush any pending async INI file saves during game exit/restart.
      * Fixes potential infinite game restart loop in some Unity games.
