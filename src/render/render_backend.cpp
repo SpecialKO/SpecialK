@@ -29,6 +29,7 @@
 #define __SK_SUBSYSTEM__ L"RenderBase"
 
 #include <SpecialK/render/dxgi/dxgi_backend.h>
+#include <SpecialK/input/core_window.h>
 #include <SpecialK/render/d3d9/d3d9_backend.h>
 #include <SpecialK/render/d3d9/d3d9_texmgr.h>
 #include <SpecialK/render/d3d8/d3d8_backend.h>
@@ -3308,7 +3309,7 @@ void
 SK_RenderBackend_V2::window_registry_s::setFocus (HWND hWnd)
 {
   HWND hWndRoot =
-    GetAncestor (hWnd, GA_ROOT);
+    SK_CoreWindow_GetAncestor (hWnd, GA_ROOT);
 
   if (focus.hwnd == nullptr || ( SK_GetFocus () == hWndRoot && hWndRoot != nullptr && GetActiveWindow () == hWndRoot ) )
   {
@@ -3794,7 +3795,7 @@ bool sk_hwnd_cache_s::update (HWND wnd) noexcept
                                        *title = L'\0';
 
     unicode = IsWindowUnicode  (hwnd);
-    parent  = GetAncestor      (hwnd, GA_PARENT);
+    parent  = SK_CoreWindow_GetAncestor (hwnd, GA_PARENT);
 
     if (*title != L'\0' || *class_name != L'\0')
       last_changed = SK_GetFramesDrawn ();

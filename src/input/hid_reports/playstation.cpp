@@ -206,6 +206,9 @@ void SK_HID_SetupPlayStationControllers (void)
       if ((! SK_Input_PreHookHID ()) || SK_SetupDiGetClassDevsW == nullptr)
       {
         SK_LOGi0 (L"Failed to initialize basic HID function pointers!");
+
+        // Release any threads waiting on this, or they will spin forever
+        InterlockedIncrement (&_init);
         return;
       }
     }
