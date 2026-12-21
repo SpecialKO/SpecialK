@@ -1054,9 +1054,29 @@ namespace
   // Staged updates: install before the plug-in loads
   ///////////////////////////////////////////////////////////////////////////
 
-  void apply_staged (const fs::path& dir)
+  // asks: false while Special K's DLL starts, when no window can show (a task dialog
+  //   returns at once, as if declined): an update that would ask is then left (left = true),
+  //     and a signing key's notice waits for the next call that asks
+  void apply_staged (const fs::path& dir, bool asks, bool& left)
   {
     const state_s st { dir };
+
+    const std::wstring new_key = st.get (L"Notice", L"NewSigningKey");
+
+    if (! new_key.empty ())
+    {
+      if (! asks)
+        left = true;
+
+      else
+      {
+        task_dialog ( L"Special K Plug-In Update", st.get (L"Notice", L"Title") + L" changed its signing key",
+                      L"The update installed, but later updates are only trusted if they are signed with the new key:\n\n" + new_key,
+                      { { IDOK, L"OK" } }, TD_WARNING_ICON );
+
+        WritePrivateProfileStringW (L"Notice", nullptr, nullptr, st.ini ().c_str ());
+      }
+    }
 
     const std::wstring archive = st.get (L"Staged", L"Archive");
     const std::wstring folder  = st.get (L"Staged", L"Folder");
@@ -1081,6 +1101,12 @@ namespace
 
     if (st.get (L"Staged", L"Signed") != L"1")
     {
+      if (! asks)
+      {
+        left = true;
+        return;
+      }
+
       const int choice =
         task_dialog ( L"Special K Plug-In Update", L"Install an unsigned update?",
                       title + L" is ready to install into\n" + folder + L"\n\n"
@@ -1104,9 +1130,19 @@ namespace
       {
         if (! old_key.empty ())
         {
-          task_dialog ( L"Special K Plug-In Update", m.title + L" changed its signing key",
-                        L"The update installed, but later updates are only trusted if they are signed with the new key:\n\n" + m.signing_key,
-                        { { IDOK, L"OK" } }, TD_WARNING_ICON );
+          if (asks)
+          {
+            task_dialog ( L"Special K Plug-In Update", m.title + L" changed its signing key",
+                          L"The update installed, but later updates are only trusted if they are signed with the new key:\n\n" + m.signing_key,
+                          { { IDOK, L"OK" } }, TD_WARNING_ICON );
+          }
+
+          else
+          {
+            st.set (L"Notice", L"Title",         m.title);
+            st.set (L"Notice", L"NewSigningKey", m.signing_key);
+            left = true;
+          }
         }
 
         st.set (L"Trust", L"SigningKey", m.signing_key);
@@ -1168,9 +1204,10 @@ namespace
   // inbox: <Special K>\PlugIns\Inbox, where SKIF puts a package that was opened from
   //   Explorer. A plug-in for every game installs from there into PlugIns\ThirdParty;
   //   one for a game waits there for that game. The file goes once handled.
-  // downloads: false while Special K's DLL starts (no thread runs before it returns, and a
-  //   download needs some); a pointer, which downloads its plug-in, is then left (left = true)
-  void install_drop (const fs::path& file, bool inbox, const fs::path& processed_ini, bool downloads, bool& left)
+  // asks: false while Special K's DLL starts, when no window can show and no thread can
+  //   run: a package (it asks first) or a pointer (it asks, then downloads) is then left
+  //     (left = true)
+  void install_drop (const fs::path& file, bool inbox, const fs::path& processed_ini, bool asks, bool& left)
   {
     std::string data;
 
@@ -1216,7 +1253,7 @@ namespace
       return;
     }
 
-    if (pointer && ! downloads)
+    if (! asks)
     {
       left = true;
       return;
@@ -1460,23 +1497,23 @@ namespace
 }
 
 bool
-SK_PlugInUpdate_BeforeFind (bool downloads)
+SK_PlugInUpdate_BeforeFind (bool asks)
 {
   // Staged updates: downloaded already, unpacked and copied here
   std::error_code ec;
 
+  bool left = false;
+
   for (const auto& entry : fs::directory_iterator (staged_root (), ec))
   {
     if (entry.is_directory (ec))
-      apply_staged (entry.path ());
+      apply_staged (entry.path (), asks, left);
   }
 
   const fs::path processed = processed_ini ();
 
-  bool left = false;
-
   for (const auto& [file, inbox] : dropped_files ())
-    install_drop (file, inbox, processed, downloads, left);
+    install_drop (file, inbox, processed, asks, left);
 
   return left;
 }
@@ -1808,7 +1845,9 @@ SK_PlugInUpdate_ApplyStagedNow (const SK_ManagedPlugIn& p)
   const int          before = installed_build (p, st);
   const std::wstring title  = st.get (L"Staged", L"Title");
 
-  apply_staged (st.dir);
+  bool left = false;
+
+  apply_staged (st.dir, true, left);
 
   const bool installed = installed_build (p, st) != before;
 

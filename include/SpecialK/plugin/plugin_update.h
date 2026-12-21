@@ -41,9 +41,11 @@
 #include <vector>
 
 // Before the plug-ins are found: installs dropped .skplugin files and staged updates, asking
-//   first where it has to. downloads false (while Special K's DLL starts, when no thread can
-//     run): a dropped pointer, which downloads its plug-in, is left; returns whether one was
-bool SK_PlugInUpdate_BeforeFind   (bool downloads = true);
+//   first where it has to. asks false (while Special K's DLL starts, when no window can show
+//     and no thread can run): only signed updates install, and what would ask or download (a
+//       dropped package or pointer, an unsigned update, a new signing key's notice) is left
+//         for a call that asks; returns whether anything was
+bool SK_PlugInUpdate_BeforeFind   (bool asks = true);
 // After they are found, before any loads: recovery checks and their dialog; may
 //   install fixes (then returns true: find the plug-ins again) or hold plug-ins back
 bool SK_PlugInUpdate_RecoveryCheck (std::vector <SK_ManagedPlugIn>& plugins);

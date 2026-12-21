@@ -286,7 +286,27 @@ namespace
     return p.kind != SK_PlugInFolder::Global;
   }
 
-  void find_plugins (manager_s& m)
+  void log_found (const SK_ManagedPlugIn& p)
+  {
+    std::wstring folder = p.folder;
+
+    SK_LOGs0 ( __SK_SUBSYSTEM__, L"Found %ws (%hs, %hs stage) in %ws: %hs%ws%ws",
+                 p.name.c_str (),
+                 SK_PlugInManager_FolderName (p.kind),
+                 SK_PlugInManager_StageName  (p.stage),
+                 SK_StripUserNameFromPathW   (folder.data ()),
+                 SK_PlugInManager_StatusName (p.status),
+                 p.detail.empty () ? L"" : L"; ", p.detail.c_str () );
+
+    if (p.game_scope && p.kind == SK_PlugInFolder::Global)
+    {
+      SK_LOGs0 ( __SK_SUBSYSTEM__, L" * %ws is made for one game but is installed for every game",
+                   p.name.c_str () );
+    }
+  }
+
+  // log: false when the caller logs what it keeps
+  void find_plugins (manager_s& m, bool log = true)
   {
     for (const auto& folder : SK_PlugInManager_DevFolders ())
       add_folder (m, folder, SK_PlugInFolder::Development);
@@ -366,23 +386,10 @@ namespace
       }
     }
 
-    for (const auto& p : m.plugins)
+    if (log)
     {
-      std::wstring folder = p.folder;
-
-      SK_LOGs0 ( __SK_SUBSYSTEM__, L"Found %ws (%hs, %hs stage) in %ws: %hs%ws%ws",
-                   p.name.c_str (),
-                   SK_PlugInManager_FolderName (p.kind),
-                   SK_PlugInManager_StageName  (p.stage),
-                   SK_StripUserNameFromPathW   (folder.data ()),
-                   SK_PlugInManager_StatusName (p.status),
-                   p.detail.empty () ? L"" : L"; ", p.detail.c_str () );
-
-      if (p.game_scope && p.kind == SK_PlugInFolder::Global)
-      {
-        SK_LOGs0 ( __SK_SUBSYSTEM__, L" * %ws is made for one game but is installed for every game",
-                     p.name.c_str () );
-      }
+      for (const auto& p : m.plugins)
+        log_found (p);
     }
   }
 
@@ -877,6 +884,15 @@ SK_PlugInManager_SetReloadOnRebuild (bool reload)
 // The thread running the boot stage, while it runs (0 otherwise)
 static volatile LONG boot_stage_thread = 0;
 
+// Install dialogs, downloads and the plug-ins' own start-up can take a while. The game's
+//   D3D11 / DXGI calls wait for them: given up on, Special K's DXGI start-up comes after
+//     the game's swap chain, and a game such as NieR:Automata stops drawing
+struct boot_hold_s {
+  bool held;
+  explicit boot_hold_s (bool boot) : held (boot) { if (held) WriteRelease (&boot_stage_thread, static_cast <LONG> (GetCurrentThreadId ())); }
+          ~boot_hold_s (void)                    { if (held) WriteRelease (&boot_stage_thread, 0); }
+};
+
 void
 SK_PlugInManager_WaitForBootStage (void)
 {
@@ -892,16 +908,78 @@ SK_PlugInManager_WaitForBootStage (void)
     SK_Sleep (10);
 }
 
+// plugin_mgr->init_fns, on Special K's init thread (SK_InitCore, before its boot stage ends),
+//   when SK_PlugInManager_LoadBootAtStartup left installs that ask or download: windows
+//     show and threads run there. The game's D3D11 / DXGI start-up waits for them, as for
+//       the boot stage. A plug-in installed here loads at its stage (a boot-stage one when
+//         the boot stage ends, right after this); one that runs already keeps running, from
+//           its copy, and its new files load when the game starts again
+static void
+SK_PlugInManager_FinishInstalls (void)
+{
+  auto& m = manager ();
+
+  boot_hold_s      hold (true);
+  std::scoped_lock lock (m.lock);
+
+  SK_LOGs0 (__SK_SUBSYSTEM__, L"Installs that ask or download, after the boot stage's plug-ins loaded...");
+
+  SK_PlugInUpdate_BeforeFind ();
+
+  manager_s now;
+  find_plugins (now, false);
+
+  for (auto& p : now.plugins)
+  {
+    auto known =
+      std::find_if ( m.plugins.begin (), m.plugins.end (),
+        [&] (const SK_ManagedPlugIn& k) { return _wcsicmp (k.folder.c_str (), p.folder.c_str ()) == 0; } );
+
+    if (known != m.plugins.end ())
+    {
+      // Not loaded yet (a later stage): it loads from its files as they are now
+      if (known->status == SK_PlugInStatus::NotLoaded && p.status == SK_PlugInStatus::NotLoaded)
+        *known = p;
+
+      else if (known->status == SK_PlugInStatus::Loaded && p.version != known->version)
+      {
+        SK_LOGs0 ( __SK_SUBSYSTEM__, L"%ws was updated to %ws while %ws runs: it loads when the game starts again",
+                     p.name.c_str (), p.version.c_str (), known->version.c_str () );
+      }
+
+      continue;
+    }
+
+    // The same name already found (a copy of it may run): one copy loads per start
+    for (const auto& k : m.plugins)
+    {
+      if (_wcsicmp (k.name.c_str (), p.name.c_str ()) == 0 && k.status != SK_PlugInStatus::Duplicate)
+      {
+        p.status = SK_PlugInStatus::Duplicate;
+        // More specific (Development < Game < Global): it wins from the next start on
+        p.detail = p.kind < k.kind ? L"Installed while the copy in " + k.folder + L" is in use: loads instead when the game starts again"
+                                   : L"Loads from " + k.folder + L" instead";
+        break;
+      }
+    }
+
+    log_found (p);
+
+    m.plugins.push_back (std::move (p));
+  }
+}
+
 // The boot stage's plug-ins load here, before the game's code runs: their start-up
 //   patches are in before the game gets there, and Special K's init thread no longer
 //     spends their start-up time before its DXGI start-up while the game runs on.
 //
-// This runs under the loader lock: nothing here waits for another thread. Staged updates
-//   and dropped packages install first, on this thread, so the game waits for them and
-//     for any question they ask. What needs threads (a dropped pointer downloads its
-//       plug-in; the check after a crash or a game update downloads fixes) is left to the
-//         boot stage on Special K's init thread, which then finds and loads every plug-in
-//           as before. With nothing left to do, that stage only ends
+// This runs under the loader lock: no window can show (a task dialog returns at once, as
+//   if declined) and no thread can run. Signed updates install first, on this thread: they
+//     ask nothing. What asks or downloads (a dropped package or pointer, an unsigned update,
+//       a new signing key's notice) is left to SK_PlugInManager_FinishInstalls, an init_fns
+//         callback on Special K's init thread. The check after a crash or a game update must
+//           come before its plug-in loads and downloads fixes: then nothing loads here, and the
+//             boot stage on Special K's init thread finds and loads every plug-in, as before
 void
 SK_PlugInManager_LoadBootAtStartup (void)
 {
@@ -912,15 +990,8 @@ SK_PlugInManager_LoadBootAtStartup (void)
   if (m.found)
     return;
 
-  // Staged updates and dropped packages install here, before anything loads: the game
-  //   waits, with any question they ask. A dropped pointer downloads its plug-in, which
-  //     needs threads: that waits for the boot stage on Special K's init thread
-  if (SK_PlugInUpdate_BeforeFind (false))
-  {
-    SK_LOGs0 ( __SK_SUBSYSTEM__, L"A dropped plug-in pointer downloads its plug-in: "
-                                 L"plug-ins load on Special K's init thread" );
-    return;
-  }
+  const bool left =
+    SK_PlugInUpdate_BeforeFind (false);
 
   find_plugins (m);
 
@@ -936,6 +1007,14 @@ SK_PlugInManager_LoadBootAtStartup (void)
   m.found = true;
 
   SK_GetCommandProcessor ()->AddCommand ("PlugIn.Reload", new SK_PlugInReloadCmd ());
+
+  if (left)
+  {
+    plugin_mgr->init_fns.insert (SK_PlugInManager_FinishInstalls);
+
+    SK_LOGs0 ( __SK_SUBSYSTEM__, L"A plug-in install or update asks first or downloads: "
+                                 L"on Special K's init thread, after the boot stage's plug-ins load" );
+  }
 
   // Told so: a plug-in's init must not wait for another thread here
   for (auto& p : m.plugins)
@@ -953,14 +1032,7 @@ SK_PlugInManager_LoadStage (SK_PlugInStage stage)
   if (m.stage_done.load () >= static_cast <int> (stage))
     return;
 
-  // Install dialogs, downloads and the plug-ins' own start-up can take a while. The
-  //   game's D3D11 / DXGI calls wait for them: given up on, Special K's DXGI start-up
-  //   comes after the game's swap chain, and a game such as NieR:Automata stops drawing
-  struct boot_hold_s {
-    bool held;
-    explicit boot_hold_s (bool boot) : held (boot) { if (held) WriteRelease (&boot_stage_thread, static_cast <LONG> (GetCurrentThreadId ())); }
-            ~boot_hold_s (void)                    { if (held) WriteRelease (&boot_stage_thread, 0); }
-  } hold (stage == SK_PlugInStage::Boot);
+  boot_hold_s hold (stage == SK_PlugInStage::Boot);
 
   std::scoped_lock lock (m.lock);
 
