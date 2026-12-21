@@ -634,7 +634,7 @@ extern void BasicInit (void);
              init_fn ();
 
   // Plug-ins (plugin.json) that patch start-up code: loaded by SK_StartupCore (installs that
-  //   ask or download ran just above, in init_fns), unless a plug-in was checked after a
+  //   ask or download wait for the game's first frame), unless a plug-in was checked after a
   //   crash or a game update, which this stage does
   SK_PlugInManager_LoadStage (SK_PlugInStage::Boot);
 

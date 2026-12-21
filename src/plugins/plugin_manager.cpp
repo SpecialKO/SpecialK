@@ -48,6 +48,9 @@ namespace
     bool                            found = false;
     std::vector <SK_ManagedPlugIn>  plugins;
 
+    // Installs that ask or download, left while Special K's DLL started: for the late stage
+    bool                            installs_left = false;
+
     // The last stage loaded, -1 before the first: some stages are asked for often
     std::atomic <int>               stage_done = -1;
 
@@ -881,20 +884,17 @@ SK_PlugInManager_SetReloadOnRebuild (bool reload)
   ini->write ();
 }
 
-// plugin_mgr->init_fns, on Special K's init thread (SK_InitCore, before its boot stage ends),
-//   when SK_PlugInManager_LoadBootAtStartup left installs that ask or download: windows
-//     show and threads run there, before Special K's DXGI start-up (the game does not wait
-//       for them). A plug-in installed here loads at its stage (a boot-stage one when
-//         the boot stage ends, right after this); one that runs already keeps running, from
-//           its copy, and its new files load when the game starts again
+// At the game's first frame, before the late stage's plug-ins load (SK_FrameCallback, on the
+//   thread that presents it, for every graphics API): the installs SK_PlugInManager_LoadBootAtStartup
+//     left, as they ask or download. Special K's hooks are in by then, so nothing in the game's
+//       start-up waits for them; the game's frame does, while a dialog is open. A plug-in installed
+//         here loads now if it is a late-stage one; one of an earlier stage, and an update to one
+//           that runs (from its copy), load when the game starts again (next_start: added to the
+//             list once the late stage's plug-ins are loaded)
 static void
-SK_PlugInManager_FinishInstalls (void)
+SK_PlugInManager_FinishInstalls (manager_s& m, std::vector <SK_ManagedPlugIn>& next_start)
 {
-  auto& m = manager ();
-
-  std::scoped_lock lock (m.lock);
-
-  SK_LOGs0 (__SK_SUBSYSTEM__, L"Installs that ask or download, after the boot stage's plug-ins loaded...");
+  SK_LOGs0 (__SK_SUBSYSTEM__, L"Installs that ask or download, at the game's first frame...");
 
   SK_PlugInUpdate_BeforeFind ();
 
@@ -909,7 +909,7 @@ SK_PlugInManager_FinishInstalls (void)
 
     if (known != m.plugins.end ())
     {
-      // Not loaded yet (a later stage): it loads from its files as they are now
+      // Not loaded yet (a late-stage one): it loads from its files as they are now
       if (known->status == SK_PlugInStatus::NotLoaded && p.status == SK_PlugInStatus::NotLoaded)
         *known = p;
 
@@ -935,8 +935,17 @@ SK_PlugInManager_FinishInstalls (void)
       }
     }
 
-    log_found (p);
+    // Its stage has passed
+    if (p.status == SK_PlugInStatus::NotLoaded && p.stage < SK_PlugInStage::Late)
+    {
+      p.detail = L"Loads the next time the game starts";
 
+      log_found (p);
+      next_start.push_back (std::move (p));
+      continue;
+    }
+
+    log_found (p);
     m.plugins.push_back (std::move (p));
   }
 }
@@ -948,10 +957,10 @@ SK_PlugInManager_FinishInstalls (void)
 // This runs under the loader lock: no window can show (a task dialog returns at once, as
 //   if declined) and no thread can run. Signed updates install first, on this thread: they
 //     ask nothing. What asks or downloads (a dropped package or pointer, an unsigned update,
-//       a new signing key's notice) is left to SK_PlugInManager_FinishInstalls, an init_fns
-//         callback on Special K's init thread. The check after a crash or a game update must
-//           come before its plug-in loads and downloads fixes: then nothing loads here, and the
-//             boot stage on Special K's init thread finds and loads every plug-in, as before
+//       a new signing key's notice) is left to SK_PlugInManager_FinishInstalls, at the game's
+//         first frame. The check after a crash or a game update must come before its plug-in
+//           loads and downloads fixes: then nothing loads here, and the boot stage on Special
+//             K's init thread finds and loads every plug-in, as before
 void
 SK_PlugInManager_LoadBootAtStartup (void)
 {
@@ -982,10 +991,10 @@ SK_PlugInManager_LoadBootAtStartup (void)
 
   if (left)
   {
-    plugin_mgr->init_fns.insert (SK_PlugInManager_FinishInstalls);
+    m.installs_left = true;
 
     SK_LOGs0 ( __SK_SUBSYSTEM__, L"A plug-in install or update asks first or downloads: "
-                                 L"on Special K's init thread, after the boot stage's plug-ins load" );
+                                 L"at the game's first frame, before the late stage's plug-ins load" );
   }
 
   // Told so: a plug-in's init must not wait for another thread here
@@ -1044,11 +1053,19 @@ SK_PlugInManager_LoadStage (SK_PlugInStage stage)
     }
   }
 
+  std::vector <SK_ManagedPlugIn> next_start;
+
+  if (stage == SK_PlugInStage::Late && std::exchange (m.installs_left, false))
+    SK_PlugInManager_FinishInstalls (m, next_start);
+
   for (auto& p : m.plugins)
   {
     if (p.status == SK_PlugInStatus::NotLoaded && p.stage <= stage)
       load (p);
   }
+
+  for (auto& p : next_start)
+    m.plugins.push_back (std::move (p));
 
   // After the first frame: what loaded works with this game executable, and the
   //   background update check starts

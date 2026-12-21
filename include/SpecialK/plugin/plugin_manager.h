@@ -109,9 +109,9 @@ struct SK_ManagedPlugIn {
 void SK_PlugInManager_LoadStage   (SK_PlugInStage stage);
 // While Special K's DLL starts (SK_StartupCore, under the loader lock, before the
 //   game's code runs): installs signed updates, finds the plug-ins and loads the boot
-//   stage's. Installs that ask or download wait for an init_fns callback on Special K's
-//   init thread. Loads nothing when a plug-in is checked after a crash or a game update:
-//   the boot stage does it all on Special K's init thread, as before
+//   stage's. Installs that ask or download wait for the game's first frame (the late
+//   stage). Loads nothing when a plug-in is checked after a crash or a game update: the
+//   boot stage does it all on Special K's init thread, as before
 void SK_PlugInManager_LoadBootAtStartup (void);
 // Calls every loaded plug-in's shutdown
 void SK_PlugInManager_Shutdown    (void);

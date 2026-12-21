@@ -923,6 +923,20 @@ namespace
     cfg.pButtons           = btns.data ();
     cfg.nDefaultButton     = btns.empty () ? 0 : btns.front ().nButtonID;
 
+    // Over the game's window: install questions come at its first frame. Not owned by it,
+    //   as disabling the game's window could wait for a thread that waits for this frame
+    cfg.pfCallback =
+      [](HWND hWnd, UINT uNotification, WPARAM, LPARAM, LONG_PTR) -> HRESULT
+      {
+        if (uNotification == TDN_CREATED)
+        {
+          SetWindowPos        (hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+          SetForegroundWindow (hWnd);
+        }
+
+        return S_OK;
+      };
+
     int button = 0;
 
     if (FAILED (SK_TaskDialogIndirect (&cfg, &button, nullptr, nullptr)))
