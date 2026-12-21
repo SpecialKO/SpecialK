@@ -1051,7 +1051,7 @@ SK_VK_CreateDevice (
   // VkPhysicalDeviceVulkan12Features may already be in the chain, in which
   //   case VkPhysicalDeviceTimelineSemaphoreFeatures must not be added.
   state.timeline =
-    timeline_support.timelineSemaphore                         &&
+    timeline_support.timelineSemaphore                          &&
     _EnableExtension (VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) &&
     _EnableFeature   (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
               offsetof (VkPhysicalDeviceVulkan12Features,          timelineSemaphore),
@@ -1060,7 +1060,7 @@ SK_VK_CreateDevice (
               offsetof (VkPhysicalDeviceTimelineSemaphoreFeatures, timelineSemaphore));
 
   state.present_id =
-    swapchain && present_id_support.presentId                  &&
+    swapchain && present_id_support.presentId                   &&
     _EnableExtension (VK_KHR_PRESENT_ID_EXTENSION_NAME)         &&
     _EnableFeature   (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
               offsetof (VkPhysicalDevicePresentIdFeaturesKHR, presentId),
@@ -1387,7 +1387,7 @@ static volatile uint64_t renderbatch_frame = 0;
 
 VkResult
 VKAPI_CALL
-SK_VK_BeginCommandBuffer(
+SK_VK_BeginCommandBuffer (
   VkCommandBuffer                 commandBuffer,
   const VkCommandBufferBeginInfo* pBeginInfo)
 {
@@ -1767,6 +1767,165 @@ SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
   return ret;
 }
 
+static VKAPI_ATTR VkBool32 VKAPI_CALL
+SK_VK_DebugUtilsMessengerCallback (
+        VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
+        VkDebugUtilsMessageTypeFlagsEXT        messageTypes,
+  const VkDebugUtilsMessengerCallbackDataEXT*  pCallbackData,
+        void*                                  pUserData )
+{
+  std::ignore = pUserData;
+
+  if (pCallbackData == nullptr)
+    return VK_FALSE;
+
+  const wchar_t* wszSeverity =
+    (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)   ? L"Error"   :
+    (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) ? L"Warning" :
+    (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT)    ? L"Info"    :
+    (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT) ? L"Verbose" :
+                                                                          L"Unknown";
+
+  wchar_t wszType [64] = { };
+
+  if (messageTypes & VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT)                wcscat (wszType, L"General|");
+  if (messageTypes & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT)             wcscat (wszType, L"Validation|");
+  if (messageTypes & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT)            wcscat (wszType, L"Performance|");
+  if (messageTypes & VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT) wcscat (wszType, L"DeviceAddress|");
+
+  if (size_t len = wcslen (wszType); len > 0)
+    wszType [len - 1] = L'\0';
+
+  SK_LOGs0 ( L"VkDebugMsg",
+             L"[%ws] [%ws] (%hs : %d) %hs",
+               wszSeverity, wszType,
+               pCallbackData->pMessageIdName != nullptr ?
+               pCallbackData->pMessageIdName            : "",
+               pCallbackData->messageIdNumber,
+               pCallbackData->pMessage       != nullptr ?
+               pCallbackData->pMessage                  : "" );
+
+  // Never abort the call that triggered the message
+  return VK_FALSE;
+}
+
+static VkDebugUtilsMessengerCreateInfoEXT
+SK_VK_GetDebugMessengerCreateInfo (void)
+{
+  VkDebugUtilsMessengerCreateInfoEXT ci = { };
+
+  ci.sType           = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+  ci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT    |
+                       VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+  ci.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT     |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT  |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+  ci.pfnUserCallback = SK_VK_DebugUtilsMessengerCallback;
+
+  return ci;
+}
+
+static void
+SK_VK_InstallDebugMessenger (VkInstance instance, const VkAllocationCallbacks* pAllocator)
+{
+  if (instance == VK_NULL_HANDLE || vkGetInstanceProcAddr_SK == nullptr)
+    return;
+
+  auto vkCreateDebugUtilsMessengerEXT_SK =
+    (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr_SK (
+                      instance, "vkCreateDebugUtilsMessengerEXT" );
+
+  if (vkCreateDebugUtilsMessengerEXT_SK == nullptr)
+  {
+    SK_LOGi0 (L"vkCreateDebugUtilsMessengerEXT unavailable; no Vulkan debug output.");
+    return;
+  }
+
+  const VkDebugUtilsMessengerCreateInfoEXT ci =
+    SK_VK_GetDebugMessengerCreateInfo ();
+
+  // Intentionally never destroyed (test code); one messenger per instance.
+  VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+  VkResult                 result    =
+    vkCreateDebugUtilsMessengerEXT_SK (instance, &ci, pAllocator, &messenger);
+
+  SK_LOGi0 ( L"vkCreateDebugUtilsMessengerEXT (...) on VkInstance %p: %d",
+               instance, result );
+}
+
+static constexpr const char* SK_VK_ValidationLayerName =
+  "VK_LAYER_KHRONOS_validation";
+
+static bool
+SK_VK_IsInstanceLayerAvailable (const char* szLayerName)
+{
+  if (vkGetInstanceProcAddr_SK == nullptr)
+    return false;
+
+  auto vkEnumerateInstanceLayerProperties_SK =
+    (PFN_vkEnumerateInstanceLayerProperties)vkGetInstanceProcAddr_SK (
+                      nullptr, "vkEnumerateInstanceLayerProperties" );
+
+  if (vkEnumerateInstanceLayerProperties_SK == nullptr)
+    return false;
+
+  uint32_t                           count = 0;
+  std::vector <VkLayerProperties>    props;
+
+  if (vkEnumerateInstanceLayerProperties_SK (&count, nullptr) != VK_SUCCESS)
+    return false;
+
+  props.resize (count);
+
+  if (vkEnumerateInstanceLayerProperties_SK (&count, props.data ()) != VK_SUCCESS)
+    return false;
+
+  props.resize (count);
+
+  return
+    std::any_of (props.cbegin (), props.cend (),
+      [&](const VkLayerProperties& prop)
+      { return strcmp (prop.layerName, szLayerName) == 0; });
+}
+
+// Configures VK_LAYER_KHRONOS_validation through VK_EXT_layer_settings (chained
+//   into VkInstanceCreateInfo::pNext). Setting storage is static because it must
+//   outlive the call to vkCreateInstance.
+static VkLayerSettingsCreateInfoEXT
+SK_VK_GetValidationLayerSettings (void)
+{
+  static const char*    report_flags [] = { "info", "warn", "perf", "error" };
+  static const VkBool32 vk_true         = VK_TRUE;
+  static const VkBool32 vk_false        = VK_FALSE;
+
+  static const VkLayerSettingEXT settings [] = {
+    // Report every message category (default is only "error, warn")
+    { SK_VK_ValidationLayerName, "report_flags",
+        VK_LAYER_SETTING_TYPE_STRING_EXT,
+          static_cast <uint32_t> (std::size (report_flags)), report_flags },
+
+    // Do not suppress repeated messages after duplicate_message_limit
+    //{ SK_VK_ValidationLayerName, "enable_message_limit",
+    //    VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &vk_false },
+
+    { SK_VK_ValidationLayerName, "validate_best_practices",
+        VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &vk_true },
+
+    { SK_VK_ValidationLayerName, "validate_best_practices_nvidia",
+        VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &vk_true },
+  };
+
+  VkLayerSettingsCreateInfoEXT ci = { };
+
+  ci.sType        = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT;
+  ci.settingCount = static_cast <uint32_t> (std::size (settings));
+  ci.pSettings    = settings;
+
+  return ci;
+}
+
 VkResult
 SK_VK_CreateInstance (
   const VkInstanceCreateInfo*  pCreateInfo,
@@ -1810,7 +1969,11 @@ SK_VK_CreateInstance (
   // SK disallows Fullscreen Exclusive with VK_EXT_full_screen_exclusive, which
   //   needs these instance extensions; add the ones the game did not enable.
   std::vector <const char*> extns;
-  bool                      can_fse = false;
+  std::vector <const char*> layers;
+  bool                      can_fse        = false;
+  bool                      debug_utils    = false;
+  bool                      validation     = false;
+  bool                      layer_settings = false;
 
   if (pCreateInfo != nullptr)
   {
@@ -1819,28 +1982,42 @@ SK_VK_CreateInstance (
       pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount
     );
 
-    std::vector <VkExtensionProperties> supported_props;
-    std::vector <const char*>           supported;
+    layers.assign (
+      pCreateInfo->ppEnabledLayerNames,
+      pCreateInfo->ppEnabledLayerNames + pCreateInfo->enabledLayerCount
+    );
 
     auto vkEnumerateInstanceExtensionProperties_SK =
       vkGetInstanceProcAddr_SK == nullptr ? nullptr :
       (PFN_vkEnumerateInstanceExtensionProperties)vkGetInstanceProcAddr_SK (
                         nullptr, "vkEnumerateInstanceExtensionProperties" );
 
-    uint32_t                                                                 count = 0;
-    if ( vkEnumerateInstanceExtensionProperties_SK != nullptr &&
-         vkEnumerateInstanceExtensionProperties_SK (nullptr, &count, nullptr) == VK_SUCCESS )
+    // pLayerName == nullptr: extensions from the implementation and implicit layers
+    auto _EnumerateExtensions = [&](const char* pLayerName)
     {
-      supported_props.resize (count);
+      std::vector <VkExtensionProperties> props;
+      uint32_t                            count = 0;
 
-      if (vkEnumerateInstanceExtensionProperties_SK (nullptr, &count, supported_props.data ()) == VK_SUCCESS)
+      if ( vkEnumerateInstanceExtensionProperties_SK != nullptr &&
+           vkEnumerateInstanceExtensionProperties_SK (pLayerName, &count, nullptr) == VK_SUCCESS )
       {
-        supported_props.resize (count);
+        props.resize (count);
 
-        for ( const auto& prop : supported_props )
-          supported.push_back (prop.extensionName);
+        if (vkEnumerateInstanceExtensionProperties_SK (pLayerName, &count, props.data ()) == VK_SUCCESS)
+          props.resize (count);
+        else
+          props.clear ();
       }
-    }
+
+      return props;
+    };
+
+    std::vector <VkExtensionProperties> supported_props =
+      _EnumerateExtensions (nullptr);
+    std::vector <const char*>           supported;
+
+    for ( const auto& prop : supported_props )
+      supported.push_back (prop.extensionName);
 
     auto _EnableExtension = [&](const char* name) -> bool
     {
@@ -1862,17 +2039,83 @@ SK_VK_CreateInstance (
       _HasName (extns, VK_KHR_SURFACE_EXTENSION_NAME) &&
       ( VK_API_VERSION_MAJOR (api_version) > 1 || VK_API_VERSION_MINOR (api_version) >= 1 ||
         _EnableExtension (VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) ) &&
-      _EnableExtension (VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+        _EnableExtension (VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+
+    // Reuse the OpenGL debug output config for Vulkan
+    if (config.render.gl.debug.enable)
+    {
+      debug_utils =
+        _EnableExtension (VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+
+      if (! debug_utils)
+        SK_LOGi0 (L"VK_EXT_debug_utils is not supported; no Vulkan debug output.");
+
+      validation =
+        _HasName (layers, SK_VK_ValidationLayerName) ||
+        SK_VK_IsInstanceLayerAvailable (SK_VK_ValidationLayerName);
+
+      if (validation)
+      {
+        if (! _HasName (layers, SK_VK_ValidationLayerName))
+          layers.push_back (SK_VK_ValidationLayerName);
+
+        // VK_EXT_layer_settings is implemented by the validation layer itself,
+        //   so it is listed among the layer's extensions, not the loader's.
+        std::vector <VkExtensionProperties> layer_props =
+          _EnumerateExtensions (SK_VK_ValidationLayerName);
+
+        layer_settings =
+          std::any_of (layer_props.cbegin (), layer_props.cend (),
+            [](const VkExtensionProperties& prop)
+            { return strcmp (prop.extensionName, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME) == 0; });
+
+        if (layer_settings && ! _HasName (extns, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME))
+          extns.push_back (VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+
+        SK_LOGi0 ( L"Enabling %hs (VK_EXT_layer_settings: %ws)",
+                     SK_VK_ValidationLayerName,
+                     layer_settings ? L"supported" : L"unsupported, using layer defaults" );
+      }
+
+      else
+        SK_LOGi0 (L"%hs is not installed; no Vulkan validation.", SK_VK_ValidationLayerName);
+    }
   }
 
   VkResult result = VK_ERROR_INITIALIZATION_FAILED;
 
-  if (can_fse && extns.size () != pCreateInfo->enabledExtensionCount)
+  // Chained into pNext so that messages emitted during vkCreateInstance and
+  //   vkDestroyInstance are also captured.
+  VkDebugUtilsMessengerCreateInfoEXT debug_ci =
+    SK_VK_GetDebugMessengerCreateInfo ();
+  VkLayerSettingsCreateInfoEXT       settings_ci =
+    SK_VK_GetValidationLayerSettings  ();
+
+  const bool modified =
+    pCreateInfo != nullptr &&
+    ( extns.size  () != pCreateInfo->enabledExtensionCount ||
+      layers.size () != pCreateInfo->enabledLayerCount     || debug_utils );
+
+  if (modified)
   {
     VkInstanceCreateInfo _CreateInfo = *pCreateInfo;
 
-    _CreateInfo.ppEnabledExtensionNames =                         extns.data ();
-    _CreateInfo.enabledExtensionCount   = static_cast <uint32_t> (extns.size ());
+    _CreateInfo.ppEnabledExtensionNames =                         extns.data  ();
+    _CreateInfo.enabledExtensionCount   = static_cast <uint32_t> (extns.size  ());
+    _CreateInfo.ppEnabledLayerNames     =                         layers.data ();
+    _CreateInfo.enabledLayerCount       = static_cast <uint32_t> (layers.size ());
+
+    if (layer_settings)
+    {
+      settings_ci.pNext = _CreateInfo.pNext;
+      _CreateInfo.pNext = &settings_ci;
+    }
+
+    if (debug_utils)
+    {
+      debug_ci.pNext    = _CreateInfo.pNext;
+      _CreateInfo.pNext = &debug_ci;
+    }
 
     result =
       vkCreateInstance_Original (&_CreateInfo, pAllocator, pInstance);
@@ -1880,10 +2123,11 @@ SK_VK_CreateInstance (
     if (VK_SUCCESS != result)
     {
       SK_LOGi0 (
-        L"vkCreateInstance (...) failed with SK's extensions (%d), retrying with "
-        L"the game's create info...", result );
+        L"vkCreateInstance (...) failed with SK's layers/extensions (%d), "
+        L"retrying with the game's create info...", result );
 
-      can_fse = false;
+      can_fse     = false;
+      debug_utils = false;
     }
   }
 
@@ -1895,6 +2139,9 @@ SK_VK_CreateInstance (
 
   if (VK_SUCCESS == result)
     SK_VK_InstanceSupportsFSE = can_fse;
+
+  if (VK_SUCCESS == result && debug_utils && pInstance != nullptr)
+    SK_VK_InstallDebugMessenger (*pInstance, pAllocator);
 
   if (VK_SUCCESS == result && pInstance != nullptr)
   {
