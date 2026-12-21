@@ -633,7 +633,8 @@ extern void BasicInit (void);
   for (auto& init_fn : plugin_mgr->init_fns)
              init_fn ();
 
-  // Plug-ins (plugin.json) that patch start-up code
+  // Plug-ins (plugin.json) that patch start-up code: loaded by SK_StartupCore, unless an
+  //   install or a recovery check was due, which this stage does (with its dialogs)
   SK_PlugInManager_LoadStage (SK_PlugInStage::Boot);
 
   // Legacy plugin init for plugins that do not register a callback fn
@@ -2347,6 +2348,11 @@ SK_StartupCore (const wchar_t* backend, void* callback)
 
 #ifndef _THREADED_BASIC_INIT
     BasicInit ();
+
+    // Plug-ins (plugin.json) of the boot stage, with the config loaded and Special K's
+    //   own hooks in, before the game's code runs; SK_InitCore's boot stage finishes
+    if (! SK_IsRunDLLInvocation () && SK_GetCurrentGameID () != SK_GAME_ID::Launcher)
+      SK_PlugInManager_LoadBootAtStartup ();
 
     if ((! config.compatibility.init_on_separate_thread) ||
            config.compatibility.init_sync_for_streamline)// ||

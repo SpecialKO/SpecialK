@@ -892,6 +892,54 @@ SK_PlugInManager_WaitForBootStage (void)
     SK_Sleep (10);
 }
 
+// The boot stage's plug-ins load here, before the game's code runs: their start-up
+//   patches are in before the game gets there, and Special K's init thread no longer
+//     spends their start-up time before its DXGI start-up while the game runs on.
+//
+// This runs under the loader lock: nothing here waits for another thread or shows a
+//   window. What does (installing a dropped package or a staged update, the check
+//     after a crash or a game update) is left to the boot stage on Special K's init
+//       thread, which then finds and loads every plug-in as before. With nothing left
+//         to do, that stage only ends
+void
+SK_PlugInManager_LoadBootAtStartup (void)
+{
+  auto& m = manager ();
+
+  std::scoped_lock lock (m.lock);
+
+  if (m.found)
+    return;
+
+  if (SK_PlugInUpdate_InstallPending ())
+  {
+    SK_LOGs0 ( __SK_SUBSYSTEM__, L"A plug-in package or update waits to install: "
+                                 L"plug-ins load on Special K's init thread" );
+    return;
+  }
+
+  find_plugins (m);
+
+  if (SK_PlugInUpdate_RecoveryPending (m.plugins))
+  {
+    m.plugins.clear ();
+
+    SK_LOGs0 ( __SK_SUBSYSTEM__, L"A plug-in is checked after a crash or a game update: "
+                                 L"plug-ins are found again and load on Special K's init thread" );
+    return;
+  }
+
+  m.found = true;
+
+  SK_GetCommandProcessor ()->AddCommand ("PlugIn.Reload", new SK_PlugInReloadCmd ());
+
+  for (auto& p : m.plugins)
+  {
+    if (p.status == SK_PlugInStatus::NotLoaded && p.stage <= SK_PlugInStage::Boot)
+      load (p);
+  }
+}
+
 void
 SK_PlugInManager_LoadStage (SK_PlugInStage stage)
 {

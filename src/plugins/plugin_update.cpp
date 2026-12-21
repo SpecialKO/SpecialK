@@ -551,6 +551,23 @@ namespace
     return SK_FormatStringW (L"Game.%08x", crc32c (0, exe.data (), exe.size () * sizeof (wchar_t)));
   }
 
+  // What the recovery check looks at: the plug-in's last start in this game drew no
+  //   frame (its crash marker is still set), or the game executable changed since
+  bool recovery_flagged ( const state_s& st, const std::wstring& game, const std::wstring& fingerprint,
+                          bool* crashed = nullptr )
+  {
+    wchar_t last [256] = { };
+    GetPrivateProfileStringW (game.c_str (), L"Fingerprint", L"", last, 256, st.games_ini ().c_str ());
+
+    const bool crash =
+      GetPrivateProfileIntW (game.c_str (), L"Starting", 0, st.games_ini ().c_str ()) != 0;
+
+    if (crashed != nullptr)
+       *crashed = crash;
+
+    return crash || (last [0] != L'\0' && fingerprint != last);
+  }
+
   int installed_build (const SK_ManagedPlugIn& p, const state_s& st)
   {
     const std::wstring build = st.get (L"Version.Local", L"InstalledBuild");
@@ -1386,50 +1403,123 @@ SK_PlugInUpdate_GameFingerprint (void)
   return fp;
 }
 
+namespace
+{
+  fs::path staged_root (void)
+  {
+    return fs::path (sk_root ()) / LR"(Version\PlugIns)";
+  }
+
+  // Dropped .skplugin files: the game's folder and config folder install for this
+  //   game (and are remembered by hash in the game's profile); the inbox, where SKIF
+  //   puts a package opened from Explorer, per the plug-in's scope. Each file once,
+  //   with whether it came from the inbox
+  std::vector <std::pair <fs::path, bool>> dropped_files (void)
+  {
+    std::error_code ec;
+
+    const std::pair <fs::path, bool> places [] = {
+      { fs::path (SK_GetHostPath   ()),                 false },
+      { fs::path (SK_GetConfigPath ()),                 false },
+      { fs::path (sk_root ()) / LR"(PlugIns\Inbox)",    true  }
+    };
+
+    std::vector <std::pair <fs::path, bool>> files;
+
+    for (const auto& [folder, inbox] : places)
+    {
+      for (const auto& entry : fs::directory_iterator (folder, ec))
+      {
+        if (! entry.is_regular_file (ec) || _wcsicmp (entry.path ().extension ().c_str (), L".skplugin") != 0)
+          continue;
+
+        const fs::path file = fs::weakly_canonical (entry.path (), ec);
+
+        if (std::find_if (files.begin (), files.end (), [&] (const auto& f) { return f.first == file; }) != files.end ())
+          continue;
+
+        files.emplace_back (file, inbox);
+      }
+    }
+
+    return files;
+  }
+
+  fs::path processed_ini (void)
+  {
+    return fs::path (SK_GetConfigPath ()) / L"skplugin.ini";
+  }
+}
+
 void
 SK_PlugInUpdate_BeforeFind (void)
 {
   // Staged updates
   std::error_code ec;
 
-  const fs::path root = fs::path (sk_root ()) / LR"(Version\PlugIns)";
-
-  for (const auto& entry : fs::directory_iterator (root, ec))
+  for (const auto& entry : fs::directory_iterator (staged_root (), ec))
   {
     if (entry.is_directory (ec))
       apply_staged (entry.path ());
   }
 
-  // Dropped .skplugin files: the game's folder and config folder install for this
-  //   game (and are remembered by hash in the game's profile); the inbox, where SKIF
-  //   puts a package opened from Explorer, per the plug-in's scope
-  const fs::path processed = fs::path (SK_GetConfigPath ()) / L"skplugin.ini";
+  const fs::path processed = processed_ini ();
 
-  const std::pair <fs::path, bool> places [] = {
-    { fs::path (SK_GetHostPath   ()),                 false },
-    { fs::path (SK_GetConfigPath ()),                 false },
-    { fs::path (sk_root ()) / LR"(PlugIns\Inbox)",    true  }
-  };
+  for (const auto& [file, inbox] : dropped_files ())
+    install_drop (file, inbox, processed);
+}
 
-  std::vector <fs::path> seen;
+bool
+SK_PlugInUpdate_InstallPending (void)
+{
+  std::error_code ec;
 
-  for (const auto& [folder, inbox] : places)
+  for (const auto& entry : fs::directory_iterator (staged_root (), ec))
   {
-    for (const auto& entry : fs::directory_iterator (folder, ec))
-    {
-      if (! entry.is_regular_file (ec) || _wcsicmp (entry.path ().extension ().c_str (), L".skplugin") != 0)
-        continue;
-
-      const fs::path file = fs::weakly_canonical (entry.path (), ec);
-
-      if (std::find (seen.begin (), seen.end (), file) != seen.end ())
-        continue;
-
-      seen.push_back (file);
-
-      install_drop (file, inbox, processed);
-    }
+    if (entry.is_directory (ec) && ! state_s { entry.path () }.get (L"Staged", L"Archive").empty ())
+      return true;
   }
+
+  const fs::path processed = processed_ini ();
+
+  for (const auto& [file, inbox] : dropped_files ())
+  {
+    // A package in the inbox stays there while it is for another game: what it is for
+    //   is only known once it is unpacked, which install_drop does
+    if (inbox)
+      return true;
+
+    std::string data;
+
+    if (! read_bytes (file, data) || data.empty ())
+      continue; // install_drop skips it too
+
+    uint8_t hash [32];
+    sha256 (data.data (), data.size (), hash);
+
+    if (! already_processed (processed, to_hex (hash, 32)))
+      return true;
+  }
+
+  return false;
+}
+
+bool
+SK_PlugInUpdate_RecoveryPending (const std::vector <SK_ManagedPlugIn>& plugins)
+{
+  const std::wstring fingerprint = SK_PlugInUpdate_GameFingerprint ();
+  const std::wstring game        = game_key ();
+
+  for (const auto& p : plugins)
+  {
+    if (p.status != SK_PlugInStatus::NotLoaded || p.kind == SK_PlugInFolder::Development)
+      continue;
+
+    if (recovery_flagged (state_for (p), game, fingerprint))
+      return true;
+  }
+
+  return false;
 }
 
 bool
@@ -1470,17 +1560,10 @@ SK_PlugInUpdate_RecoveryCheck (std::vector <SK_ManagedPlugIn>& plugins)
     if (p.status != SK_PlugInStatus::NotLoaded || p.kind == SK_PlugInFolder::Development)
       continue;
 
-    const state_s      st   = state_for (p);
-    const std::wstring last = [&] {
-      wchar_t buf [256] = { };
-      GetPrivateProfileStringW (game.c_str (), L"Fingerprint", L"", buf, 256, st.games_ini ().c_str ());
-      return std::wstring (buf);
-    } ();
+    const state_s st      = state_for (p);
+    bool          crashed = false;
 
-    const bool crashed =
-      GetPrivateProfileIntW (game.c_str (), L"Starting", 0, st.games_ini ().c_str ()) != 0;
-
-    if (crashed || (! last.empty () && last != fingerprint))
+    if (recovery_flagged (st, game, fingerprint, &crashed))
     {
       auto f     = std::make_shared <flagged_s> ();
       f->p       = &p;

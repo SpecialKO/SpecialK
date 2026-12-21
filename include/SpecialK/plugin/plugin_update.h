@@ -46,6 +46,12 @@ void SK_PlugInUpdate_BeforeFind   (void);
 //   install fixes (then returns true: find the plug-ins again) or hold plug-ins back
 bool SK_PlugInUpdate_RecoveryCheck (std::vector <SK_ManagedPlugIn>& plugins);
 
+// Whether the two above have work (they may ask, download or wait for a thread), with
+//   no dialog, download or thread: an update staged, a dropped .skplugin file not
+//   handled yet, a plug-in to check after a crash or a game update
+bool SK_PlugInUpdate_InstallPending  (void);
+bool SK_PlugInUpdate_RecoveryPending (const std::vector <SK_ManagedPlugIn>& plugins);
+
 // Crash marker: set before a plug-in's init, cleared once a frame was drawn with it
 void SK_PlugInUpdate_MarkStarting (const SK_ManagedPlugIn& p);
 void SK_PlugInUpdate_MarkWorking  (const SK_ManagedPlugIn& p);
