@@ -3902,6 +3902,9 @@
     <ClCompile Include="src\input\keyboard.cpp">
       <Filter>Source Files\Backends\Input\Win32</Filter>
     </ClCompile>
+    <ClCompile Include="src\input\core_window.cpp">
+      <Filter>Source Files\Backends\Input\Win32</Filter>
+    </ClCompile>
     <ClCompile Include="src\input\cursor.cpp">
       <Filter>Source Files\Backends\Input\Win32</Filter>
     </ClCompile>

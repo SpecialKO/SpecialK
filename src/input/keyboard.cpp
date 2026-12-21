@@ -29,6 +29,7 @@
 #define __SK_SUBSYSTEM__ L"Input Mgr."
 
 #include <SpecialK/control_panel/platform.h>
+#include <SpecialK/input/core_window.h>
 #include <ReShade/reshade.hpp>
 
 bool
@@ -409,6 +410,10 @@ SHORT
 WINAPI
 SK_GetAsyncKeyState (int vKey) noexcept
 {
+  // The real API always reports keys as up in UWP games
+  if (SK_CoreWindow_IsInputSource ())
+    return SK_CoreWindow_GetKeyState (vKey);
+
   if (GetAsyncKeyState_Original != nullptr)
     return GetAsyncKeyState_Original (vKey);
 
