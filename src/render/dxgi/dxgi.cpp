@@ -8970,6 +8970,14 @@ WINAPI CreateDXGIFactory2 (UINT     Flags,
             WaitForInitDXGI ();
   }
 
+  // The imports are set at the start of the DXGI start-up: while another thread runs it, wait
+  //   until it has hooked D3D11CreateDevice (a game's next call)
+  else if (! initializing_dxgi)
+  {
+    extern void SK_DXGI_WaitForBoot (void);
+                SK_DXGI_WaitForBoot ();
+  }
+
   if (! silence)
   {
     WaitForInitDXGI ();

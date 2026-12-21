@@ -423,6 +423,46 @@ SK_BootDDraw (void)
 //  DXGI (D3D10+)
 //
 //////////////////////////////////////////////////////////////////////////
+// DXGI start-up: 0 not begun, 1 running (SK_HookDXGI), 2 done (D3D11CreateDevice hooked)
+static volatile LONG __SK_DXGI_Booted = FALSE;
+
+// While another thread runs Special K's DXGI start-up, waits until it is done.  Its imports
+//   (CreateDXGIFactory2_Import) are set at its start, ~13 ms before D3D11CreateDevice is hooked: a
+//     game thread let through on them alone can make its D3D11 device unhooked (NieR:Automata then
+//       fails with "Graphic::Startup() FAILED", 2026-12-21).  Bounded, in case that thread waits on
+//         something this one holds (the loader lock)
+void
+SK_DXGI_WaitForBoot (void)
+{
+  if (ReadAcquire (&__SK_DXGI_Booted) != 1)
+    return;
+
+  SK_TLS *pTLS =
+    SK_TLS_Bottom ();
+
+  // The thread running it (its own factory calls)
+  if (pTLS != nullptr && pTLS->render->d3d11->ctx_init_thread)
+    return;
+
+  const DWORD dwStart =
+    SK_timeGetTime ();
+
+  while (ReadAcquire (&__SK_DXGI_Booted) == 1)
+  {
+    if (SK_timeGetTime () - dwStart > 2000UL)
+    {
+      SK_LOGi0 (L"DXGI start-up on another thread has taken 2 s; this thread goes on (tid=%x)",
+                  GetCurrentThreadId ());
+      return;
+    }
+
+    SK_Sleep (1);
+  }
+
+  SK_LOGi0 ( L"Waited %lu ms for the DXGI start-up on another thread (tid=%x)",
+               SK_timeGetTime () - dwStart, GetCurrentThreadId () );
+}
+
 void
 SK_BootDXGI (void)
 {
@@ -455,7 +495,7 @@ SK_BootDXGI (void)
           config.apis.dxgi.d3d12.hook ))
     return;
 
-  static volatile LONG __booted = FALSE;
+  volatile LONG& __booted = __SK_DXGI_Booted;
 
   if (InterlockedCompareExchangeAcquire (&__booted, TRUE, FALSE) == FALSE)
   {
