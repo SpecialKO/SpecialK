@@ -532,7 +532,7 @@ namespace
       LoadLibraryExW (shadow.c_str (), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
   }
 
-  void load (SK_ManagedPlugIn& p)
+  void load (SK_ManagedPlugIn& p, uint32_t flags = SK_PLUGIN_INIT_BOOT)
   {
     std::wstring folder = p.folder;
 
@@ -572,7 +572,7 @@ namespace
     //   plug-in for the recovery check
     SK_PlugInUpdate_MarkStarting (p);
 
-    if (! SK_PlugInAPI_InitModule (hModule, SK_PLUGIN_INIT_BOOT))
+    if (! SK_PlugInAPI_InitModule (hModule, flags))
     {
       p.hModule = nullptr;
       p.status  = SK_PlugInStatus::Failed;
@@ -933,10 +933,11 @@ SK_PlugInManager_LoadBootAtStartup (void)
 
   SK_GetCommandProcessor ()->AddCommand ("PlugIn.Reload", new SK_PlugInReloadCmd ());
 
+  // Told so: a plug-in's init must not wait for another thread here
   for (auto& p : m.plugins)
   {
     if (p.status == SK_PlugInStatus::NotLoaded && p.stage <= SK_PlugInStage::Boot)
-      load (p);
+      load (p, SK_PLUGIN_INIT_BOOT | SK_PLUGIN_INIT_LOADER_LOCK);
   }
 }
 
