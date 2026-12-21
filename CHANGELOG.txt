@@ -1,4 +1,10 @@
-﻿26.12.20
+﻿26.12.21
+========
+ + Added Vulkan debug output, tied to the OpenGL debug output config setting.
+ + Force-enable Reflex framerate limiter in Vulkan on fixed-refresh displays if
+     VSYNC and Low Latency mode are set; otherwise Vulkan Reflex does nothing.
+
+26.12.20
 ========
  + Correct recent change that prevented SK from preventing Fullscreen Exclusive
      in Vulkan games.

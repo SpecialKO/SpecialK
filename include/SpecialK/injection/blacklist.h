@@ -341,6 +341,8 @@ static constexpr constexpr_module_s::list_type __blacklist = {
   // DLSS OTA updates
   L"ngx_update.exe",
 
+  L"claude.exe",
+
   // Original Xbox Emulator (Microsoft Store) ... menu?
   L"emumenu.exe"
 };
