@@ -272,7 +272,7 @@ with its status, folder kind, version and details, and has the on / off switch.
 
 | Stage | When |
 |---|---|
-| `boot` | During Special K's start-up, before the game creates its window or swap chain. For plug-ins that patch the game's start-up code. The game's D3D11 / DXGI start-up waits for the boot stage, so long work there does not let the game create its swap chain before Special K's DXGI start-up. |
+| `boot` | During Special K's start-up, before the game creates its window or swap chain. For plug-ins that patch the game's start-up code. It runs on Special K's init thread, before Special K's DXGI start-up, and the game does not wait for it: keep it short, as long work there can let the game create its device and swap chain first. |
 | `early` | With the `When=PlugIn` imports: render and input hooks are in, the first frame has not been drawn. |
 | `late` | At the game's first Present. |
 
