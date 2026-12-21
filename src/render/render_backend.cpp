@@ -5688,8 +5688,54 @@ sizeof (output_s));
       //
       SK_HDR_UpdateMaxLuminanceForActiveDisplay (true);
 
-      if ((! isHDRCapable ()) && ( __SK_HDR_16BitSwap ||
-                                   __SK_HDR_10BitSwap ))
+      //
+      // A swap chain presenting HDR (Special K's, or the game's own) on a display that is not in
+      //   HDR turns the display's HDR on. Not when the display was seen in HDR and then lost it,
+      //     though: the user turned HDR off in Windows (Settings, Win + Alt + B), and it should
+      //       not come straight back on. It may again once the swap chain stops presenting HDR
+      //         and starts again, the display is in HDR again, or the window is on another one.
+      //
+      static struct {
+        LUID adapterId     = { };
+        UINT targetId      =   0;
+        bool hdr           = false; // The display was in HDR when last seen
+        bool hdr_swapchain = false; // The swap chain presented HDR when last seen
+        bool turned_off    = false; // The display's HDR was turned off since
+      } last_seen;
+
+      const bool hdr_display   = pOutput->hdr.enabled;
+      const bool hdr_swapchain = ( __SK_HDR_16BitSwap ||
+                                   __SK_HDR_10BitSwap );
+
+      if ( last_seen.targetId           != pOutput->vidpn.targetInfo.id                 ||
+           last_seen.adapterId.LowPart  != pOutput->vidpn.targetInfo.adapterId.LowPart  ||
+           last_seen.adapterId.HighPart != pOutput->vidpn.targetInfo.adapterId.HighPart )
+      {
+        last_seen           = { };
+        last_seen.adapterId = pOutput->vidpn.targetInfo.adapterId;
+        last_seen.targetId  = pOutput->vidpn.targetInfo.id;
+      }
+
+      if (last_seen.hdr && (! hdr_display))
+      {
+        last_seen.turned_off = true;
+
+        if (hdr_swapchain)
+        {
+          SK_LOGi0 ( L"HDR was turned off on %ws while the swap chain presents HDR; "
+                     L"leaving it off", pOutput->name );
+        }
+      }
+
+      else if (hdr_display || (hdr_swapchain && (! last_seen.hdr_swapchain)))
+      {
+        last_seen.turned_off = false;
+      }
+
+      last_seen.hdr           = hdr_display;
+      last_seen.hdr_swapchain = hdr_swapchain;
+
+      if ((! isHDRCapable ()) && hdr_swapchain && (! last_seen.turned_off))
       {
         SK_Display_EnableHDR (pOutput);
 
