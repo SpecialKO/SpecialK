@@ -113,9 +113,6 @@ void SK_PlugInManager_LoadStage   (SK_PlugInStage stage);
 //   init thread. Loads nothing when a plug-in is checked after a crash or a game update:
 //   the boot stage does it all on Special K's init thread, as before
 void SK_PlugInManager_LoadBootAtStartup (void);
-// While the boot stage runs (install dialogs, downloads, plug-in start-up), other
-//   threads that call this wait for it to finish
-void SK_PlugInManager_WaitForBootStage (void);
 // Calls every loaded plug-in's shutdown
 void SK_PlugInManager_Shutdown    (void);
 

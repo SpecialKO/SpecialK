@@ -881,37 +881,10 @@ SK_PlugInManager_SetReloadOnRebuild (bool reload)
   ini->write ();
 }
 
-// The thread running the boot stage, while it runs (0 otherwise)
-static volatile LONG boot_stage_thread = 0;
-
-// Install dialogs, downloads and the plug-ins' own start-up can take a while. The game's
-//   D3D11 / DXGI calls wait for them: given up on, Special K's DXGI start-up comes after
-//     the game's swap chain, and a game such as NieR:Automata stops drawing
-struct boot_hold_s {
-  bool held;
-  explicit boot_hold_s (bool boot) : held (boot) { if (held) WriteRelease (&boot_stage_thread, static_cast <LONG> (GetCurrentThreadId ())); }
-          ~boot_hold_s (void)                    { if (held) WriteRelease (&boot_stage_thread, 0); }
-};
-
-void
-SK_PlugInManager_WaitForBootStage (void)
-{
-  const LONG tid =
-    ReadAcquire (&boot_stage_thread);
-
-  if (tid == 0 || tid == static_cast <LONG> (GetCurrentThreadId ()))
-    return;
-
-  SK_LOGs0 (__SK_SUBSYSTEM__, L"Graphics start-up waits for the boot stage (tid=%x)", GetCurrentThreadId ());
-
-  while (ReadAcquire (&boot_stage_thread) != 0)
-    SK_Sleep (10);
-}
-
 // plugin_mgr->init_fns, on Special K's init thread (SK_InitCore, before its boot stage ends),
 //   when SK_PlugInManager_LoadBootAtStartup left installs that ask or download: windows
-//     show and threads run there. The game's D3D11 / DXGI start-up waits for them, as for
-//       the boot stage. A plug-in installed here loads at its stage (a boot-stage one when
+//     show and threads run there, before Special K's DXGI start-up (the game does not wait
+//       for them). A plug-in installed here loads at its stage (a boot-stage one when
 //         the boot stage ends, right after this); one that runs already keeps running, from
 //           its copy, and its new files load when the game starts again
 static void
@@ -919,7 +892,6 @@ SK_PlugInManager_FinishInstalls (void)
 {
   auto& m = manager ();
 
-  boot_hold_s      hold (true);
   std::scoped_lock lock (m.lock);
 
   SK_LOGs0 (__SK_SUBSYSTEM__, L"Installs that ask or download, after the boot stage's plug-ins loaded...");
@@ -1031,8 +1003,6 @@ SK_PlugInManager_LoadStage (SK_PlugInStage stage)
 
   if (m.stage_done.load () >= static_cast <int> (stage))
     return;
-
-  boot_hold_s hold (stage == SK_PlugInStage::Boot);
 
   std::scoped_lock lock (m.lock);
 
