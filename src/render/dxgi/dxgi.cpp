@@ -595,8 +595,10 @@ bool WaitForInitDXGI (DWORD dwTimeout)
 
 DWORD __stdcall HookDXGI (LPVOID user);
 
+// Bump the required D3D header versions up to avoid this hack
 #define D3D_FEATURE_LEVEL_12_0 (D3D_FEATURE_LEVEL)0xc000
 #define D3D_FEATURE_LEVEL_12_1 (D3D_FEATURE_LEVEL)0xc100
+#define D3D_FEATURE_LEVEL_12_2 (D3D_FEATURE_LEVEL)0xc200
 
 const char*
 SK_DXGI_DescribeScalingMode (DXGI_MODE_SCALING mode) noexcept
@@ -739,6 +741,9 @@ SK_DXGI_FeatureLevelsToStr (       int    FeatureLevels,
       break;
     case D3D_FEATURE_LEVEL_12_1:
       out += " 12_1";
+      break;
+    case D3D_FEATURE_LEVEL_12_2:
+      out += " 12_2";
       break;
     default:
       out +=
