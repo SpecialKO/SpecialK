@@ -2115,7 +2115,26 @@ SK_Reflex_CalculateSleepMinIntervalForVulkan (bool bLowLatency)
     
     // Set VRR framerate limit accordingly
     reflex_interval =
-      static_cast <UINT> (round (1000000.0 / dReflexFPS));
+      static_cast <UINT> (round (1000000.0 / dReflexFPS)) - 1;
+  }
+
+  // Reflex Low Latency mode does basically nothing without a framerate limit,
+  //   so on fixed-refresh displays have it apply one in Low Latency mode.
+  else if ( rb.present_interval > 0 && bLowLatency &&
+            display.signal.timing.vsync_freq.Denominator != 0 )
+  {
+    const double dRefresh =
+      ( ( static_cast <double> (display.signal.timing.vsync_freq.Numerator)     /
+          static_cast <double> (display.signal.timing.vsync_freq.Denominator) ) /
+          static_cast <double> (rb.present_interval) )
+
+        // If no framerate limit is enabled by SK, then slightly lower Reflex's
+        //   otherwise frame queuing will never end.
+        * (__target_fps_now <= 0.f ? 0.998 : 1.0);
+
+    // Set fixed-refresh framerate limit accordingly
+    reflex_interval =
+      static_cast <UINT> (round (1000000.0 / dRefresh)) - 1;
   }
 
   const bool applyUserOverride =
