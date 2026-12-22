@@ -97,7 +97,10 @@ BOOL SK_PLUGIN_CALL SKPlugIn_ShutdownEx (SK_UnloadReason reason);
 `SK_PLUGIN_INIT_RELOAD` after a live reload, when boot-only steps (patches made
 before the game started, for example) have already run. A boot-stage plug-in
 loaded while Special K's DLL starts also gets `SK_PLUGIN_INIT_LOADER_LOCK`: init
-then must not wait for another thread (see Load stages).
+then must not wait for another thread (see Load stages). A plug-in installed from
+Special K's catalog and loaded while the game runs gets `SK_PLUGIN_INIT_BOOT |
+SK_PLUGIN_INIT_LATE`: the game's swap chain exists and `SK_PLUGIN_CB_FIRST_FRAME`
+has already passed (see Special K's catalog).
 
 `reason` is `SK_UNLOAD_EXIT` (the game is closing), `SK_UNLOAD_RELOAD` (a newer
 copy is about to load) or `SK_UNLOAD_FAILED` (init returned FALSE or raised an
@@ -249,6 +252,7 @@ Every plug-in folder holds a `plugin.json`. The sample's:
 | `version` | A version string shown to users. |
 | `build` | An integer, compared with `version.ini`'s builds to find updates. |
 | `update` | `{ "manifest": "<URL of version.ini>", "signing_key": "<base64>" }`. Turns on update checks. See Publishing. |
+| `auto_install` | Only in a catalog entry: `"live"`, `"next_start"` or `"boot"` (installs as `"live"`). The plug-in installs itself when it is missing. See Special K's catalog. |
 
 ### Where plug-ins are found
 
@@ -303,6 +307,49 @@ A plug-in that does not load shows why in the control panel and in the log
 | Incompatible | Built for another plug-in API major, or a newer minor |
 | Held back | The game changed or the plug-in crashed while starting, and the user chose to start without it |
 | Failed | The copy, `LoadLibrary` or the plug-in's init failed |
+| Available | In Special K's catalog for this game and not installed (see below) |
+
+### Special K's catalog
+
+Special K can offer plug-ins for the game that runs: its catalog. Each entry is a
+`plugin.json` that Special K's own code adds for a game with
+`SK_PlugInManager_AddCatalogEntry`, on Special K's init thread before the boot
+stage. An entry needs `update` with both `manifest` and `signing_key`: without a
+manifest it is skipped, and without a signing key it can't be installed. Installs
+from the catalog are always signed.
+
+A catalog plug-in with no installed copy shows as **Available** in the control
+panel, with **Download and Install**. Special K then fetches the latest build
+named by the manifest in the background, checks it against the catalog's signing
+key and installs it into the game's `PlugIns\<name>\` folder (see Where plug-ins
+are found). It loads the next time the game starts. From then on it is a plug-in
+like any other and updates from its own `version.ini`. A failed install can be
+tried again.
+
+An entry with `auto_install` installs the plug-in without asking when it is
+missing. The boot stage checks this once per start, and the download always runs
+in the background: the game's start-up never waits for it.
+
+| `auto_install` | Then |
+|---|---|
+| `"live"` | Loads into the running game at the end of a frame when the installed `plugin.json` allows live reload, else at the next start |
+| `"next_start"` | Loads at the next start; a notification says it was installed |
+| `"boot"` | Installs as `"live"` |
+
+A plug-in loaded into the running game gets `SK_PLUGIN_INIT_BOOT |
+SK_PLUGIN_INIT_LATE`. A `boot` or `early` plug-in missed the moments it would load
+at on any other start, so a notification asks the user to restart the game for
+the parts that only take effect as the game starts.
+
+A game's INI turns automatic installs off for every catalog plug-in:
+
+```ini
+[PlugIns]
+AutoInstall=false
+```
+
+`[PlugIn.<name>] Enable=false` turns one plug-in off, its automatic install
+included.
 
 ### The older way: `[Import.*]`
 
