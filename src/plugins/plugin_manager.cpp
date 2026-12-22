@@ -205,6 +205,9 @@ namespace
     if (const auto live = j.find ("live_reload"); live != j.end () && live->is_boolean ())
       p.live_reload = live->get <bool> ();
 
+    if (const auto safe = j.find ("loader_lock_safe"); safe != j.end () && safe->is_boolean ())
+      p.loader_lock_safe = safe->get <bool> ();
+
     p.manifest_version = json_string (j, "version");
 
     if (const auto build = j.find ("build"); build != j.end () && build->is_number_integer ())
@@ -950,9 +953,25 @@ SK_PlugInManager_FinishInstalls (manager_s& m, std::vector <SK_ManagedPlugIn>& n
   }
 }
 
-// The boot stage's plug-ins load here, before the game's code runs: their start-up
-//   patches are in before the game gets there, and Special K's init thread no longer
-//     spends their start-up time before its DXGI start-up while the game runs on.
+// The game's [PlugIns] LoadBootAtStartup (default true): false loads every boot-stage
+//   plug-in on Special K's init thread, as before SK_PlugInManager_LoadBootAtStartup
+static bool
+SK_PlugInManager_BootAtStartupOn (void)
+{
+  auto ini = SK_GetDLLConfig ();
+
+  return
+    ini == nullptr || ! ini->contains_section (L"PlugIns") ||
+    ! ini->get_section (L"PlugIns").contains_key (L"LoadBootAtStartup") ||
+    SK_IsTrue (ini->get_section (L"PlugIns").get_value (L"LoadBootAtStartup").c_str ());
+}
+
+// The boot stage's plug-ins that say they can ("loader_lock_safe": true) load here,
+//   before the game's code runs: their start-up patches are in before the game gets
+//     there, and Special K's init thread no longer spends their start-up time before
+//       its DXGI start-up while the game runs on. The others load at the boot stage on
+//         Special K's init thread, as before: a plug-in whose init waits for another
+//           thread (FAR 2.0.17 and older) would hang the game here.
 //
 // This runs under the loader lock: no window can show (a task dialog returns at once, as
 //   if declined) and no thread can run. Signed updates install first, on this thread: they
@@ -997,11 +1016,25 @@ SK_PlugInManager_LoadBootAtStartup (void)
                                  L"at the game's first frame, before the late stage's plug-ins load" );
   }
 
+  const bool early =
+    SK_PlugInManager_BootAtStartupOn ();
+
+  if (! early)
+    SK_LOGs0 ( __SK_SUBSYSTEM__, L"[PlugIns] LoadBootAtStartup=false: boot-stage plug-ins "
+                                 L"load on Special K's init thread" );
+
   // Told so: a plug-in's init must not wait for another thread here
   for (auto& p : m.plugins)
   {
-    if (p.status == SK_PlugInStatus::NotLoaded && p.stage <= SK_PlugInStage::Boot)
+    if (p.status != SK_PlugInStatus::NotLoaded || p.stage > SK_PlugInStage::Boot || ! early)
+      continue;
+
+    if (p.loader_lock_safe)
       load (p, SK_PLUGIN_INIT_BOOT | SK_PLUGIN_INIT_LOADER_LOCK);
+
+    else
+      SK_LOGs0 ( __SK_SUBSYSTEM__, L"%ws loads on Special K's init thread: its plugin.json "
+                                   L"does not say \"loader_lock_safe\": true", p.name.c_str () );
   }
 }
 

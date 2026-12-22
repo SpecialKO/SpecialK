@@ -83,6 +83,8 @@ struct SK_ManagedPlugIn {
   uint32_t     api_major   = SK_PLUGIN_API_MAJOR;
   uint32_t     api_minor   = 0;
   bool         live_reload = false;
+  bool         loader_lock_safe = false; // "loader_lock_safe": init waits for no other thread, so
+                                         //   it may load while Special K's DLL starts
   std::wstring manifest_version; // "version": shown to users
   int          build       = 0;  // "build": compared with version.ini's builds
   std::wstring update_url;       // "update": { "manifest": version.ini's address }
@@ -109,9 +111,11 @@ struct SK_ManagedPlugIn {
 void SK_PlugInManager_LoadStage   (SK_PlugInStage stage);
 // While Special K's DLL starts (SK_StartupCore, under the loader lock, before the
 //   game's code runs): installs signed updates, finds the plug-ins and loads the boot
-//   stage's. Installs that ask or download wait for the game's first frame (the late
-//   stage). Loads nothing when a plug-in is checked after a crash or a game update: the
-//   boot stage does it all on Special K's init thread, as before
+//   stage's that say "loader_lock_safe": true (the others load at the boot stage, on
+//   Special K's init thread; all do when the game's [PlugIns] LoadBootAtStartup=false).
+//   Installs that ask or download wait for the game's first frame (the late stage).
+//   Loads nothing when a plug-in is checked after a crash or a game update: the boot
+//   stage does it all on Special K's init thread, as before
 void SK_PlugInManager_LoadBootAtStartup (void);
 // Calls every loaded plug-in's shutdown
 void SK_PlugInManager_Shutdown    (void);
