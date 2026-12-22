@@ -49,6 +49,9 @@ bool SK_COMPAT_IgnoreDxDiagnCall  (LPCVOID pReturn = _ReturnAddress ());
 bool SK_COMPAT_IgnoreNvCameraCall (LPCVOID pReturn = _ReturnAddress ());
 bool SK_COMPAT_IgnoreEOSOVHCall   (LPCVOID pReturn = _ReturnAddress ());
 
+bool SK_COMPAT_IsIncompatibleWinHTTP     (void);
+void SK_COMPAT_WarnIfIncompatibleWinHTTP (void);
+
 void SK_COMPAT_ApplyHIDAttachFixUps (void);
 
 std::optional <bool> SK_COMPAT_IsRTSSUsingDetoursHooking (void);

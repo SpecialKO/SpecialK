@@ -1,4 +1,9 @@
-﻿26.12.22
+﻿26.12.22.1
+==========
+ + Added more precise check for non-standard WinHTTP.dll, that factors in software
+     whose working directory is the system32 directory.
+
+26.12.22
 ========
  + Added workaround for SK_VK_GetSubmissionPresentId (...) breaking Reflex timing
      diagram in No Man's Sky.

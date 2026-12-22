@@ -1199,3 +1199,69 @@ SK_COMPAT_ApplyHIDAttachFixUps (void)
     SK_SendInput (1, &input, sizeof (INPUT));
   }
 }
+
+bool
+SK_COMPAT_IsIncompatibleWinHTTP (void)
+{
+  static bool incompatible = false;
+
+  SK_RunOnce (
+    wchar_t               wszWorkingDir [MAX_PATH + 2] = {};
+    wchar_t               wszSystemDir  [MAX_PATH + 2] = {};
+    GetSystemDirectoryW  (wszSystemDir,  MAX_PATH);
+    GetCurrentDirectoryW (               MAX_PATH,
+                          wszWorkingDir);
+
+    std::error_code ec;
+
+    if (  std::filesystem::exists     (std::filesystem::path (wszWorkingDir) / L"winhttp.dll", ec) &&
+        ! std::filesystem::equivalent (std::filesystem::path (wszSystemDir)  / L"winhttp.dll",
+                                       std::filesystem::path (wszWorkingDir) / L"winhttp.dll", ec))
+    {
+      incompatible = true;
+    }
+  );
+
+  return incompatible;
+}
+
+#include <imgui/font_awesome.h>
+
+void
+SK_COMPAT_WarnIfIncompatibleWinHTTP (void)
+{
+  if (SK_COMPAT_IsIncompatibleWinHTTP ())
+  {
+    SK_RunOnce (
+      SK_ImGui_CreateNotification (
+        "WinHTTP.Conflict", SK_ImGui_Toast::Error,
+          "A mod is using winhttp.dll, which prevents GOG Galaxy, "
+          "parts of Special K and other mods from working correctly!\r\n"
+          "\r\n"
+          "\t " ICON_FA_INFO_CIRCLE
+             "  Please use an alternate injection DLL (i.e. rename BepInEx to version.dll).\r\n",
+          "Incompatible Injection DLL",
+            30000, SK_ImGui_Toast::ShowCaption |
+                   SK_ImGui_Toast::ShowTitle   |
+                   SK_ImGui_Toast::ShowOnce    |
+                   SK_ImGui_Toast::UseDuration );
+
+      // Old GOG-specific warning, may be useful to reuse in the future.
+      /*
+      SK_ImGui_CreateNotification (
+        "WinHTTP.Conflict", SK_ImGui_Toast::Warning,
+          "A mod is using winhttp.dll, which prevents GOG Galaxy "
+          "(and parts of Special K) from working!\r\n"
+          "\r\n"
+          "\t " ICON_FA_INFO_CIRCLE
+             "  Use an alternate injection DLL, or GOG achievements"
+              " will not work.\r\n",
+          "Incompatible Injection DLL",
+            30000, SK_ImGui_Toast::ShowCaption |
+                   SK_ImGui_Toast::ShowTitle   |
+                   SK_ImGui_Toast::ShowOnce    |
+                   SK_ImGui_Toast::UseDuration );
+      */
+    );
+  }
+}
