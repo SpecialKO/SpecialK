@@ -1,4 +1,12 @@
-﻿26.12.21.2
+﻿26.12.21.3
+==========
+ + Spoof DXGI SwapChain fullscreen state if background rendering is enabled and
+     the game expects to be in fullscreen mode.
+
+    * Remothered 2 and potentially other games try to switch to fullscreen in an
+        infinite loop if they know the truth.
+
+26.12.21.2
 ==========
  + Replace DXGI_FORMAT_UNKNOWN with the actual existing format of the SwapChain
      during processing of DXGI SwapChain ResizeBuffers to prevent weirdness.
