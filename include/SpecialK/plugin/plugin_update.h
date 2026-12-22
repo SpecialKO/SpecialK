@@ -81,6 +81,11 @@ void                SK_PlugInUpdate_SetNever (const SK_ManagedPlugIn& p, bool ne
 bool SK_PlugInUpdate_TakeLiveUpdate (std::wstring& folder);
 bool SK_PlugInUpdate_ApplyStagedNow (const SK_ManagedPlugIn& p);
 
+// Installs the latest build named by p.update_url into folder (a catalog install), checked
+//   against p.signing_key; status says how it went ("Installed <title>" or why not), for
+//   the control panel
+bool SK_PlugInUpdate_InstallInto (const SK_ManagedPlugIn& p, const std::wstring& folder, std::wstring& status);
+
 // The game executable's fingerprint, from its loaded PE headers
 std::wstring SK_PlugInUpdate_GameFingerprint (void);
 

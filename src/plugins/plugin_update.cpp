@@ -1835,6 +1835,52 @@ SK_PlugInUpdate_CheckNow (const SK_ManagedPlugIn& p)
 }
 
 bool
+SK_PlugInUpdate_InstallInto (const SK_ManagedPlugIn& p, const std::wstring& folder, std::wstring& status)
+{
+  // Installs from Special K's catalog are always signed
+  if (p.signing_key.empty ())
+  {
+    status = L"Special K's catalog has no signing key for " + p.name;
+    return false;
+  }
+
+  SK_ManagedPlugIn target = p;
+  target.folder           = folder;
+
+  const state_s st = state_for (target);
+
+  ini_text_s   ini;
+  build_s      b;
+  fs::path     archive;
+  manifest_s   installed;
+  std::wstring why;
+
+  const bool ok =
+    fetch_manifest      (target, st, 15000, ini, why)         &&
+    choose_build        (ini, "Latest", b, why)               &&
+    download_and_verify (st, b, p.signing_key, archive, why)  &&
+    install_archive     (archive, folder, p.name, installed, why);
+
+  std::error_code ec;
+  fs::remove (archive, ec);
+
+  if (ok)
+  {
+    st.set (L"Version.Local", L"InstalledBuild", std::to_wstring (b.build));
+    st.set (L"Trust",         L"SigningKey",     installed.signing_key);
+
+    status = L"Installed " + widen (b.title);
+  }
+
+  else
+    status = why;
+
+  SK_LOGs0 (__SK_SUBSYSTEM__, L"%ws from the catalog: %ws", p.name.c_str (), status.c_str ());
+
+  return ok;
+}
+
+bool
 SK_PlugInUpdate_TakeLiveUpdate (std::wstring& folder)
 {
   std::scoped_lock lock (live ().lock);

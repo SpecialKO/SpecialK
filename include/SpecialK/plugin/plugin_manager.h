@@ -61,7 +61,18 @@ enum class SK_PlugInStatus {
   Unavailable,  // no DLL for this architecture, or the DLL file is missing
   Incompatible, // built for another plug-in API version
   HeldBack,     // the game changed or it crashed while starting, and the user chose to start without it
+  Available,    // in Special K's catalog for this game and not installed: the control panel offers it
   Failed        // the copy, the load or the plug-in's init failed
+};
+
+// A catalog plug-in's "auto_install": installed without asking when it is missing
+enum class SK_PlugInAutoInstall {
+  None,      // offered in the control panel only
+  Boot,      // "boot": as "live". The game's start-up does not wait for a download (Special
+             //   K never holds it), so nothing can install before the game's swap chain
+  Live,      // "live": downloaded in the background and loaded into the running game
+             //   (SK_PLUGIN_INIT_LATE) when it allows live reload, else at the next start
+  NextStart  // "next_start": downloaded in the background, loads at the next start
 };
 
 struct SK_PlugInGame {
@@ -89,6 +100,8 @@ struct SK_ManagedPlugIn {
   int          build       = 0;  // "build": compared with version.ini's builds
   std::wstring update_url;       // "update": { "manifest": version.ini's address }
   std::wstring signing_key;      // "update": { "signing_key": base64 of the P-256 key's X and Y }
+  SK_PlugInAutoInstall
+               auto_install = SK_PlugInAutoInstall::None; // read for catalog entries only
 
   SK_PlugInFolder
                kind        = SK_PlugInFolder::Global;
@@ -119,6 +132,17 @@ void SK_PlugInManager_LoadStage   (SK_PlugInStage stage);
 void SK_PlugInManager_LoadBootAtStartup (void);
 // Calls every loaded plug-in's shutdown
 void SK_PlugInManager_Shutdown    (void);
+
+// Special K's catalog: plug-ins it offers for the running game (a plugin.json with an
+//   update address, added by the game's own code before the plug-ins are found). Listed
+//   as Available while no copy is installed. An entry with "auto_install" installs
+//   itself when missing, unless the game's settings say [PlugIns] AutoInstall=false or
+//   [PlugIn.<name>] Enable=false.
+void SK_PlugInManager_AddCatalogEntry (const char* plugin_json);
+// Downloads a catalog plug-in's latest build, checks it against its signing key and
+//   installs it into the game's config folder (PlugIns\<name>\), in the background; it
+//   loads the next time the game starts (or now, for "auto_install": "live")
+void SK_PlugInManager_InstallFromCatalog (const std::wstring& name);
 
 // Live reload, for plug-ins whose plugin.json allows it ("live_reload": true): at the
 //   end of the next frame the plug-in shuts down (SK_UNLOAD_RELOAD), its registrations

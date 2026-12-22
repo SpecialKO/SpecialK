@@ -429,6 +429,8 @@ typedef const SK_PlugInAPI* (SK_PLUGIN_CALL *SKX_GetPlugInAPI_pfn)(uint32_t majo
 typedef enum SK_PlugInInitFlags {
   SK_PLUGIN_INIT_BOOT        = 0x1, // first load in this process
   SK_PLUGIN_INIT_RELOAD      = 0x2, // a reload; boot-only steps already ran
+  SK_PLUGIN_INIT_LATE        = 0x4, // with BOOT: installed and loaded while the game runs; its
+                                    //   swap chain exists and the first-frame callback has passed
   SK_PLUGIN_INIT_LOADER_LOCK = 0x8  // with BOOT: init runs while Special K's DLL starts, under
                                     //   the loader lock and before the game's code (only for a
                                     //   plug-in whose plugin.json says "loader_lock_safe": true).

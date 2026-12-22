@@ -186,6 +186,30 @@ SK_ImGui_DrawManagedPlugIns (void)
       ImGui::TextDisabled ("    %s", title.c_str ());
     }
 
+    // Offered by Special K for this game
+    else if (p.status == SK_PlugInStatus::Available)
+    {
+      ImGui::BulletText ("%s", title.c_str ());
+      ImGui::SameLine   ();
+
+      const bool busy = p.detail == L"Downloading...";
+      const bool done = p.detail.rfind (L"Installed", 0) == 0;
+
+      ImGui::BeginDisabled (busy || done);
+
+      if (ImGui::SmallButton ("Download and Install"))
+        SK_PlugInManager_InstallFromCatalog (p.name);
+
+      ImGui::EndDisabled ();
+
+      if (ImGui::IsItemHovered (ImGuiHoveredFlags_AllowWhenDisabled))
+      {
+        ImGui::SetTooltip ( "From %ws\ninto %ws\nSigning key: %ws",
+                              p.update_url.c_str (), p.folder.c_str (),
+                              p.signing_key.empty () ? L"none (unsigned)" : p.signing_key.c_str () );
+      }
+    }
+
     else
     {
       bool enable = p.enabled;
@@ -266,7 +290,8 @@ SK_ImGui_DrawManagedPlugIns (void)
     }
 
     // Updates: only for installed plug-ins with an update address
-    if ( p.status != SK_PlugInStatus::Duplicate && p.kind != SK_PlugInFolder::Development &&
+    if ( p.status != SK_PlugInStatus::Duplicate && p.status != SK_PlugInStatus::Available &&
+         p.kind   != SK_PlugInFolder::Development &&
        ! p.update_url.empty () )
     {
       const SK_PlugInUpdateInfo info =
