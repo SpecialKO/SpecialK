@@ -1,4 +1,9 @@
-﻿26.12.21.3
+﻿26.12.22
+========
+ + Added workaround for SK_VK_GetSubmissionPresentId (...) breaking Reflex timing
+     diagram in No Man's Sky.
+
+26.12.21.3
 ==========
  + Spoof DXGI SwapChain fullscreen state if background rendering is enabled and
      the game expects to be in fullscreen mode.
