@@ -1948,6 +1948,13 @@ SK_D3D11_UpdateSubresource_Impl (
 bool
 SK_D3D11_IsDirectCopyCompatible (DXGI_FORMAT src, DXGI_FORMAT dst) noexcept
 {
+  // Depth/Stencil format compatibility is complicated, we will skip any such
+  //   tests and assume all is valid since SK does not manipulate depth/stencil.
+  if (DirectX::IsDepthStencil (src) || DirectX::IsDepthStencil (dst))
+  {
+    return true;
+  }
+
   if (                        src  ==                        dst ||
                                   DirectX::MakeSRGB (src) == dst ||
                                   DirectX::MakeSRGB (dst) == src ||
@@ -2618,7 +2625,15 @@ SK_D3D11_CopyResource_Impl (
           pSrcTex->GetDesc (&srcDesc);
           pDstTex->GetDesc (&dstDesc);
 
-          bool bSupportsDirectCopy =
+          // We cannot do anything about Depth/Stencil mismatches, nor are we able to correctly
+          //   detect all of the valid castable formats... so ignore Depth/Stencil stuff.
+          const bool bDepthStencilOperation =
+            ((srcDesc.BindFlags & D3D11_BIND_DEPTH_STENCIL) == D3D11_BIND_DEPTH_STENCIL) ||
+            ((dstDesc.BindFlags & D3D11_BIND_DEPTH_STENCIL) == D3D11_BIND_DEPTH_STENCIL) ||
+                                                DirectX::IsDepthStencil (srcDesc.Format) ||
+                                                DirectX::IsDepthStencil (dstDesc.Format);
+
+          bool bSupportsDirectCopy = bDepthStencilOperation ||
             SK_D3D11_AreTexturesDirectCopyable (&srcDesc, &dstDesc);
 
           // If does not support direct copy and one of the textures is a SwapChain backbuffer

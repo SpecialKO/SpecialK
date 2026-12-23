@@ -1,4 +1,11 @@
-﻿26.12.22.1
+﻿26.12.23
+========
+ + Ignore Depth/Stencil formats in SK_D3D11_IsDirectCopyCompatible (...) and do
+     not attempt to fix Depth/Stencil format mismatches using SK's blit shader.
+
+    * Fixes Bioshock 2 Remastered log spam and missing effects in Metro games.
+
+26.12.22.1
 ==========
  + Added more precise check for non-standard WinHTTP.dll, that factors in software
      whose working directory is the system32 directory.
