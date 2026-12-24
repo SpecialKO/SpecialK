@@ -2697,22 +2697,27 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
       if (config.render.framerate.auto_low_latency.waiting)
       {
         if (__target_fps == 0.0f ||
-            __target_fps > dVRROptimalFPS + 0.1)
+            __target_fps > dVRROptimalFPS + 0.05)
         {
-          SK_ImGui_CreateNotification (
-            "Framerate.AutoVRR", SK_ImGui_Toast::Info,
-               SK_FormatString (
-            "Framerate Limit Set to %.2f FPS For Optimal VRR\r\n\r\n"
-            "\tRight-click the AutoVRR checkbox in Framerate Limiter | "
-            "Advanced to configure this feature.",
-                                dVRROptimalFPS).c_str (),
-                                config.render.framerate.auto_low_latency.triggered && __target_fps > dVRROptimalFPS      ?
-                                     "Low-Latency (VRR) Mode Reactivated:\tFramerate Limit Exceeded Display's VRR Range" :
-                                "Auto Low-Latency (VRR) Mode Triggered",
-                        6666, SK_ImGui_Toast::UseDuration |
-                              SK_ImGui_Toast::ShowNewest  |
-                              SK_ImGui_Toast::ShowCaption |
-                              SK_ImGui_Toast::ShowTitle );
+          // Avoid redundant messages if the limit being set is already the limit in the INI...
+          if (config.render.framerate.target_fps < static_cast <float> (dVRROptimalFPS) - 0.01 ||
+              config.render.framerate.target_fps > static_cast <float> (dVRROptimalFPS) + 0.01)
+          {
+            SK_ImGui_CreateNotification (
+              "Framerate.AutoVRR", SK_ImGui_Toast::Info,
+                 SK_FormatString (
+              "Framerate Limit Set to %.2f FPS For Optimal VRR\r\n\r\n"
+              "\tRight-click the AutoVRR checkbox in Framerate Limiter | "
+              "Advanced to configure this feature.",
+                                  dVRROptimalFPS).c_str (),
+                                  config.render.framerate.auto_low_latency.triggered && __target_fps > dVRROptimalFPS      ?
+                                       "Low-Latency (VRR) Mode Reactivated:\tFramerate Limit Exceeded Display's VRR Range" :
+                                  "Auto Low-Latency (VRR) Mode Triggered",
+                          6666, SK_ImGui_Toast::UseDuration |
+                                SK_ImGui_Toast::ShowNewest  |
+                                SK_ImGui_Toast::ShowCaption |
+                                SK_ImGui_Toast::ShowTitle );
+          }
 
           config.render.framerate.target_fps = static_cast <float> (dVRROptimalFPS);
           __target_fps                       = static_cast <float> (dVRROptimalFPS);
@@ -2726,7 +2731,7 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
       //   user, rather than doing anything automatically...
 #if 1
       // Trigger AutoVRR because framerate limit is too high
-      if (__target_fps > dVRROptimalFPS + 0.1)
+      if (__target_fps > dVRROptimalFPS + 0.05)
       {
         SK_RunOnce ({
           config.render.framerate.auto_low_latency.waiting = true;
