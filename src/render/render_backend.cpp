@@ -423,6 +423,46 @@ SK_BootDDraw (void)
 //  DXGI (D3D10+)
 //
 //////////////////////////////////////////////////////////////////////////
+// DXGI start-up: 0 not begun, 1 running (SK_HookDXGI), 2 done (D3D11CreateDevice hooked)
+static volatile LONG __SK_DXGI_Booted = FALSE;
+
+// While another thread runs Special K's DXGI start-up, waits until it is done.  Its imports
+//   (CreateDXGIFactory2_Import) are set at its start, ~13 ms before D3D11CreateDevice is hooked: a
+//     game thread let through on them alone can make its D3D11 device unhooked (NieR:Automata then
+//       fails with "Graphic::Startup() FAILED", 2026-12-21).  Bounded, in case that thread waits on
+//         something this one holds (the loader lock)
+void
+SK_DXGI_WaitForBoot (DWORD dwTimeoutMs)
+{
+  if (ReadAcquire (&__SK_DXGI_Booted) != 1)
+    return;
+
+  SK_TLS *pTLS =
+    SK_TLS_Bottom ();
+
+  // The thread running it (its own factory calls)
+  if (pTLS != nullptr && pTLS->render->d3d11->ctx_init_thread)
+    return;
+
+  const DWORD dwStart =
+    SK_timeGetTime ();
+
+  while (ReadAcquire (&__SK_DXGI_Booted) == 1)
+  {
+    if (SK_timeGetTime () - dwStart > dwTimeoutMs)
+    {
+      SK_LOGi0 (L"DXGI start-up on another thread has taken %lu ms; this thread goes on (tid=%x)",
+                  dwTimeoutMs, GetCurrentThreadId ());
+      return;
+    }
+
+    SK_Sleep (1);
+  }
+
+  SK_LOGi0 ( L"Waited %lu ms for the DXGI start-up on another thread (tid=%x)",
+               SK_timeGetTime () - dwStart, GetCurrentThreadId () );
+}
+
 void
 SK_BootDXGI (void)
 {
@@ -455,7 +495,7 @@ SK_BootDXGI (void)
           config.apis.dxgi.d3d12.hook ))
     return;
 
-  static volatile LONG __booted = FALSE;
+  volatile LONG& __booted = __SK_DXGI_Booted;
 
   if (InterlockedCompareExchangeAcquire (&__booted, TRUE, FALSE) == FALSE)
   {
@@ -1939,7 +1979,7 @@ SK_VK_CreateInstance (
 {
   if (sk::NVAPI::nv_hardware && !SK_IsCurrentGame (SK_GAME_ID::DOOMTheDarkAges))
   {
-    if (config.apis.NvAPI.vulkan_bridge == -1)
+    if (config.apis.NvAPI.vulkan_bridge == -1 && !SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk))
     {
       const auto ret = config.apis.d3d9.native_dxvk == 1
       ? IDYES
@@ -1951,14 +1991,24 @@ SK_VK_CreateInstance (
       if (ret == IDYES)
       {
         config.apis.NvAPI.vulkan_bridge = 1;
-        SK_NvAPI_EnableVulkanBridge  (TRUE);
-        SK_RestartGame               (    );
+
+        if (! SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk))
+        {
+          config.utility.save_async   (    );
+          SK_NvAPI_EnableVulkanBridge (TRUE);
+          SK_RestartGame              (    );
+        }
       }
 
       else if (ret == IDNO)
       {
         config.apis.NvAPI.vulkan_bridge = 0;
-        SK_RestartGame               (    );
+        config.utility.save_async ();
+
+        if (SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk))
+        {
+          SK_RestartGame ();
+        }
       }
     }
   }
