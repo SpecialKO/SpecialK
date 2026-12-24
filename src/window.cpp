@@ -10256,6 +10256,9 @@ public:
                         const std::wstring_view       path)
                      -> bool
                         {
+                          if (concat_buffer.empty ())
+                            return true;
+
                           const auto fs_path   = std::filesystem::path (path);
                           auto       directory = fs_path.parent_path   (    );
                           auto       filename  = fs_path.filename      (    );
@@ -10325,6 +10328,9 @@ public:
                       const std::wstring_view       path)
                    -> bool
                       {
+                        if (concat_buffer.empty ())
+                          return true;
+
                         const auto fs_path   = std::filesystem::path (path);
                         auto       directory = fs_path.parent_path   (    );
                         auto       filename  = fs_path.filename      (    );
@@ -10463,6 +10469,9 @@ public:
                         const std::wstring_view       path)
                      -> bool
                         {
+                          if (concat_buffer.empty ())
+                            return true;
+
                           const auto fs_path   = std::filesystem::path (path);
                           auto       directory = fs_path.parent_path   (    );
                           auto       filename  = fs_path.filename      (    );
@@ -10532,6 +10541,9 @@ public:
                       const std::wstring_view       path)
                    -> bool
                       {
+                        if (concat_buffer.empty ())
+                          return true;
+
                         const auto fs_path   = std::filesystem::path (path);
                         auto       directory = fs_path.parent_path   (    );
                         auto       filename  = fs_path.filename      (    );

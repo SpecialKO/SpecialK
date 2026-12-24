@@ -4,6 +4,10 @@
      and only warn the user to remove BepInEx's DLL if it breaks GOG Galaxy.
  + Do not terminate the async download queue thread if any individual download
      request encounters an API failure (as opposed to failing HTTP status code).
+ + Avoid leaving 0-byte files on disk when WinINet fails to complete a download
+     before timing out.
+ + Do not change the HDR screenshot format if a dependent CODEC download fails
+     when users try to select them from the control panel.
 
 26.12.24.5
 ==========

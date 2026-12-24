@@ -55,7 +55,7 @@ void SK_COMPAT_WarnIfIncompatibleWinHTTP (void);
 bool SK_COMPAT_FixWinINetImports (void);
 
 // Use instead of InternetOpen; WinINet does not work if a proxy winhttp.dll is loaded.
-HINTERNET SK_COMPAT_InternetOpen (const wchar_t* wszAgent);
+LPVOID SK_COMPAT_InternetOpen (const wchar_t* wszAgent);
 
 void SK_COMPAT_ApplyHIDAttachFixUps (void);
 

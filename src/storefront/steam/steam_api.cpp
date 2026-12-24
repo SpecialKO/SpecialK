@@ -7233,6 +7233,9 @@ void SK_Steam_FetchOptionalPlugIn (void)
       []( const std::vector <uint8_t>&& data,
           const std::wstring_view       file ) -> bool
       {
+        if (data.empty ())
+          return true;
+
         std::filesystem::path
                     full_path (file.data ());
 

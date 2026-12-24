@@ -1057,6 +1057,13 @@ SK_D3DX9_Unpack (void)
       []( const std::vector <uint8_t>&& data,
           const std::wstring_view       file ) -> bool
       {
+        // Download failed, do not make the waiting thread time-out
+        if (data.empty ())
+        {
+          SetEvent (hTransferComplete);
+          return true;
+        }
+
         SK_LOGs0 ( L"D3DCompile",
                    L"Unpacking D3DX9_43.dll because user does not have "
                    L"June 2010 DirectX Redistributables installed." );

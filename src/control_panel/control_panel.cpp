@@ -4040,6 +4040,27 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
                        std::filesystem::exists (brotlidec_dll,   ec) &&
                        std::filesystem::exists (brotlienc_dll,   ec)))
                 {
+                  static bool bFailedJXL;
+                              bFailedJXL = false;
+
+                  // JPEG XL needs all of its DLLs, do not enable it if any are missing
+                  constexpr auto OnFetchedJXL =
+                  []( const std::vector <uint8_t>&& data,
+                      const std::wstring_view )
+                   -> bool
+                      {
+                        if (data.empty ())
+                          bFailedJXL = true;
+
+                        if (--iFetchingJXL == 0 && (! bFailedJXL))
+                        {
+                          config.screenshots.use_jxl             = true;
+                          config.screenshots.compression_quality = 99;
+                        }
+
+                        return data.empty ();
+                      };
+
                   iFetchingJXL += (! std::filesystem::exists (jxl_dll,         ec)) ? 1 : 0;
                   iFetchingJXL += (! std::filesystem::exists (jxl_cms_dll,     ec)) ? 1 : 0;
                   iFetchingJXL += (! std::filesystem::exists (jxl_threads_dll, ec)) ? 1 : 0;
@@ -4057,18 +4078,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/jxl.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-                  
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
 
@@ -4082,18 +4092,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/jxl_threads.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
 
@@ -4107,18 +4106,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/jxl_cms.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
 
@@ -4132,18 +4120,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/brotlicommon.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
 
@@ -4157,18 +4134,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/brotlienc.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
 
@@ -4182,18 +4148,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/brotlidec.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
                 }
@@ -4234,14 +4189,18 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
                        avif_dll.wstring (),                           
                          SK_RunLHIfBitness ( 64, R"(https://sk-data.special-k.info/addon/ImageCodecs/libavif/libavif_x64.dll)",
                                                  R"(https://sk-data.special-k.info/addon/ImageCodecs/libavif/libavif_x86.dll)" ),
-                []( const std::vector <uint8_t>&&,
+                []( const std::vector <uint8_t>&& data,
                     const std::wstring_view )
                  -> bool
                     {
-                      bFetchingAVIF                          = false;
+                      bFetchingAVIF = false;
+
+                      if (data.empty ())
+                        return true;
+
                       config.screenshots.use_avif            = true;
                       config.screenshots.compression_quality = 94;
-                
+
                       return false;
                     }
                   ), true

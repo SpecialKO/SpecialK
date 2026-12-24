@@ -198,6 +198,13 @@ SK_WinRing0_Unpack (void)
         []( const std::vector <uint8_t>&& data,
             const std::wstring_view       file ) -> bool
         {
+          // Download failed, do not make the waiting thread time-out
+          if (data.empty ())
+          {
+            SetEvent (hTransferComplete);
+            return true;
+          }
+
           std::filesystem::path
                       full_path (file.data ());
 
