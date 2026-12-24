@@ -282,6 +282,8 @@ void SK_LatentSync_EndSwap (void) noexcept
                  sampled_swaps;
 }
 
+struct scanline_target_s;
+extern scanline_target_s __scanline;
 
 struct scanline_target_s {
   LARGE_INTEGER qpc_t0 = { 0L, 0UL };
