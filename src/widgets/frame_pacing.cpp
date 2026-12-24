@@ -336,9 +336,12 @@ SK_SpawnPresentMonWorker (void)
     __SK_ETW_PresentMon_Thread =
       SK_Thread_CreateEx ( [](LPVOID) -> DWORD
       {
-        SK_PresentMon_Main   (0, nullptr);
-        if (StopTraceSession (          ))
-          __SK_ETW_PresentMon_Thread = 0;
+        SK_PresentMon_Main (0, nullptr);
+        StopTraceSession   (          );
+
+        // Clear this even if no session was unregistered; that only means
+        //   another thread already did it, or registration never succeeded.
+        __SK_ETW_PresentMon_Thread = 0;
 
         return 0;
       }, L"[SK] PresentMon Lite",

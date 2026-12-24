@@ -1,4 +1,12 @@
-﻿26.12.24.1
+﻿26.12.24.2
+==========
+ + Fixed several issues with PresentMon ETW session registration and recycling
+     of old sessions when a game does not cleanly exit.
+ + Correctly handle the intended maximum concurrent PresentMon session limit of
+     4 games, and fail to use PresentMon for the 5th rather than corrupting the
+       state of the existing 4th session.
+
+26.12.24.1
 ==========
  + Reduce AutoVRR reactivation frequency when framerate limit is very close to
      the optimal VRR max already.

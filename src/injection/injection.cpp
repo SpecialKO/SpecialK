@@ -975,6 +975,37 @@ namespace SK_PresentMon {
   extern void DisableProviders (TRACEHANDLE sessionHandle);
 };
 
+// Only a process that is known to have exited counts as dead; failure to open
+//   one for any other reason (e.g. access denied) means it is still running.
+static bool
+SK_Etw_IsSessionOwnerAlive (DWORD dwPid)
+{
+  SK_AutoHandle hProcess (
+    OpenProcess (PROCESS_QUERY_LIMITED_INFORMATION, FALSE, dwPid)
+  );
+
+  if (hProcess == nullptr)
+    return GetLastError () != ERROR_INVALID_PARAMETER;
+
+  DWORD dwExitCode = 0x0;
+
+  return
+    (! GetExitCodeProcess (hProcess, &dwExitCode)) ||
+                                      dwExitCode == STILL_ACTIVE;
+}
+
+// If the last owner exited without releasing the mutex, we still own it.
+static bool
+SK_Etw_LockSessions (HANDLE hMutex)
+{
+  const DWORD dwWaitState =
+    WaitForSingleObject (hMutex, INFINITE);
+
+  return
+    dwWaitState == WAIT_OBJECT_0 ||
+    dwWaitState == WAIT_ABANDONED;
+}
+
 std::string
 SK_Etw_RegisterSession (const char* szPrefix, bool bReuse)
 {
@@ -988,114 +1019,105 @@ SK_Etw_RegisterSession (const char* szPrefix, bool bReuse)
     if (pSharedMem)
     {
       SK_AutoHandle hMutex (
-        CreateMutexW ( nullptr, TRUE, LR"(Local\SK_EtwMutex0)" )
+        CreateMutexW ( nullptr, FALSE, LR"(Local\SK_EtwMutex0)" )
       );
 
       if (hMutex != nullptr)
       {
-        if (WaitForSingleObject (hMutex, INFINITE) == WAIT_OBJECT_0)
+        if (SK_Etw_LockSessions (hMutex))
         {
           auto constexpr __MaxPresentMonSessions =
             SK_SharedMemory_v1::EtwSessionList_s::__MaxPresentMonSessions;
 
-          auto first_free_idx   = __MaxPresentMonSessions,
-               first_uninit_idx = __MaxPresentMonSessions;
+          auto& sessions =
+            pSharedMem->EtwSessions;
+
+          const DWORD dwOwnPid = GetCurrentProcessId ();
+                int   own_idx  = __MaxPresentMonSessions;
 
           for ( int i = 0;   i < __MaxPresentMonSessions;
                            ++i )
           {
-            if ( ( first_free_idx == __MaxPresentMonSessions ) &&
-                     pSharedMem->EtwSessions.PresentMon [i].dwPid != 0x0 )
+            const DWORD dwPid =
+              sessions.PresentMon [i].dwPid;
+
+            if (dwPid == dwOwnPid)
+              own_idx = i;
+
+            // Reclaim sessions belonging to processes that have exited
+            else if (dwPid != 0x0 && (! SK_Etw_IsSessionOwnerAlive (dwPid)))
             {
-              SK_AutoHandle hProcess (
-                OpenProcess ( PROCESS_QUERY_INFORMATION, FALSE,
-                                pSharedMem->EtwSessions.PresentMon [i].dwPid )
-              );
-
-              DWORD dwExitCode = 0x0;
-
-              if (                      hProcess != nullptr    &&
-                   GetExitCodeProcess ( hProcess, &dwExitCode) &&
-                                                   dwExitCode  != STILL_ACTIVE )
+              if (sessions.PresentMonEx [i].hSession != 0)
               {
-                hProcess.Close ();
-                first_free_idx = i;
+                SK_PresentMon::DisableProviders (sessions.PresentMonEx [i].hSession);
+
+                struct TraceProperties : public EVENT_TRACE_PROPERTIES {
+                  wchar_t mSessionName [MAX_PATH];
+                };
+
+                TraceProperties
+                  sessionProps                  = {                              };
+                  sessionProps.Wnode.BufferSize = (ULONG) sizeof (TraceProperties);
+                  sessionProps.LoggerNameOffset = offsetof (TraceProperties, mSessionName);
+
+                ControlTraceW (sessions.PresentMonEx [i].hSession, nullptr, &sessionProps, EVENT_TRACE_CONTROL_STOP);
               }
 
-              if (hProcess == nullptr)
-              {
-                if (pSharedMem->EtwSessions.PresentMonEx [i].hTrace != INVALID_PROCESSTRACE_HANDLE)
-                {
-                                 CloseTrace       (pSharedMem->EtwSessions.PresentMonEx [i].hTrace);
-                  SK_PresentMon::DisableProviders (pSharedMem->EtwSessions.PresentMonEx [i].hSession);
-
-                  struct TraceProperties : public EVENT_TRACE_PROPERTIES {
-                    wchar_t mSessionName [MAX_PATH];
-                  };
-
-                  TraceProperties
-                    sessionProps                  = {                              };
-                    sessionProps.Wnode.BufferSize = (ULONG) sizeof (TraceProperties);
-                    sessionProps.LoggerNameOffset = offsetof (TraceProperties, mSessionName);
-
-                  ControlTraceW (pSharedMem->EtwSessions.PresentMonEx [i].hSession, nullptr, &sessionProps, EVENT_TRACE_CONTROL_STOP);
-                }
-
-                  pSharedMem->EtwSessions.PresentMonEx [i].hTrace   = INVALID_PROCESSTRACE_HANDLE;
-                  pSharedMem->EtwSessions.PresentMonEx [i].hSession = 0;
-                  pSharedMem->EtwSessions.PresentMon   [i].dwPid    = 0;
-                 *pSharedMem->EtwSessions.PresentMon   [i].szName   = '\0';
-
-                if (first_uninit_idx == __MaxPresentMonSessions)
-                    first_uninit_idx = i;
-                if (first_free_idx   == __MaxPresentMonSessions)
-                    first_free_idx   = i;
-              }
-            }
-
-            else if ( pSharedMem->EtwSessions.PresentMon [i].dwPid  == 0x0 )
-            {
-              if (   *pSharedMem->EtwSessions.PresentMon [i].szName == '\0')
-              {
-                if (first_uninit_idx == __MaxPresentMonSessions)
-                    first_uninit_idx = i;
-              }
-
-              else if (first_free_idx == __MaxPresentMonSessions)
-                       first_free_idx = i;
+               sessions.PresentMonEx [i].hTrace   = INVALID_PROCESSTRACE_HANDLE;
+               sessions.PresentMonEx [i].hSession = 0;
+               sessions.PresentMon   [i].dwPid    = 0;
+              *sessions.PresentMon   [i].szName   = '\0';
             }
           }
 
-          int idx =
-            std::min (        first_uninit_idx,
-                       bReuse ? first_free_idx :
-                     __MaxPresentMonSessions - 1 );
+          // If we already have a session, then starting it failed; try the
+          //   others first and only fallback to the same one as a last resort.
+          const int first_idx =
+            (own_idx != __MaxPresentMonSessions) ? own_idx + 1 : 0;
+
+          int idx = __MaxPresentMonSessions;
+
+          for ( int i = 0;   i < __MaxPresentMonSessions;
+                           ++i )
+          {
+            const int candidate =
+              (first_idx + i) % __MaxPresentMonSessions;
+
+            const auto& session =
+              sessions.PresentMon [candidate];
+
+            // Never take a session from another running process
+            if ( candidate == own_idx ||
+                 ( session.dwPid == 0x0 && (bReuse || *session.szName == '\0') ) )
+            {
+              idx = candidate;
+              break;
+            }
+          }
+
           if (idx != __MaxPresentMonSessions)
           {
-            auto *pEtwSession =
-              &(pSharedMem->EtwSessions.PresentMon [idx]);
-
-            bool isNewSession =
-                 (pEtwSession->dwPid == 0x0);
-                  pEtwSession->dwPid = GetCurrentProcessId ();
-
-            if (isNewSession && *pEtwSession->szName == '\0')
+            // Hold only one session at a time, or retries would use them all
+            if (own_idx != __MaxPresentMonSessions && own_idx != idx)
             {
-              pEtwSession->dwSequence =
-               pSharedMem->EtwSessions.SessionControl.SequenceId++;
-
-              session_name =
-                SK_FormatString ( "%hs [%lu]",
-                  szPrefix, idx );
+              *sessions.PresentMon [own_idx].szName = '\0';
+               sessions.PresentMon [own_idx].dwPid  = 0x0;
             }
 
-            else
-            {
-                             pEtwSession->dwSequence =
-                  pSharedMem->EtwSessions.SessionControl.SequenceId++;
-              session_name = pEtwSession->szName;
-            }
+            auto& session =
+              sessions.PresentMon [idx];
+
+            session_name =
+              SK_FormatString ("%hs [%i]", szPrefix, idx);
+
+            session.dwPid      = dwOwnPid;
+            session.dwSequence = sessions.SessionControl.SequenceId++;
+
+            strncpy_s ( session.szName, session_name.c_str (),
+                                        _TRUNCATE );
           }
+
+          ReleaseMutex (hMutex);
         }
       }
     }
@@ -1117,12 +1139,12 @@ SK_Etw_UnregisterSession (const char* szPrefix)
     if (pSharedMem)
     {
       SK_AutoHandle hMutex (
-        CreateMutexW ( nullptr, TRUE, LR"(Local\SK_EtwMutex0)" )
+        CreateMutexW ( nullptr, FALSE, LR"(Local\SK_EtwMutex0)" )
       );
 
       if (hMutex != nullptr)
       {
-        if (WaitForSingleObject (hMutex, INFINITE) == WAIT_OBJECT_0)
+        if (SK_Etw_LockSessions (hMutex))
         {
           for ( int i = 0;
                     i < SK_SharedMemory_v1::EtwSessionList_s::__MaxPresentMonSessions;
@@ -1139,6 +1161,8 @@ SK_Etw_UnregisterSession (const char* szPrefix)
               unregistered_count++;
             }
           }
+
+          ReleaseMutex (hMutex);
         }
       }
     }

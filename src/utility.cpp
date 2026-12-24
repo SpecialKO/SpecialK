@@ -1327,6 +1327,12 @@ SK_SelfDestruct (void) noexcept
 {
   // Always cleanup PresentMon garbage before self-destructing, since
   //   it has resources outside the game process that need cleaning.
+  //
+  //  * PresentMon's thread sleeps until teardown is signaled, so signal it
+  //      first or SK_ETW_EndTracing (...) will always wait until timeout.
+  if (        __SK_DLL_TeardownEvent != nullptr)
+    SetEvent (__SK_DLL_TeardownEvent);
+
   SK_ETW_EndTracing ();
 
   // Initiate once on the calling thread
