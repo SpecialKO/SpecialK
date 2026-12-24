@@ -1,4 +1,9 @@
-﻿26.12.24
+﻿26.12.24.1
+==========
+ + Reduce AutoVRR reactivation frequency when framerate limit is very close to
+     the optimal VRR max already.
+
+26.12.24
 ========
  + Fixed incorrect HDMI 2.1 VRR detection on HDMI 2.0 displays or displays with
      VRR turned off.

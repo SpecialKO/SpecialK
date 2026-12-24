@@ -2636,12 +2636,10 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
              (config.render.framerate.last_refresh_rate *
               config.render.framerate.last_refresh_rate) / 3600.0 );
 
-          if ( ( config.render.framerate.target_fps <=  config.render.framerate.last_refresh_rate + 0.1f && 
-                 config.render.framerate.target_fps >=  config.render.framerate.last_refresh_rate - 0.1f )
-            || ( config.render.framerate.target_fps <= dVRROptimalFPS + 0.1f &&
-                 config.render.framerate.target_fps >= dVRROptimalFPS - 0.1f ) 
-            || ( config.render.framerate.target_fps <= dVRROptimalFPS - 0.01 * dVRROptimalFPS + 0.1f &&
-                 config.render.framerate.target_fps >= dVRROptimalFPS - 0.01 * dVRROptimalFPS - 0.1f ) )
+          // Snap framerate limits close to screen refres to exactly screen refresh, or those higher than VRR max.
+          if ( ( config.render.framerate.target_fps <=  config.render.framerate.last_refresh_rate + 0.5f && 
+                 config.render.framerate.target_fps >=  config.render.framerate.last_refresh_rate - 0.5f ) 
+            || ( config.render.framerate.target_fps >= dVRROptimalFPS + 0.05 ) )
           {
             // Re-apply AutoVRR
             if ( config.render.framerate.auto_low_latency.triggered ||
@@ -2696,13 +2694,10 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
       double dVRROptimalFPS =
         (dRefreshRate - (dRefreshRate * dRefreshRate) / (3600.0));
 
-      dVRROptimalFPS =
-        dVRROptimalFPS - 0.005 * dVRROptimalFPS - 0.0015f;
-
       if (config.render.framerate.auto_low_latency.waiting)
       {
         if (__target_fps == 0.0f ||
-            __target_fps > dVRROptimalFPS)
+            __target_fps > dVRROptimalFPS + 0.1)
         {
           SK_ImGui_CreateNotification (
             "Framerate.AutoVRR", SK_ImGui_Toast::Info,
@@ -2731,7 +2726,7 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
       //   user, rather than doing anything automatically...
 #if 1
       // Trigger AutoVRR because framerate limit is too high
-      if (__target_fps > dVRROptimalFPS)
+      if (__target_fps > dVRROptimalFPS + 0.1)
       {
         SK_RunOnce ({
           config.render.framerate.auto_low_latency.waiting = true;
