@@ -2,6 +2,8 @@
 ==========
  + Stop persistently storing "Force10BpcSDR" when bypassing NV's DXGI interop,
      and only apply this hack on D3D11 interop SwapChains.
+ + Remove AMD-specific check from NV DXGI interop bypass code, since AMD always
+     uses D3D12 for interop.
 
 26.12.24.2
 ==========

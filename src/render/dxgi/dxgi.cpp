@@ -457,24 +457,14 @@ SK_DXGI_PickHDRFormat ( DXGI_FORMAT fmt_orig, BOOL bWindowed,
   //   if HDR is not enabled.
   if (bInteropLayer)
   {
-    if (sk::NVAPI::nv_hardware && config.apis.NvAPI.vulkan_bridge != SK_Disabled && GetModuleHandle (L"vulkan-1.dll"))
+    if (sk::NVAPI::nv_hardware && config.apis.NvAPI.vulkan_bridge == SK_Enabled && GetModuleHandle (L"vulkan-1.dll"))
     {
-      // In case we are on a system with both AMD and NV GPUs, check
-      //   for AMD's Vulkan layer as an indication to bail-out
-      const bool bIsAMD =
-        SK_IsModuleLoaded (
-          SK_RunLHIfBitness (64, L"amdvlk64.dll",
-                                 L"amdvlk32.dll"));
-
       // Native scRGB, or 10-bpc SDR/HDR do not need this...
       if (fmt_orig != DXGI_FORMAT_R16G16B16A16_FLOAT &&
           fmt_orig != DXGI_FORMAT_R10G10B10A2_UNORM)
       {
-        if (! bIsAMD)
-        {
-          TenBitSwap                         = true;
-          config.render.output.interop_10bpc = true;
-        }
+        TenBitSwap                         = true;
+        config.render.output.interop_10bpc = true;
       }
     }
   }
