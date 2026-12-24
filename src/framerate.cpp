@@ -469,7 +469,7 @@ CreateWaitableTimerW_Detour ( _In_opt_ LPSECURITY_ATTRIBUTES lpTimerAttributes,
   auto hRet =
     CreateWaitableTimerExW_Original ( lpTimerAttributes,
                                       lpTimerName, override_flags,
-                                        TIMER_ALL_ACCESS );
+                                        SYNCHRONIZE | TIMER_MODIFY_STATE );
 
   if (! SK_IsHandleValid (hRet))
   {
@@ -480,7 +480,7 @@ CreateWaitableTimerW_Detour ( _In_opt_ LPSECURITY_ATTRIBUTES lpTimerAttributes,
 
     if (SK_IsHandleValid (hRet))
     {
-      high_res_flag = 0;
+      //high_res_flag = 0;
 
       SK_LOGi0 (L"Waitable Timer Upgrade Unsupported!");
     }
@@ -541,7 +541,7 @@ CreateWaitableTimerA_Detour ( _In_opt_ LPSECURITY_ATTRIBUTES lpTimerAttributes,
   auto hRet =
     CreateWaitableTimerExA_Original ( lpTimerAttributes,
                                       lpTimerName, override_flags,
-                                        TIMER_ALL_ACCESS );
+                                        SYNCHRONIZE | TIMER_MODIFY_STATE );
 
   if (! SK_IsHandleValid (hRet))
   {
@@ -552,7 +552,7 @@ CreateWaitableTimerA_Detour ( _In_opt_ LPSECURITY_ATTRIBUTES lpTimerAttributes,
 
     if (SK_IsHandleValid (hRet))
     {
-      high_res_flag = 0;
+      //high_res_flag = 0;
 
       SK_LOGi0 (L"Waitable Timer Upgrade Unsupported!");
     }
@@ -2622,7 +2622,7 @@ SK::Framerate::Limiter::wait (void) noexcept
       // Prefer high-resolution timer when available, but this won't be available in WINE or Windows 8.1
       timer_wait.Attach (
         SK_CreateWaitableTimerEx ( nullptr, nullptr,
-           CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS )
+           CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, SYNCHRONIZE | TIMER_MODIFY_STATE )
                         );
     }
 
@@ -5013,7 +5013,7 @@ SK_Framerate_WaitUntilQPC (LONGLONG llQPC, HANDLE& hTimer) noexcept
   if ((LONG_PTR)hTimer < 0)
   {             hTimer = SK_HasHighResWaitableTimer ?
     SK_CreateWaitableTimerEx ( nullptr, nullptr,
-       CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS ) :
+       CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, SYNCHRONIZE | TIMER_MODIFY_STATE ) :
     SK_CreateWaitableTimer   ( nullptr, FALSE, nullptr );
   }
 
