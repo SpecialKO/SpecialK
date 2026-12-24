@@ -385,12 +385,7 @@ SK_FetchVersionInfo1 (const wchar_t* wszProduct, bool force)
   }
 
   HINTERNET hInetRoot =
-    InternetOpen (
-      L"Special K Auto-Update",
-        INTERNET_OPEN_TYPE_DIRECT,
-          nullptr, nullptr,
-            0x00
-    );
+    SK_COMPAT_InternetOpen (L"Special K Auto-Update");
 
   if (! hInetRoot)
   {
@@ -873,12 +868,7 @@ SK_FetchVersionInfo2 ( const wchar_t* wszProduct,
   }
 
   HINTERNET hInetRoot =
-    InternetOpen (
-      L"Special K Auto-Update",
-        INTERNET_OPEN_TYPE_DIRECT,
-          nullptr, nullptr,
-            0x00
-    );
+    SK_COMPAT_InternetOpen (L"Special K Auto-Update");
 
   if (! hInetRoot)
   {

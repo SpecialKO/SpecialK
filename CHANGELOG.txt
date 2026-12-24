@@ -1,4 +1,11 @@
-﻿26.12.24.5
+﻿26.12.24.6
+==========
+ + Add more exhaustive workaround for BepInEx winhttp.dll breaking WinINet APIs
+     and only warn the user to remove BepInEx's DLL if it breaks GOG Galaxy.
+ + Do not terminate the async download queue thread if any individual download
+     request encounters an API failure (as opposed to failing HTTP status code).
+
+26.12.24.5
 ==========
  + Merry Christmas Steam pirates; SK no longer runs debug code to test which
      versions of SteamAPI functions are supported by an implementation of

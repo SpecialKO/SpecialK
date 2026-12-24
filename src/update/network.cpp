@@ -136,12 +136,7 @@ DownloadThread (LPVOID user)
   HINTERNET hInetHTTPGetReq  = 0,
             hInetHost        = 0,
   hInetRoot                  =
-    InternetOpen (
-      L"Special K Auto-Update",
-        INTERNET_OPEN_TYPE_DIRECT,
-          nullptr, nullptr,
-            0x00
-    );
+    SK_COMPAT_InternetOpen (L"Special K Auto-Update");
 
   if (! hInetRoot)
     goto CLEANUP;

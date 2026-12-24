@@ -280,16 +280,13 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
           HINTERNET hInetHTTPGetReq  = nullptr,
                     hInetHost        = nullptr,
           hInetRoot                  =
-            InternetOpen (
+            SK_COMPAT_InternetOpen (
               // Add the version number to the agent for PCGW queries, but leave it out
               //   for others since the exact agent string is used for filtering on
               //     some servers.
               StrStrIW (download.wszHostName, L"www.pcgamingwiki.com") ?
               SK_FormatStringW (L"Special K - Asset Crawler/%ws", SK_VersionStrW).c_str () :
-                                L"Special K - Asset Crawler",
-                INTERNET_OPEN_TYPE_DIRECT,
-                  nullptr, nullptr,
-                    0x00
+                                L"Special K - Asset Crawler"
             );
 
           if (config.system.log_level > 0)
@@ -329,8 +326,12 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
             return 0;
           };
 
+          // Skip failed requests, this thread is never re-created if it exits
           if (hInetRoot == nullptr)
-            return CLEANUP ();
+          {
+            CLEANUP ();
+            continue;
+          }
 
           DWORD_PTR dwInetCtx = 0;
 
@@ -345,7 +346,8 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
 
           if (hInetHost == nullptr)
           {
-            return CLEANUP ();
+            CLEANUP ();
+            continue;
           }
 
           hInetHTTPGetReq =
@@ -371,7 +373,8 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
 
           if (hInetHTTPGetReq == nullptr)
           {
-            return CLEANUP ();
+            CLEANUP ();
+            continue;
           }
 
           if ( HttpSendRequestW ( hInetHTTPGetReq,
