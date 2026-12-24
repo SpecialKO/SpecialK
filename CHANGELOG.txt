@@ -2,8 +2,6 @@
 ==========
  + Fallback to SK's command line to set NVIDIA driver profile setting as admin
      if setting Vulkan Bridge's debug flags fails using standard NVAPI calls.
- + Treat OpenGL/Vulkan DXGI Layer set to Auto in driver profiles as a suitable
-     value for Vulkan Bridge and do not prompt when set this way already.
  + Added DXGI factory init race mitigation if a game tries to use a factory
      before SK has installed D3D hooks.
 

@@ -3731,12 +3731,8 @@ BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
   NVAPI_CALL    (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_LAYERED_PRESENT_ID, &ogl_dx_present_layer_val));
   NVAPI_VERBOSE ();
 
-  // nb: assume that OGL_DX_LAYERED_PRESENT_AUTO means OGL_DX_LAYERED_PRESENT_DXGI in all cases we care about.
-  //
   BOOL bRet =
-   (                   ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_AUTO
-                   ||  ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_DXGI )
-                   &&
+   (                   ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_DXGI      ) &&
    ( !bRequireDXVK || (ogl_dx_present_debug_val.u32CurrentValue  & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
                                                                    (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
                                       ? TRUE
@@ -3883,14 +3879,8 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
     NVAPI_SET_DWORD (                                        ogl_dx_present_layer_val, OGL_DX_LAYERED_PRESENT_ID, dwLayeredPresent);
     NVAPI_CALL      (SK_DRS_SetSetting (hSession, hProfile, &ogl_dx_present_layer_val));
 
-    bPendingChanges = true;
-
-    // Avoid restarting the game unless absolutely necessary...
-    if ((! bEnable) || (ogl_dx_present_layer_val.u32CurrentValue != OGL_DX_LAYERED_PRESENT_AUTO &&
-                        ogl_dx_present_layer_val.u32CurrentValue != OGL_DX_LAYERED_PRESENT_DXGI))
-    {
-      bRestartRequired = true;
-    }
+    bPendingChanges  = true;
+    bRestartRequired = true;
   }
 
   if (hSession != 0)
