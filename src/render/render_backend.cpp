@@ -4743,9 +4743,6 @@ typedef struct HF_VSDB
 } HF_VSDB;
 #pragma pack (pop)
 
-//\x1A\x00\x00\x01\x01
-//0x1A00000101
-
 inline uint8_t blockType_MonitorDescriptor (uint8_t* block) noexcept
 {
   if (block     != 0 &&
@@ -4935,8 +4932,6 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
                       if (vrr_range.first != vrr_range.second &&
                           vrr_range.first != 0) // If min VRR Range is 0, VRR is Unsupported
                       {
-                        SK_LOGi0 (L"VRR Range: %d - %d", vrr_range.first, vrr_range.second);
-
                         return
                           { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
                       }
@@ -5075,16 +5070,6 @@ SK_RenderBackend_V2::decodeEDIDForName (uint8_t *edid, size_t length) const
 
   uint8_t *end =
     &edid [length - 1];
-
-#if 0
-  int byte_idx = 0;
-
-  while (block < end)
-  {
-    dll_log->Log (L"Byte %lu : %u", byte_idx++, (uint32_t) (*block));
-    ++block;
-  }
-#endif
 
   while (block < end)
   {
