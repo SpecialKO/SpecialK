@@ -590,6 +590,23 @@ SK_NvAPI_GetDefaultDisplayId (void)
 #endif
 #define __SK_SUBSYSTEM__ L"  Nv API  "
 
+bool
+SK_NV_DisableVulkanOn12InteropIfNeeded (void)
+{
+  if (config.nvidia.bugs.need_dx11_vk_interop)
+  {
+    SK_RunOnce (
+      SK_LOGi0 (L"Disabling D3D12/Vulkan Interop in favor of D3D11/Vulkan Interop.")
+    );
+
+    config.compatibility.disable_dx12_vk_interop = true;
+
+    return true;
+  }
+
+  return false;
+}
+
 NvAPI_Status
 __cdecl
 NvAPI_Mosaic_GetDisplayViewportsByResolution_Override ( NvU32   displayId,
@@ -866,11 +883,10 @@ NvAPI_Disp_HdrColorControl_Override ( NvU32              displayId,
 
     if (SK_IsModuleLoaded (L"vulkan-1.dll"))
     {
-      SK_LOGi0 (L"Disabling D3D12/Vulkan Interop in favor of D3D11/Vulkan Interop.");
-
-      config.compatibility.disable_dx12_vk_interop = true;
-
-      return NVAPI_OK;
+      if (SK_NV_DisableVulkanOn12InteropIfNeeded ())
+      {
+        return NVAPI_OK;
+      }
     }
 
     return

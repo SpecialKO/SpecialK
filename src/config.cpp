@@ -882,6 +882,7 @@ struct {
     sk::ParameterBool*    bypass_ansel            = nullptr;
     sk::ParameterBool*    streamline_compat       = nullptr;
     sk::ParameterBool*    reflex_never_sleeps     = nullptr;
+    sk::ParameterBool*    need_dx11_vulkan_interop= nullptr;
   } bugs;
 
   struct
@@ -2350,6 +2351,7 @@ auto DeclKeybind =
     ConfigEntry (nvidia.bugs.bypass_ansel,               L"Forcefully block nvcamera{64}.dll",                         dll_ini,         L"NVIDIA.Bugs",           L"DisableAnselShimLoader"),
     ConfigEntry (nvidia.bugs.streamline_compat,          L"Alternate DXGI/D3D11/D3D12 Hook Implementation for NV BUG", dll_ini,         L"NVIDIA.Bugs",           L"StreamlineCompatibilityMode"),
     ConfigEntry (nvidia.bugs.reflex_never_sleeps,        L"Compat hack for games that use DLSS FrameGen without Sleep",dll_ini,         L"NVIDIA.Bugs",           L"ReflexNeverSleeps"),
+    ConfigEntry (nvidia.bugs.need_dx11_vulkan_interop,   L"Compat hack for cases where D3D12/VK interop does not work",dll_ini,         L"NVIDIA.Bugs",           L"RequireDx11ForVkInterop"),
     ConfigEntry (nvidia.sli.compatibility,               L"SLI Compatibility Bits",                                    dll_ini,         L"NVIDIA.SLI",            L"CompatibilityBits"),
     ConfigEntry (nvidia.sli.num_gpus,                    L"SLI GPU Count",                                             dll_ini,         L"NVIDIA.SLI",            L"NumberOfGPUs"),
     ConfigEntry (nvidia.sli.mode,                        L"SLI Mode",                                                  dll_ini,         L"NVIDIA.SLI",            L"Mode"),
@@ -4999,6 +5001,8 @@ auto DeclKeybind =
                            ->load (config.compatibility.reshade_mode);
   nvidia.bugs.reflex_never_sleeps
                            ->load (config.nvidia.bugs.reflex_never_sleeps);
+  nvidia.bugs.need_dx11_vulkan_interop
+                           ->load (config.nvidia.bugs.need_dx11_vk_interop);
 
   if (amd.adl.disable->load (config.apis.ADL.enable))
      config.apis.ADL.enable = (! amd.adl.disable->get_value ());
@@ -7229,6 +7233,7 @@ SK_SaveConfig ( std::wstring name,
   nvidia.bugs.snuffed_ansel->store            (config.nvidia.bugs.snuffed_ansel);
   nvidia.bugs.bypass_ansel->store             (config.nvidia.bugs.bypass_ansel);
   nvidia.bugs.reflex_never_sleeps->store      (config.nvidia.bugs.reflex_never_sleeps);
+  nvidia.bugs.need_dx11_vulkan_interop->store (config.nvidia.bugs.need_dx11_vk_interop);
 
   input.keyboard.catch_alt_f4->store          (config.input.keyboard.catch_alt_f4);
   input.keyboard.bypass_alt_f4->store         (config.input.keyboard.override_alt_f4);

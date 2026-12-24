@@ -1,4 +1,20 @@
-﻿26.12.24.3
+﻿26.12.24.4
+==========
+ + Begin testing support for NV's D3D12-based DXGI/Vk interop (driver prefers)
+     rather than always forcing it to fallback to D3D11.
+
+   >> NOTE: scRGB HDR always causes the D3D11 path to be taken, HDR10 allows
+              the driver to use D3D12-based interop.
+
+ + Added INI setting to control DXGI interop implementation on NV drivers:
+
+     [NVIDIA.Bugs]
+     RequireDx11ForVkInterop={true|false}  Default: false
+
+   * Generally the worst that should happen if this is set wrong, is everything
+       turns purple/blue (check Force10BpcSDR in INI before changing this...)
+
+26.12.24.3
 ==========
  + Stop persistently storing "Force10BpcSDR" when bypassing NV's DXGI interop,
      and only apply this hack on D3D11 interop SwapChains.

@@ -7418,15 +7418,8 @@ SK_AMD_CheckForVkInterop (LPCVOID lpReturnAddr)
   return FALSE;
 }
 
-void
-SK_NV_DisableVulkanOn12Interop (void)
-{
-  SK_RunOnce (
-    SK_LOGi0 (L"Disabling D3D12/Vulkan Interop in favor of D3D11/Vulkan Interop.")
-  );
-
-  config.compatibility.disable_dx12_vk_interop = true;
-}
+bool
+SK_NV_DisableVulkanOn12InteropIfNeeded (void);
 
 HRESULT
 STDMETHODCALLTYPE
@@ -7561,12 +7554,13 @@ _In_opt_       IDXGIOutput                     *pRestrictToOutput,
           //   interop, so add an extra test for the presence of NVIDIA's OpenGL/Vulkan driver first.
           if (nvoglv_caller || (vulkan1_caller && hModNVOGLV != 0))
           {
-            SK_LOGi0 (
-              L"Suspected NVIDIA Vulkan/D3D12 interop detected, disabling D3D12/Vulkan "
-              L"interop for the rest of the session."
-            );
-
-            SK_NV_DisableVulkanOn12Interop ();
+            if (SK_NV_DisableVulkanOn12InteropIfNeeded ())
+            {
+              SK_LOGi0 (
+                L"Suspected NVIDIA Vulkan/D3D12 interop detected, disabling D3D12/Vulkan "
+                L"interop for the rest of the session."
+              );
+            }
           }
         }
       }
@@ -7857,8 +7851,8 @@ _In_opt_       IDXGIOutput                     *pRestrictToOutput,
 
           // Shortly after this, NV's driver will check colorspace support,
           //   we will fake non-support, and it will respond by creating
-          //     a D3D11 SwapChain...
-          SK_NV_DisableVulkanOn12Interop ();
+          //     a D3D11 SwapChain (if needed)...
+          SK_NV_DisableVulkanOn12InteropIfNeeded ();
         }
       }
     }
@@ -8746,7 +8740,7 @@ WINAPI CreateDXGIFactory1 (REFIID   riid,
     {
       if (nvoglv_caller || vulkan1_caller)
       {
-        SK_NV_DisableVulkanOn12Interop ();
+        SK_NV_DisableVulkanOn12InteropIfNeeded ();
         
         UINT                                   uiFlagAsInterop = SK_DXGI_VK_INTEROP_TYPE_NV;
           ((IDXGIFactory *)(*ppFactory))->SetPrivateData (
@@ -9793,7 +9787,7 @@ IDXGISwapChain3_CheckColorSpaceSupport_Override (
   bool vulkan1_caller = SK_IsModuleInCallstack (SK_GetModuleHandleW (L"vulkan-1"));
 
   // NVIDIA will fallback to a D3D11 SwapChain for interop if we tell it that a colorspace is unsupported.
-  if (config.compatibility.disable_dx12_vk_interop || nvoglv_caller || vulkan1_caller)
+  if (config.compatibility.disable_dx12_vk_interop || (config.nvidia.bugs.need_dx11_vk_interop && (nvoglv_caller || vulkan1_caller)))
   {   config.compatibility.disable_dx12_vk_interop = true; // Set this so it will trigger even if called by something wrapping the SwapChain
     SK_ComPtr <ID3D11Device> pDevice11;
     if (FAILED (This->GetDevice (IID_ID3D11Device, (void **)&pDevice11.p)))
