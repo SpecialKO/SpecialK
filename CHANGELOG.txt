@@ -1,4 +1,9 @@
-﻿26.12.24.6
+﻿26.12.24.7
+==========
+ + Improved handling of games that use multiple DirectInput 7 or 8 device
+     instances simultaneously and/or with different data formats.          #414
+
+26.12.24.6
 ==========
  + Add more exhaustive workaround for BepInEx winhttp.dll breaking WinINet APIs
      and only warn the user to remove BepInEx's DLL if it breaks GOG Galaxy.
