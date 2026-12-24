@@ -3880,101 +3880,21 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
 
   if (ogl_dx_present_layer_val.u32CurrentValue != dwLayeredPresent)
   {
-    NVAPI_SET_DWORD (                                      ogl_dx_present_layer_val, OGL_DX_LAYERED_PRESENT_ID, dwLayeredPresent);
-    NVAPI_CALL    (SK_DRS_SetSetting (hSession, hProfile, &ogl_dx_present_layer_val));
+    NVAPI_SET_DWORD (                                        ogl_dx_present_layer_val, OGL_DX_LAYERED_PRESENT_ID, dwLayeredPresent);
+    NVAPI_CALL      (SK_DRS_SetSetting (hSession, hProfile, &ogl_dx_present_layer_val));
 
-    bPendingChanges  = true;
-    bRestartRequired = true;
-  }
+    bPendingChanges = true;
 
-  // Legacy stuff no longer necessary due to NvAPI_SetSettingEx () function, which allows setting
-  //   these values without admin privileges...
-#if 0
-  if (! SK_IsAdmin ())
-  {
-    if (bEnable)
+    // Avoid restarting the game unless absolutely necessary...
+    if ((! bEnable) || (ogl_dx_present_layer_val.u32CurrentValue != OGL_DX_LAYERED_PRESENT_AUTO &&
+                        ogl_dx_present_layer_val.u32CurrentValue != OGL_DX_LAYERED_PRESENT_DXGI))
     {
-      if ((ogl_dx_present_debug_val.u32CurrentValue & (uiOptimalInteropFlags))
-                                                   != (uiOptimalInteropFlags))
-      {
-        if (bPendingChanges)
-        {   bPendingChanges = false;
-          NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
-        }
-
-        NVAPI_CALL (DRS_DestroySession (hSession));
-                                        hSession = 0;
-
-        std::wstring wszCommand =
-          SK_FormatStringW (
-            L"rundll32.exe \"%ws\", RunDLL_NvAPI_SetDWORD %x %x %ws",
-              SK_GetModuleFullName (SK_GetDLL ()).c_str (),
-                OGL_DX_PRESENT_DEBUG_ID, /*ogl_dx_present_debug_val.u32CurrentValue |*/ uiOptimalInteropFlags,
-                  app_name.c_str ()
-                  
-          );
-
-        if ( IDOK ==
-               SK_MessageBox ( L"Special K's Vulkan Bridge Will Be Enabled\r\n\r\tA game restart is required.",
-                               L"NVIDIA Vulkan/DXGI Layer Setup", MB_OKCANCEL | MB_ICONINFORMATION )
-           )
-        {
-          SK_ElevateToAdmin (wszCommand.c_str (), false);
-          bRestartRequired = true;
-        }
-
-        else
-        {
-          return FALSE;
-        }
-      }
-    }
-
-    else
-    {
-      if ((ogl_dx_present_debug_val.u32CurrentValue & ENABLE_DXVK)
-                                                   == ENABLE_DXVK)
-      {
-        if (bPendingChanges)
-        {   bPendingChanges = false;
-          NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
-        }
-
-        NVAPI_CALL (DRS_DestroySession (hSession));
-                                        hSession = 0;
-
-        std::wstring wszCommand =
-          SK_FormatStringW (
-            L"rundll32.exe \"%ws\", RunDLL_NvAPI_SetDWORD %x %x %ws",
-              SK_GetModuleFullName (SK_GetDLL ()).c_str (),
-                OGL_DX_PRESENT_DEBUG_ID, 0x0/*ogl_dx_present_debug_val.u32CurrentValue & ~ENABLE_DXVK*/,
-                  app_name.c_str ()
-                  
-          );
-
-        if ( IDOK ==
-               SK_MessageBox ( L"Special K's Vulkan Bridge Will Be Disabled\r\n\r\tA game restart is required.",
-                               L"NVIDIA Vulkan/DXGI Layer Setup", MB_OKCANCEL | MB_ICONINFORMATION )
-           )
-        {
-          SK_ElevateToAdmin (wszCommand.c_str (), false);
-          bRestartRequired = true;
-        }
-
-        else
-        {
-          return TRUE;
-        }
-      }
+      bRestartRequired = true;
     }
   }
-#endif
 
   if (hSession != 0)
   {
-    // Admin check above no longer necessary due to undocumented NvAPI_SetSettingEx () function,
-    //   which allows setting values without admin privileges...
-
     NvU32 new_val =
       bEnable ? /*ogl_dx_present_debug_val.u32CurrentValue |*/
                  uiOptimalInteropFlags
@@ -3984,7 +3904,7 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
     NvU32 orig_val =
       ogl_dx_present_debug_val.u32CurrentValue;
 
-    NVAPI_SET_DWORD (                                        ogl_dx_present_debug_val,    OGL_DX_PRESENT_DEBUG_ID, new_val);
+    NVAPI_SET_DWORD (                                        ogl_dx_present_debug_val, OGL_DX_PRESENT_DEBUG_ID, new_val);
     NVAPI_CALL      (SK_DRS_SetSetting (hSession, hProfile, &ogl_dx_present_debug_val));
 
     if (new_val != orig_val)
