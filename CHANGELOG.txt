@@ -1,4 +1,17 @@
-﻿26.12.24.4
+﻿26.12.24.5
+==========
+ + Merry Christmas Steam pirates; SK no longer runs debug code to test which
+     versions of SteamAPI functions are supported by an implementation of
+       SteamAPI.
+
+    * Will get rid of many error messages about SK trying to use an interface
+        version the crack does not expect.
+
+    -> Evidently some non-standard legitimate Steam wrappers used by games also
+         give unnecessary error messages to the user for unexpected interface
+           versions. So those are gone now too in the 1% of cases this happens.
+
+26.12.24.4
 ==========
  + Begin testing support for NV's D3D12-based DXGI/Vk interop (driver prefers)
      rather than always forcing it to fallback to D3D11.

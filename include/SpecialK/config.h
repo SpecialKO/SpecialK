@@ -473,6 +473,8 @@ struct sk_config_t
     bool        crapcom_mode          = false;  // Workaround for CAPCOM DRM
     bool        disable_integration   = false;  // Specifically disables Steam integration,
                                                 //   while allowing other stores...
+    bool        test_interface_vers   = false;  // Find maximum supported versions for debug;
+                                                //   pisses off cracks (unintentional).
 
     struct screenshot_handler_s {
       bool      enable_hook           =  true;
