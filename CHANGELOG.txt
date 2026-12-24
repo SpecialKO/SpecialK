@@ -1,4 +1,9 @@
-﻿26.12.23.1
+﻿26.12.24
+========
+ + Fixed incorrect HDMI 2.1 VRR detection on HDMI 2.0 displays or displays with
+     VRR turned off.
+
+26.12.23.1
 ==========
  + Fallback to SK's command line to set NVIDIA driver profile setting as admin
      if setting Vulkan Bridge's debug flags fails using standard NVAPI calls.

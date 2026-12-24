@@ -4671,6 +4671,78 @@ DXGIColorSpaceToStr (DXGI_COLOR_SPACE_TYPE space) noexcept;
 #define HFSC_IEEE_OUI                  0xc45dd8
 #define FSR_IEEE_OUI                       0x1a
 
+#pragma pack (push, 1)
+typedef struct HF_VSDB
+{
+  // Byte 0: CTA-861 data block header
+  uint8_t length                 : 5; // Bytes following this one
+  uint8_t tag                    : 3; // 3 = Vendor-Specific Data Block
+
+  // Bytes 1-3: HDMI Forum OUI C4-5D-D8, stored LSB first
+  uint8_t oui [3];                    // { 0xD8, 0x5D, 0xC4 }
+
+  // Byte 4
+  uint8_t version;                    // 1
+
+  // Byte 5
+  uint8_t max_tmds_char_rate;         // x 5 MHz; 0 = max is <= 340 MHz
+
+  // Byte 6
+  uint8_t osd_disparity_3d       : 1;
+  uint8_t dual_view_3d           : 1;
+  uint8_t independent_view_3d    : 1;
+  uint8_t lte_340mcsc_scramble   : 1; // Scrambling at <= 340 Mcsc
+  uint8_t ccbpci                 : 1; // Color Content Bits Per Component Indication
+  uint8_t cable_status           : 1;
+  uint8_t rr_capable             : 1; // SCDC Read Request
+  uint8_t scdc_present           : 1;
+
+  // Byte 7
+  uint8_t dc_30bit_420           : 1; // 10 bpc 4:2:0
+  uint8_t dc_36bit_420           : 1; // 12 bpc 4:2:0
+  uint8_t dc_48bit_420           : 1; // 16 bpc 4:2:0
+  uint8_t uhd_vic                : 1;
+  uint8_t max_frl_rate           : 4; // See HF_FRL_RATE
+
+  // ---- Optional from here on: check length ----
+
+  // Byte 8 (length >= 8)
+  uint8_t fapa_start_location    : 1;
+  uint8_t allm                   : 1; // Auto Low Latency Mode
+  uint8_t fva                    : 1; // Fast VActive (Quick Frame Transport)
+  uint8_t neg_mvrr               : 1; // Negative Mvrr values
+  uint8_t cinema_vrr             : 1; // Deprecated
+  uint8_t m_delta                : 1;
+  uint8_t qms                    : 1; // Quick Media Switching
+  uint8_t fapa_end_extended      : 1;
+
+  // Byte 9 (length >= 10 for the complete VRR range)
+  uint8_t vrr_min                : 6; // Hz; 0 = no VRR
+  uint8_t vrr_max_hi             : 2; // Bits 9:8 of VRRmax
+
+  // Byte 10
+  uint8_t vrr_max_lo;                 // Bits 7:0 of VRRmax
+
+  // Byte 11 (length >= 13 for the complete DSC info)
+  uint8_t dsc_10bpc              : 1;
+  uint8_t dsc_12bpc              : 1;
+  uint8_t dsc_16bpc              : 1;
+  uint8_t dsc_all_bpp            : 1;
+  uint8_t qms_tfr_min            : 1;
+  uint8_t qms_tfr_max            : 1;
+  uint8_t dsc_native_420         : 1;
+  uint8_t dsc_1p2                : 1; // VESA DSC 1.2a supported
+
+  // Byte 12
+  uint8_t dsc_max_slices         : 4; // Encoded, not a literal count
+  uint8_t dsc_max_frl_rate       : 4; // See HF_FRL_RATE
+
+  // Byte 13
+  uint8_t dsc_total_chunk_kbytes : 6; // Bytes = 1024 * (1 + value)
+  uint8_t reserved               : 2;
+} HF_VSDB;
+#pragma pack (pop)
+
 //\x1A\x00\x00\x01\x01
 //0x1A00000101
 
@@ -4827,13 +4899,17 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
                 // HDMI Forum Sink Capabilities (the normal one)
                 if (block [i + 1] == HFSC_DATA_BLOCK)
                 {
-                  auto vrr_range =
-                    SK_EDID_GetMonitorVRRRange (&block [i]);
-
-                  if (vrr_range.first != vrr_range.second)
+                  if (size >= 10) // VRR Range is optional; stored in bytes 9 and 10.
                   {
-                    return
-                      { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                    auto vrr_range =
+                      SK_EDID_GetMonitorVRRRange (&block [i + HFSC_HEADER_SIZE]);
+
+                    if (vrr_range.first != vrr_range.second &&
+                        vrr_range.first != 0) // If min VRR Range is 0, VRR is Unsupported
+                    {
+                      return
+                        { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                    }
                   }
                 }
               } break;
@@ -4851,13 +4927,19 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
                   // HDMI Forum Sink Capabilities (as part of VSDB)
                   case HFSC_IEEE_OUI:
                   {
-                    auto vrr_range =
-                      SK_EDID_GetMonitorVRRRange (&block [i + HFSC_HEADER_SIZE], oui);
-
-                    if (vrr_range.first != vrr_range.second)
+                    if (size >= 10) // VRR Range is optional; stored in bytes 9 and 10.
                     {
-                      return
-                        { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                      auto vrr_range =
+                        SK_EDID_GetMonitorVRRRange (&block [i + HFSC_HEADER_SIZE], oui);
+
+                      if (vrr_range.first != vrr_range.second &&
+                          vrr_range.first != 0) // If min VRR Range is 0, VRR is Unsupported
+                      {
+                        SK_LOGi0 (L"VRR Range: %d - %d", vrr_range.first, vrr_range.second);
+
+                        return
+                          { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                      }
                     }
                   } break;
                   case FSR_IEEE_OUI:
