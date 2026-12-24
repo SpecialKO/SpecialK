@@ -1979,9 +1979,9 @@ SK_VK_CreateInstance (
 {
   if (sk::NVAPI::nv_hardware && !SK_IsCurrentGame (SK_GAME_ID::DOOMTheDarkAges))
   {
-    if (config.apis.NvAPI.vulkan_bridge == -1 && !SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk))
+    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
     {
-      const auto ret = config.apis.d3d9.native_dxvk == 1
+      const auto ret = config.apis.d3d9.native_dxvk == SK_Enabled
       ? IDYES
       : SK_MessageBox (
           L"Enable Special K VulkanBridge?\r\n\r\n\t(Required for some Vulkan games)",
@@ -1990,9 +1990,9 @@ SK_VK_CreateInstance (
 
       if (ret == IDYES)
       {
-        config.apis.NvAPI.vulkan_bridge = 1;
+        config.apis.NvAPI.vulkan_bridge = SK_Enabled;
 
-        if (! SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk))
+        if (! SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
         {
           config.utility.save_async   (    );
           SK_NvAPI_EnableVulkanBridge (TRUE);
@@ -2002,10 +2002,10 @@ SK_VK_CreateInstance (
 
       else if (ret == IDNO)
       {
-        config.apis.NvAPI.vulkan_bridge = 0;
+        config.apis.NvAPI.vulkan_bridge = SK_Disabled;
         config.utility.save_async ();
 
-        if (SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk))
+        if (SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
         {
           SK_RestartGame ();
         }
