@@ -1368,7 +1368,7 @@ SK_COMPAT_WarnIfIncompatibleWinHTTP (void)
 {
   if (SK_COMPAT_IsIncompatibleWinHTTP ())
   {
-    if (SK_GetModuleHandleW (SK_RunLHIfBitness (63, L"galaxy64.dll",
+    if (SK_GetModuleHandleW (SK_RunLHIfBitness (64, L"galaxy64.dll",
                                                     L"galaxy.dll")))
     {
       SK_RunOnce (
