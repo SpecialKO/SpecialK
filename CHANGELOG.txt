@@ -1,4 +1,9 @@
-﻿26.12.24.2
+﻿26.12.24.3
+==========
+ + Stop persistently storing "Force10BpcSDR" when bypassing NV's DXGI interop,
+     and only apply this hack on D3D11 interop SwapChains.
+
+26.12.24.2
 ==========
  + Fixed several issues with PresentMon ETW session registration and recycling
      of old sessions when a game does not cleanly exit.

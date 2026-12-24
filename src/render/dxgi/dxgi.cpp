@@ -441,7 +441,8 @@ static volatile ULONG __osd_frames_drawn = 0;
 
 DXGI_FORMAT
 SK_DXGI_PickHDRFormat ( DXGI_FORMAT fmt_orig, BOOL bWindowed,
-                                              BOOL bFlipModel ) noexcept
+                                              BOOL bFlipModel,
+                                              BOOL bInteropLayer ) noexcept
 {
   SK_RenderBackend& rb =
     SK_GetCurrentRenderBackend ();
@@ -454,23 +455,26 @@ SK_DXGI_PickHDRFormat ( DXGI_FORMAT fmt_orig, BOOL bWindowed,
 
   // Hack to prevent NV's Vulkan/DXGI Interop SwapChain from destroying itself
   //   if HDR is not enabled.
-  if (sk::NVAPI::nv_hardware && config.apis.NvAPI.vulkan_bridge == 1 && GetModuleHandle (L"vulkan-1.dll"))
+  if (bInteropLayer)
   {
-    // In case we are on a system with both AMD and NV GPUs, check
-    //   for AMD's Vulkan layer as an indication to bail-out
-    const bool bIsAMD =
-      SK_IsModuleLoaded (
-        SK_RunLHIfBitness (64, L"amdvlk64.dll",
-                               L"amdvlk32.dll"));
-
-    // Native scRGB, or 10-bpc SDR/HDR do not need this...
-    if (fmt_orig != DXGI_FORMAT_R16G16B16A16_FLOAT &&
-        fmt_orig != DXGI_FORMAT_R10G10B10A2_UNORM)
+    if (sk::NVAPI::nv_hardware && config.apis.NvAPI.vulkan_bridge != SK_Disabled && GetModuleHandle (L"vulkan-1.dll"))
     {
-      if (! bIsAMD)
+      // In case we are on a system with both AMD and NV GPUs, check
+      //   for AMD's Vulkan layer as an indication to bail-out
+      const bool bIsAMD =
+        SK_IsModuleLoaded (
+          SK_RunLHIfBitness (64, L"amdvlk64.dll",
+                                 L"amdvlk32.dll"));
+
+      // Native scRGB, or 10-bpc SDR/HDR do not need this...
+      if (fmt_orig != DXGI_FORMAT_R16G16B16A16_FLOAT &&
+          fmt_orig != DXGI_FORMAT_R10G10B10A2_UNORM)
       {
-        TenBitSwap                       = true;
-        config.render.output.force_10bpc = true;
+        if (! bIsAMD)
+        {
+          TenBitSwap                         = true;
+          config.render.output.interop_10bpc = true;
+        }
       }
     }
   }
@@ -4609,7 +4613,7 @@ SK_DXGI_ResizeTarget ( IDXGISwapChain *This,
       new_new_params.Height  =  std::max ( max_y , min_y );
 
       pNewNewTargetParameters->Format =
-        SK_DXGI_PickHDRFormat (pNewNewTargetParameters->Format, FALSE, TRUE);
+        SK_DXGI_PickHDRFormat (pNewNewTargetParameters->Format, FALSE, TRUE, FALSE);
     }
 
     ret =
@@ -4908,7 +4912,7 @@ DXGISwap3_ResizeBuffers1_Override (IDXGISwapChain3* This,
     SK_DXGI_FixUpLatencyWaitFlag (This, SwapChainFlags);
   NewFormat      =
     SK_DXGI_PickHDRFormat ( NewFormat, swap_desc.Windowed,
-        SK_DXGI_IsFlipModelSwapEffect (swap_desc.SwapEffect) );
+        SK_DXGI_IsFlipModelSwapEffect (swap_desc.SwapEffect), FALSE );
 
 
   //
@@ -5707,7 +5711,7 @@ SK_DXGI_CreateSwapChain_PreInit (
         }
       }
 
-      if (config.render.output.force_10bpc && (! __SK_HDR_16BitSwap) && SK_CanModifySwapchain ())
+      if ((config.render.output.force_10bpc || config.render.output.interop_10bpc) && (! __SK_HDR_16BitSwap) && SK_CanModifySwapchain ())
       {
         if ( DirectX::MakeTypeless (pDesc->BufferDesc.Format) ==
              DirectX::MakeTypeless (DXGI_FORMAT_R8G8B8A8_UNORM) || 
@@ -5926,7 +5930,7 @@ SK_DXGI_CreateSwapChain_PreInit (
       }
 
       pDesc->BufferDesc.Format =
-        SK_DXGI_PickHDRFormat (pDesc->BufferDesc.Format, FALSE, TRUE);
+        SK_DXGI_PickHDRFormat (pDesc->BufferDesc.Format, FALSE, TRUE, !bIsD3D12);
 
       if (pDesc->SampleDesc.Count != 1)
       {

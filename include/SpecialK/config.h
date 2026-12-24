@@ -978,6 +978,7 @@ struct sk_config_t
       bool    force_8bpc           = false; ///< UNUSED
       bool    force_10bpc          = false; ///< D3D9/11/12
       bool    force_16bpc          = false; ///< UNUSED
+      bool    interop_10bpc        = false; ///< NV DRIVER HACK to stop SwapChain recreation
     } output;
 
     struct {
