@@ -4996,6 +4996,7 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
 
       case DISPLAY_DESCRIPTOR_RANGE_LIMITS:
       {
+#if 0
         uint16_t range_min = 0,
                  range_max = 0;
 
@@ -5011,6 +5012,7 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
           return
             { range_min, range_max, "Variable Refresh" };
         }
+#endif
 
         block += DISPLAY_DESCRIPTOR_DATA_SIZE;
       } break;

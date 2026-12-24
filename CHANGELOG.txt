@@ -2,6 +2,8 @@
 ==========
  + Reduce AutoVRR reactivation frequency when framerate limit is very close to
      the optimal VRR max already.
+ + On non-NVIDIA systems, ignore VRR screens (i.e. gaming handhelds) that do not
+     contain standard VESA Adaptive Sync / G-Sync / HDMI VRR info in EDID.
 
 26.12.24
 ========
