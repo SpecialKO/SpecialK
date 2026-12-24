@@ -3658,17 +3658,6 @@ BOOL SK_NvAPI_SetVRREnablement (BOOL bEnable)
   return bRet;
 }
 
-// On recent NVIDIA drivers since the separation of NvAPI into nvapi64 and nvapi64_impl.dll,
-//   the driver settings API will crash in many Vulkan applications inside driver code...
-//
-//  * Just let NV's driver be flaky, don't have time to deal with this.
-//
-BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
-{
-  // This is completely undefined on Linux, there is no real DXGI to interop with :)
-  if (config.compatibility.using_wine)
-    return !bEnable;
-
 #define OGL_DX_PRESENT_DEBUG_ID       0x20324987
 #define DISABLE_FULLSCREEN_OPT        0x00000001
 #define ENABLE_DFLIP_ALWAYS           0x00000004
@@ -3685,6 +3674,84 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
 #define OGL_DX_LAYERED_PRESENT_NATIVE 0x00000000
 #define OGL_DX_LAYERED_PRESENT_DXGI   0x00000001
 #define OGL_DX_LAYERED_PRESENT_AUTO   0x00000002
+
+BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
+{
+  // This is completely undefined on Linux, there is no real DXGI to interop with :)
+  if (config.compatibility.using_wine)
+    return FALSE;
+
+  if (! nv_hardware)
+    return FALSE;
+
+  NvAPI_Status       ret       = NVAPI_ERROR;
+  NvDRSSessionHandle hSession  = { };
+
+  NVAPI_CALL (DRS_CreateSession (&hSession));
+  NVAPI_CALL (DRS_LoadSettings  ( hSession));
+
+               NvDRSProfileHandle hProfile       = { };
+  std::unique_ptr    <NVDRS_APPLICATION> app_ptr =
+    std::make_unique <NVDRS_APPLICATION> ();
+  NVDRS_APPLICATION&                     app     =
+                                        *app_ptr;
+
+  NVAPI_SILENT ();
+
+  app.version = NVDRS_APPLICATION_VER;
+  ret         = NVAPI_ERROR;
+
+  NVAPI_CALL2 ( DRS_FindApplicationByName ( hSession,
+                                              (NvU16 *)app_name.c_str (),
+                                                &hProfile,
+                                                  &app ),
+                ret );
+
+  // This is a status check only, if no profile exists, do not create one.
+  if (ret == NVAPI_EXECUTABLE_NOT_FOUND)
+  {
+    NVAPI_CALL (DRS_GetBaseProfile (hSession, &hProfile));
+
+    if (ret != NVAPI_OK)
+    {
+      NVAPI_CALL (DRS_DestroySession (hSession));
+      return FALSE;
+    }
+  }
+
+  NVDRS_SETTING ogl_dx_present_debug_val         = {               };
+                ogl_dx_present_debug_val.version = NVDRS_SETTING_VER;
+
+  NVDRS_SETTING ogl_dx_present_layer_val         = {               };
+                ogl_dx_present_layer_val.version = NVDRS_SETTING_VER;
+
+  // These settings may not exist, and getting back a value of 0 is okay...
+  NVAPI_SILENT  ();
+  NVAPI_CALL    (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_PRESENT_DEBUG_ID,   &ogl_dx_present_debug_val));
+  NVAPI_CALL    (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_LAYERED_PRESENT_ID, &ogl_dx_present_layer_val));
+  NVAPI_VERBOSE ();
+
+  // nb: assume that OGL_DX_LAYERED_PRESENT_AUTO means OGL_DX_LAYERED_PRESENT_DXGI in all cases we care about.
+  //
+  BOOL bRet =
+   (                   ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_AUTO
+                   ||  ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_DXGI )
+                   &&
+   ( !bRequireDXVK || (ogl_dx_present_debug_val.u32CurrentValue  & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
+                                                                   (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
+                                      ? TRUE
+                                      : FALSE;
+
+  NVAPI_CALL (DRS_DestroySession (hSession));
+
+  return bRet;
+}
+
+BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
+{
+  // This is completely undefined on Linux, there is no real DXGI to interop with :)
+  if (config.compatibility.using_wine)
+    return !bEnable;
 
   static constexpr int uiOptimalInteropFlags =
     ( DISABLE_FULLSCREEN_OPT      | ENABLE_DFLIP_ALWAYS     |
@@ -3717,7 +3784,7 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
                                                   &app ),
                 ret );
 
-  if (ret != NVAPI_OK && ret != NVAPI_EXECUTABLE_NOT_FOUND)
+  if (ret != NVAPI_OK && ret != NVAPI_EXECUTABLE_NOT_FOUND && ret != NVAPI_NO_IMPLEMENTATION)
     SK_MessageBox (SK_FormatStringW (L"FindApplicationByName Returned %d", ret), L"NVAPI Debug", MB_OK);
 
   if (ret == NVAPI_NO_IMPLEMENTATION)
@@ -3813,8 +3880,8 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
 
   if (ogl_dx_present_layer_val.u32CurrentValue != dwLayeredPresent)
   {
-    NVAPI_SET_DWORD (ogl_dx_present_layer_val,         OGL_DX_LAYERED_PRESENT_ID, dwLayeredPresent);
-    NVAPI_CALL    (DRS_SetSetting (hSession, hProfile, &ogl_dx_present_layer_val));
+    NVAPI_SET_DWORD (                                      ogl_dx_present_layer_val, OGL_DX_LAYERED_PRESENT_ID, dwLayeredPresent);
+    NVAPI_CALL    (SK_DRS_SetSetting (hSession, hProfile, &ogl_dx_present_layer_val));
 
     bPendingChanges  = true;
     bRestartRequired = true;
@@ -3905,23 +3972,42 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
 
   if (hSession != 0)
   {
-    // Highly unlikely that we'll ever reach this point... don't run games as admin! :P
-    //if (SK_IsAdmin ())
+    // Admin check above no longer necessary due to undocumented NvAPI_SetSettingEx () function,
+    //   which allows setting values without admin privileges...
+
+    NvU32 new_val =
+      bEnable ? /*ogl_dx_present_debug_val.u32CurrentValue |*/
+                 uiOptimalInteropFlags
+              :  0x0/*ogl_dx_present_debug_val.u32CurrentValue &
+               (~ENABLE_DXVK)*/;
+
+    NvU32 orig_val =
+      ogl_dx_present_debug_val.u32CurrentValue;
+
+    NVAPI_SET_DWORD (                                        ogl_dx_present_debug_val,    OGL_DX_PRESENT_DEBUG_ID, new_val);
+    NVAPI_CALL      (SK_DRS_SetSetting (hSession, hProfile, &ogl_dx_present_debug_val));
+
+    if (new_val != orig_val)
     {
-      // Admin check above no longer necessary due to undocumented NvAPI_SetSettingEx () function,
-      //   which allows setting values without admin privileges...
+      bPendingChanges = true;
 
-      NvU32 new_val =
-        bEnable ? /*ogl_dx_present_debug_val.u32CurrentValue |*/
-                   uiOptimalInteropFlags
-                :  0x0/*ogl_dx_present_debug_val.u32CurrentValue &
-                 (~ENABLE_DXVK)*/;
-        
-      NVAPI_SET_DWORD (ogl_dx_present_debug_val,    OGL_DX_PRESENT_DEBUG_ID, new_val);
-      NVAPI_CALL      (DRS_SetSetting (hSession, hProfile, &ogl_dx_present_debug_val));
+                                                                                   ogl_dx_present_debug_val.u32CurrentValue++;
+      NVAPI_CALL (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_PRESENT_DEBUG_ID, &ogl_dx_present_debug_val));
 
+      // The API call to set this did not work, so we have to invoke the nuclear option (run command as admin)
       if (ogl_dx_present_debug_val.u32CurrentValue != new_val)
-        bPendingChanges = true;
+      {
+        std::wstring wszCommand =
+          SK_FormatStringW (
+            L"rundll32.exe \"%ws\", RunDLL_NvAPI_SetDWORD %x %x %ws",
+              SK_GetModuleFullName (SK_GetDLL ()).c_str (),
+                OGL_DX_PRESENT_DEBUG_ID, new_val,
+                  app_name.c_str ()
+          );
+
+        SK_ElevateToAdmin (wszCommand.c_str (), false);
+        bRestartRequired = true;
+      }
     }
     NVAPI_VERBOSE ();
 
