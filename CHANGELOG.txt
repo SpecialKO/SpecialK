@@ -1,4 +1,9 @@
-﻿26.12.25
+﻿26.12.25.1
+==========
+ + Add support for DirectInput 3 and 5 and fix up missing hooks on some
+     CoCreateInstance{Ex} (...) paths for creating DirectInput instances.
+
+26.12.25
 ========
  + Add support for chaining hooks on x86/x64 DLL functions that were already
      hot-patched by external code. MinHook alone cannot support these.

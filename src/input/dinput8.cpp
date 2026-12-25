@@ -574,59 +574,63 @@ CoCreateInstanceEx_DI8 (
          ) && config.input.gamepad.hook_dinput8
        )
     {
-      if (SUCCEEDED (pResults->hr) && pResults->pItf != nullptr && pResults->pIID != nullptr)
+      // More than one interface to the same object may be requested
+      for (DWORD i = 0; i < dwCount; ++i)
       {
-        if (*pResults->pIID == IID_IDirectInput8A)
+        if (SUCCEEDED (pResults [i].hr) && pResults [i].pItf != nullptr && pResults [i].pIID != nullptr)
         {
-          if (! IDirectInput8A_CreateDevice_Original)
+          if (*pResults [i].pIID == IID_IDirectInput8A)
           {
-            void** vftable = *(void***)*&pResults->pItf;
+            if (! IDirectInput8A_CreateDevice_Original)
+            {
+              void** vftable = *(void***)pResults [i].pItf;
 
-            if ( MH_OK ==
-              SK_CreateFuncHook (       L"IDirectInput8A::CreateDevice",
-                                         vftable [3],
-                                         IDirectInput8A_CreateDevice_Detour,
-                static_cast_p2p <void> (&IDirectInput8A_CreateDevice_Original) ) )
-                  fns_to_hook.push_back (vftable [3]);
+              if ( MH_OK ==
+                SK_CreateFuncHook (       L"IDirectInput8A::CreateDevice",
+                                           vftable [3],
+                                           IDirectInput8A_CreateDevice_Detour,
+                  static_cast_p2p <void> (&IDirectInput8A_CreateDevice_Original) ) )
+                    fns_to_hook.push_back (vftable [3]);
+            }
+
+            if (! IDirectInput8A_EnumDevices_Original)
+            {
+              void** vftable = *(void***)pResults [i].pItf;
+
+              if ( MH_OK ==
+                SK_CreateFuncHook (       L"IDirectInput8A::EnumDevices",
+                                           vftable [4],
+                                           IDirectInput8A_EnumDevices_Detour,
+                  static_cast_p2p <void> (&IDirectInput8A_EnumDevices_Original) ) )
+                    fns_to_hook.push_back (vftable[4]);
+            }
           }
 
-          if (! IDirectInput8A_EnumDevices_Original)
+          else if (*pResults [i].pIID == IID_IDirectInput8W)
           {
-            void** vftable = *(void***)*&pResults->pItf;
+            if (! IDirectInput8W_CreateDevice_Original)
+            {
+              void** vftable = *(void***)pResults [i].pItf;
 
-            if ( MH_OK ==
-              SK_CreateFuncHook (       L"IDirectInput8A::EnumDevices",
-                                         vftable [4],
-                                         IDirectInput8A_EnumDevices_Detour,
-                static_cast_p2p <void> (&IDirectInput8A_EnumDevices_Original) ) )
-                  fns_to_hook.push_back (vftable[4]);
-          }
-        }
+              if ( MH_OK ==
+                SK_CreateFuncHook (       L"IDirectInput8W::CreateDevice",
+                                           vftable [3],
+                                           IDirectInput8W_CreateDevice_Detour,
+                  static_cast_p2p <void> (&IDirectInput8W_CreateDevice_Original) ) )
+                    fns_to_hook.push_back (vftable [3]);
+            }
 
-        else if (*pResults->pIID == IID_IDirectInput8W)
-        {
-          if (! IDirectInput8W_CreateDevice_Original)
-          {
-            void** vftable = *(void***)*&pResults->pItf;
+            if (! IDirectInput8W_EnumDevices_Original)
+            {
+              void** vftable = *(void***)pResults [i].pItf;
 
-            if ( MH_OK ==
-              SK_CreateFuncHook (       L"IDirectInput8W::CreateDevice",
-                                         vftable [3],
-                                         IDirectInput8W_CreateDevice_Detour,
-                static_cast_p2p <void> (&IDirectInput8W_CreateDevice_Original) ) )
-                  fns_to_hook.push_back (vftable [3]);
-          }
-
-          if (! IDirectInput8W_EnumDevices_Original)
-          {
-            void** vftable = *(void***)*&pResults->pItf;
-
-            if ( MH_OK ==
-              SK_CreateFuncHook (       L"IDirectInput8W::EnumDevices",
-                                         vftable [4],
-                                         IDirectInput8W_EnumDevices_Detour,
-                static_cast_p2p <void> (&IDirectInput8W_EnumDevices_Original) ) )
-                  fns_to_hook.push_back (vftable [4]);
+              if ( MH_OK ==
+                SK_CreateFuncHook (       L"IDirectInput8W::EnumDevices",
+                                           vftable [4],
+                                           IDirectInput8W_EnumDevices_Detour,
+                  static_cast_p2p <void> (&IDirectInput8W_EnumDevices_Original) ) )
+                    fns_to_hook.push_back (vftable [4]);
+            }
           }
         }
       }
