@@ -1506,35 +1506,44 @@ SK::Galaxy::Init (void)
     SK_Thread_ScopedPriority
               scoped_prio (THREAD_PRIORITY_TIME_CRITICAL);
 
-    SK_CreateDLLHook2 (     wszGalaxyDLLName, "?Init@api@galaxy@@YAXAEBUInitOptions@12@@Z",
-                               galaxy::api::Init_Detour,
-      static_cast_p2p <void> (&galaxy::api::Init_Original),
-                                           &Init_Addr );
-    SK_EnableHook     (                     Init_Addr );
+    if (SK_GetProcAddress (   wszGalaxyDLLName, "?Init@api@galaxy@@YAXAEBUInitOptions@12@@Z"))
+    { SK_CreateDLLHook2 (     wszGalaxyDLLName, "?Init@api@galaxy@@YAXAEBUInitOptions@12@@Z",
+                                 galaxy::api::Init_Detour,
+        static_cast_p2p <void> (&galaxy::api::Init_Original),
+                                             &Init_Addr );
+      SK_EnableHook     (                     Init_Addr );
 
-    // Queue these ones, we don't need it immediately
-    SK_CreateDLLHook2 (     wszGalaxyDLLName, "?ProcessData@api@galaxy@@YAXXZ",
-                               galaxy::api::ProcessData_Detour,
-      static_cast_p2p <void> (&galaxy::api::ProcessData_Original) );
-    SK_CreateDLLHook2 (     wszGalaxyDLLName, "?Shutdown@api@galaxy@@YAXXZ",
-                               galaxy::api::Shutdown_Detour,
-      static_cast_p2p <void> (&galaxy::api::Shutdown_Original) );
+      // Queue these ones, we don't need it immediately
+      SK_CreateDLLHook2 (     wszGalaxyDLLName, "?ProcessData@api@galaxy@@YAXXZ",
+                                 galaxy::api::ProcessData_Detour,
+        static_cast_p2p <void> (&galaxy::api::ProcessData_Original) );
+      SK_CreateDLLHook2 (     wszGalaxyDLLName, "?Shutdown@api@galaxy@@YAXXZ",
+                                 galaxy::api::Shutdown_Detour,
+        static_cast_p2p <void> (&galaxy::api::Shutdown_Original) );
+    }
 
 #else
-    SK_CreateDLLHook2 (     wszGalaxyDLLName, "?Init@api@galaxy@@YAXABUInitOptions@12@@Z",
-                               galaxy::api::Init_Detour,
-      static_cast_p2p <void> (&galaxy::api::Init_Original),
-                                           &Init_Addr );
-    SK_EnableHook     (                     Init_Addr );
+    if (SK_GetProcAddress (   wszGalaxyDLLName, "?Init@api@galaxy@@YAXABUInitOptions@12@@Z"))
+    { SK_CreateDLLHook2 (     wszGalaxyDLLName, "?Init@api@galaxy@@YAXABUInitOptions@12@@Z",
+                                 galaxy::api::Init_Detour,
+        static_cast_p2p <void> (&galaxy::api::Init_Original),
+                                             &Init_Addr );
+      SK_EnableHook     (                     Init_Addr );
 
-    // Queue these ones, we don't need it immediately
-    SK_CreateDLLHook2 (     wszGalaxyDLLName, "?ProcessData@api@galaxy@@YAXXZ",
-                               galaxy::api::ProcessData_Detour,
-      static_cast_p2p <void> (&galaxy::api::ProcessData_Original) );
-    SK_CreateDLLHook2 (     wszGalaxyDLLName, "?Shutdown@api@galaxy@@YAXXZ",
-                               galaxy::api::Shutdown_Detour,
-      static_cast_p2p <void> (&galaxy::api::Shutdown_Original) );
+      // Queue these ones, we don't need it immediately
+      SK_CreateDLLHook2 (     wszGalaxyDLLName, "?ProcessData@api@galaxy@@YAXXZ",
+                                 galaxy::api::ProcessData_Detour,
+        static_cast_p2p <void> (&galaxy::api::ProcessData_Original) );
+      SK_CreateDLLHook2 (     wszGalaxyDLLName, "?Shutdown@api@galaxy@@YAXXZ",
+                                 galaxy::api::Shutdown_Detour,
+        static_cast_p2p <void> (&galaxy::api::Shutdown_Original) );
+    }
 #endif
+
+    else
+    {
+      gog_log->Log (L"GOG Galaxy DLL Too Old For Special K Integration!");
+    }
 
     SK_ApplyQueuedHooks ();
   };
