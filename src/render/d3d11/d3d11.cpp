@@ -7614,17 +7614,39 @@ HookD3D11 (LPVOID user)
       // Versioned functions may or may not actually exist discretely depending on
       //   the implementation... so it's necessary to check if the vftable entries
       //     for GetImmediateContext<n> are the same as GetImmediateContext.
-      auto _AreVFtablePtrsSame = [](void **ppInterface0, int idx0,
-                                    void **ppInterface1, int idx1) -> bool
+      //
+      //  * They may also be the same as each other, but not GetImmediateContext,
+      //      so check against every function that has been hooked so far.
+      auto _GetVFtablePtr = [](void **ppInterface, int idx) -> void*
       {
         return
-          (*(void***)*ppInterface0)[idx0] ==
-          (*(void***)*ppInterface1)[idx1];
+          (*(void***)*ppInterface)[idx];
+      };
+
+      std::vector <void *> hooked_funcs = {
+        _GetVFtablePtr ((void **)pHooks->ppDevice, 27), // CreateDeferredContext
+        _GetVFtablePtr ((void **)pHooks->ppDevice, 40)  // GetImmediateContext
+      };
+
+      // Returns false if the function is already hooked, otherwise remembers it;
+      //   only call this if the function is going to be hooked.
+      auto _ShouldHookFunc = [&](void **ppInterface, int idx) -> bool
+      {
+        void* pFunc =
+          _GetVFtablePtr (ppInterface, idx);
+
+        if (std::find (hooked_funcs.cbegin (),
+                       hooked_funcs.cend   (), pFunc) != hooked_funcs.cend ())
+          return false;
+
+        hooked_funcs.push_back (pFunc);
+
+        return true;
       };
 
       if (pDev1 != nullptr)
       {
-        if (! _AreVFtablePtrsSame ((void **)&pDev1.p, 43, (void **)pHooks->ppDevice, 40) && !SK_IsCurrentGame (SK_GAME_ID::FarCry3))
+        if (!SK_IsCurrentGame (SK_GAME_ID::FarCry3) && _ShouldHookFunc ((void **)&pDev1.p, 43))
         {
           DXGI_VIRTUAL_HOOK ( &pDev1, 43,
                                 "ID3D11Device1::GetImmediateContext1",
@@ -7633,7 +7655,7 @@ HookD3D11 (LPVOID user)
                                                  D3D11Dev_GetImmediateContext1_pfn );
         }
 
-        if (! _AreVFtablePtrsSame ((void **)&pDev1.p, 44, (void **)pHooks->ppDevice, 27))
+        if (_ShouldHookFunc ((void **)&pDev1.p, 44))
         {
           DXGI_VIRTUAL_HOOK ( &pDev1, 44,
                                 "ID3D11Device1::CreateDeferredContext1",
@@ -7645,7 +7667,7 @@ HookD3D11 (LPVOID user)
 
       if (pDev2 != nullptr)
       {
-        if (! _AreVFtablePtrsSame ((void **)&pDev2.p, 50, (void **)pHooks->ppDevice, 40) && !SK_IsCurrentGame (SK_GAME_ID::FarCry3))
+        if (!SK_IsCurrentGame (SK_GAME_ID::FarCry3) && _ShouldHookFunc ((void **)&pDev2.p, 50))
         {
           DXGI_VIRTUAL_HOOK ( IID_PPV_ARGS_Helper (&pDev2), 50,
                                 "ID3D11Device2::GetImmediateContext2",
@@ -7654,7 +7676,7 @@ HookD3D11 (LPVOID user)
                                                  D3D11Dev_GetImmediateContext2_pfn );
         }
 
-        if (! _AreVFtablePtrsSame ((void **)&pDev2.p, 51, (void **)pHooks->ppDevice, 27))
+        if (_ShouldHookFunc ((void **)&pDev2.p, 51))
         {
           DXGI_VIRTUAL_HOOK ( IID_PPV_ARGS_Helper (&pDev2), 51,
                                 "ID3D11Device2::CreateDeferredContext2",
@@ -7690,7 +7712,7 @@ HookD3D11 (LPVOID user)
                                    D3D11Dev_CreateRenderTargetView1_Original,
                                    D3D11Dev_CreateRenderTargetView1_pfn );
 
-        if (! _AreVFtablePtrsSame ((void **)&pDev3.p, 61, (void **)pHooks->ppDevice, 40))
+        if (_ShouldHookFunc ((void **)&pDev3.p, 61))
         {
           DXGI_VIRTUAL_HOOK ( IID_PPV_ARGS_Helper (&pDev3), 61,
                                 "ID3D11Device3::GetImmediateContext3",
@@ -7699,7 +7721,7 @@ HookD3D11 (LPVOID user)
                                                  D3D11Dev_GetImmediateContext3_pfn );
         }
 
-        if (! _AreVFtablePtrsSame ((void **)&pDev3.p, 62, (void **)pHooks->ppDevice, 27))
+        if (_ShouldHookFunc ((void **)&pDev3.p, 62))
         {
           DXGI_VIRTUAL_HOOK ( IID_PPV_ARGS_Helper (&pDev3), 62,
                                 "ID3D11Device3::CreateDeferredContext3",
