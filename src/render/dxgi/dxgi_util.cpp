@@ -2453,8 +2453,14 @@ SK_DXGI_IsSwapChainReal (const DXGI_SWAP_CHAIN_DESC& desc) noexcept
   }
 
   if (dummy_window)
-    SK_LOGi0 ( L"Ignoring SwapChain associated with Window Class: %ws",
-                 wszClass );
+  {
+    // Do not log our own dummy window.
+    if (!wcscmp (wszClass, L"Special K Dummy Window Class"))
+    {
+      SK_LOGi0 ( L"Ignoring SwapChain associated with Window Class: %ws",
+                   wszClass );
+    }
+  }
   else
     SK_LOGi1 ( L"Typical SwapChain Associated with Window Class: %ws",
                  wszClass );
