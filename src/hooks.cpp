@@ -969,6 +969,49 @@ SK_QueueDisableDLLHook ( const wchar_t *pwszModule,
     MH_QueueDisableHook (pFuncAddr);
 }
 
+// If other software has hot-patched a function (short jump at its entry point,
+//   to a long jump written into the padding above it), returns the address of
+//     that long jump; otherwise returns nullptr.
+//
+//  * MinHook needs 5 bytes at the entry point, or 5 bytes of unused padding above
+//      it. A hot-patched function has neither, but its long jump can be hooked.
+static void*
+SK_Hook_FindHotPatchJump (void* pFuncAddr) noexcept
+{
+  __try
+  {
+    const auto* pEntry =
+      static_cast <const uint8_t *> (pFuncAddr);
+
+    // JMP rel8
+    if (pEntry == nullptr || pEntry [0] != 0xEB)
+      return nullptr;
+
+    const int offset =
+      2 + static_cast <int8_t> (pEntry [1]);
+
+    // Only consider jumps into the padding immediately above the function
+    if (offset > -5 || offset < -16)
+      return nullptr;
+
+    const uint8_t* pJump =
+      pEntry + offset;
+
+    const bool long_jump =
+      (pJump [0] == 0xE9) ||                                       // JMP rel32
+      (pJump [0] == 0xFF && pJump [1] == 0x25 && offset <= -6);    // JMP [mem]
+
+    if (long_jump)
+      return const_cast <uint8_t *> (pJump);
+  }
+
+  __except (EXCEPTION_EXECUTE_HANDLER)
+  {
+  }
+
+  return nullptr;
+}
+
 MH_STATUS
 __stdcall
 SK_CreateDLLHook2 ( const wchar_t  *pwszModule, const char  *pszProcName,
@@ -1038,6 +1081,37 @@ SK_CreateDLLHook2 ( const wchar_t  *pwszModule, const char  *pszProcName,
       MH_CreateHook ( pFuncAddr,
                         pDetour,
                           ppOriginal );
+
+    // Something else (e.g. DxWrapper) may have hot-patched this function already,
+    //   hook its long jump instead and that software's hook will run after ours.
+    if (status == MH_ERROR_UNSUPPORTED_FUNCTION)
+    {
+      if (void *pHotPatch  = SK_Hook_FindHotPatchJump (pFuncAddr);
+                pHotPatch != nullptr)
+      {
+        const MH_STATUS hotpatch_status =
+          MH_CreateHook ( pHotPatch,
+                            pDetour,
+                              ppOriginal );
+
+        if ( hotpatch_status == MH_OK ||
+             hotpatch_status == MH_ERROR_ALREADY_CREATED )
+        {
+          // The hook must be enabled / removed using this address
+          pFuncAddr = pHotPatch;
+          status    = hotpatch_status;
+
+          if (status == MH_OK)
+          {
+            SK_LOGi0 (
+              L"Function '%hs' in '%ws' was already hot-patched by other "
+              L"software; chaining hook at %p.", pszProcName, pwszModule,
+                                                 pHotPatch
+            );
+          }
+        }
+      }
+    }
   }
 
 

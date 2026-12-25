@@ -1,4 +1,9 @@
-﻿26.12.24.7
+﻿26.12.25
+========
+ + Add support for chaining hooks on x86/x64 DLL functions that were already
+     hot-patched by external code. MinHook alone cannot support these.
+
+26.12.24.7
 ==========
  + Improved handling of games that use multiple DirectInput 7 or 8 device
      instances simultaneously and/or with different data formats.          #414
