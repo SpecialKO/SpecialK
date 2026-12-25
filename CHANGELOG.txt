@@ -1,4 +1,13 @@
-﻿26.12.25.1
+﻿26.12.25.2
+==========
+ + Added validation checks to log if any of SK's D3D/DXGI hooks come from
+     shenanigans caused by Windows Compatibility shims (apphelp.dll).
+ + Re-hook D3D9 Present[Ex], Reset[Ex] and CreateAdditionalSwapChains if
+     apphelp.dll gives SK a different function pointer than the game uses.
+
+    * Fixes intermittent Unity crashes with errors about missing resolutions.
+
+26.12.25.1
 ==========
  + Add support for DirectInput 3 and 5 and fix up missing hooks on some
      CoCreateInstance{Ex} (...) paths for creating DirectInput instances.

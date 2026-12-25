@@ -4426,6 +4426,132 @@ SK_SetPresentParamsD3D9Ex ( IDirect3DDevice9       *pDevice,
 }
 
 
+// Windows' D3D9 compatibility shims (apphelp.dll) replace some of a device's VFTable
+//   (or SwapChain's) entries with thunks, but not on every device. SK finds its hook
+//     targets using a dummy device, and if only -that- device is shimmed, then the
+//       game's device goes straight to d3d9.dll and SK never sees the call.
+//
+//  * Move such hooks to the function that the game's device actually calls; the thunks
+//      forward to d3d9.dll, so shimmed devices will continue to be intercepted.
+//
+static bool
+SK_D3D9_RetargetShimmedHook ( IUnknown               *pInterface,
+                              sk_hook_cache_record_s &record,
+                              DWORD                   dwIndex,
+                              const wchar_t          *wszName )
+{
+  if (pInterface == nullptr || (! record.active) || record.target.addr == nullptr)
+    return false;
+
+  void* pHooked = record.target.addr;
+  void* pActual = (*(void ***)pInterface)[dwIndex];
+
+  if (pActual == pHooked)
+    return false;
+
+  const HMODULE hModAppHelp =
+    SK_GetModuleHandle (L"apphelp.dll");
+
+  // This interface is shimmed; its thunk leads to the function already hooked
+  if (hModAppHelp != nullptr && SK_GetModuleFromAddr (pActual) == hModAppHelp)
+    return false;
+
+  if (hModAppHelp == nullptr || SK_GetModuleFromAddr (pHooked) != hModAppHelp)
+  {
+    SK_LOGi0 ( L"%ws hook is installed at %ws, but this instance uses %ws",
+                 wszName, SK_MakePrettyAddress (pHooked).c_str (),
+                          SK_MakePrettyAddress (pActual).c_str () );
+
+    return false;
+  }
+
+  void* pTrampoline = nullptr;
+
+  if ( MH_OK != SK_CreateFuncHook ( wszName, pActual,
+                                      record.detour, &pTrampoline ) )
+  {
+    return false;
+  }
+
+  // Swap trampolines before enabling the new hook, so that the detour can never
+  //   call back into itself by way of the (soon to be removed) thunk.
+  void* pOldTrampoline =
+    InterlockedExchangePointer (record.trampoline, pTrampoline);
+
+  if (MH_OK != SK_EnableHook (pActual))
+  {
+    InterlockedExchangePointer (record.trampoline, pOldTrampoline);
+    SK_RemoveHook              (pActual);
+
+    return false;
+  }
+
+  record.target.addr = pActual;
+
+  SK_RemoveHook (pHooked);
+
+  SK_LOGi0 ( L"Moved %ws hook from compatibility shim (%ws) to %ws",
+               wszName, SK_MakePrettyAddress (pHooked).c_str (),
+                        SK_MakePrettyAddress (pActual).c_str () );
+
+  return true;
+}
+
+static int
+SK_D3D9_RetargetShimmedHooks (IDirect3DDevice9 *pDevice)
+{
+  static SK_Thread_HybridSpinlock           _lock;
+  std::scoped_lock <SK_Thread_HybridSpinlock>
+         scope_lock (_lock);
+
+  int num_moved = 0;
+
+  num_moved +=
+    SK_D3D9_RetargetShimmedHook ( pDevice, LocalHook_D3D9CreateAdditionalSwapChain, 13,
+                                    L"IDirect3DDevice9::CreateAdditionalSwapChain" );
+  num_moved +=
+    SK_D3D9_RetargetShimmedHook ( pDevice, LocalHook_D3D9Reset, 16,
+                                    L"IDirect3DDevice9::Reset" );
+  num_moved +=
+    SK_D3D9_RetargetShimmedHook ( pDevice, LocalHook_D3D9Present, 17,
+                                    L"IDirect3DDevice9::Present" );
+
+  if (LocalHook_D3D9PresentSwap.active)
+  {
+    SK_ComPtr <IDirect3DSwapChain9>                 pSwapChain;
+    if (SUCCEEDED (pDevice->GetSwapChain (0, &pSwapChain.p)) && pSwapChain != nullptr)
+    {
+      IDirect3DSwapChain9* pRealSwapChain = pSwapChain.p;
+
+      SK_ComQIPtr <IWrapDirect3DSwapChain9>
+          pWrappedSwapChain (pSwapChain);
+      if (pWrappedSwapChain != nullptr)
+        pRealSwapChain = pWrappedSwapChain->pReal;
+
+      num_moved +=
+        SK_D3D9_RetargetShimmedHook ( pRealSwapChain, LocalHook_D3D9PresentSwap, 3,
+                                        L"IDirect3DSwapChain9::Present" );
+    }
+  }
+
+  if (config.apis.d3d9ex.hook)
+  {
+    SK_ComQIPtr <IDirect3DDevice9Ex>
+        pDevEx (pDevice);
+    if (pDevEx != nullptr)
+    {
+      num_moved +=
+        SK_D3D9_RetargetShimmedHook ( pDevEx, LocalHook_D3D9ResetEx, 132,
+                                        L"IDirect3DDevice9Ex::ResetEx" );
+      num_moved +=
+        SK_D3D9_RetargetShimmedHook ( pDevEx, LocalHook_D3D9PresentEx, 121,
+                                        L"IDirect3DDevice9Ex::PresentEx" );
+    }
+  }
+
+  return num_moved;
+}
+
 int
 SK_D3D9_HookDeviceAndSwapchain (
    IDirect3DDevice9    *pDevice_,
@@ -5001,6 +5127,11 @@ SK_D3D9_HookDeviceAndSwapchain (
   }
 
   SK_Thread_SpinUntilAtomicMin (&__hooked, 2);
+
+  // The hooks above are only installed once, usually using a dummy device; make sure
+  //   that they also cover this device.
+  num_hooked +=
+    SK_D3D9_RetargetShimmedHooks (pDevice);
 
   return num_hooked;
 }
