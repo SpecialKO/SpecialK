@@ -778,7 +778,29 @@ SK_ValidateVFTableAddress ( const wchar_t *wszHookName,
 { 
   HMODULE hModVFTable = SK_GetModuleFromAddr (pVFTable);
   HMODULE hModVFAddr  = SK_GetModuleFromAddr (pVFAddr);
-  
+
+  const HMODULE hModAppHelp =
+    SK_GetModuleHandle (L"apphelp.dll");
+
+  if (hModAppHelp != nullptr)
+  {
+    // Windows compatibility shims replace individual VFTable entries, and may not do
+    //   so for every instance; hooks on a shim could miss calls from other instances.
+    if (hModVFAddr == hModAppHelp)
+    {
+      SK_LOGi0 (
+        L"VFTable Entry for '%ws' is a Windows compatibility shim (apphelp.dll); "
+        L"calls that bypass the shim will not be hooked!", wszHookName
+      );
+
+      return false;
+    }
+
+    // Only the table's first entry is shimmed, this one is the normal function.
+    if (hModVFTable == hModAppHelp)
+      return true;
+  }
+
   if (hModVFTable != hModVFAddr)
   {
     SK_LOGi0 (
