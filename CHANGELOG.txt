@@ -1,4 +1,9 @@
-﻿26.12.25.2
+﻿26.12.26
+========
+ + Fixed potential uninitialized hook on NvAPI_Disp_ColorControl (...) that
+     could have been triggered by loading ReShade.
+
+26.12.25.2
 ==========
  + Added validation checks to log if any of SK's D3D/DXGI hooks come from
      shenanigans caused by Windows Compatibility shims (apphelp.dll).

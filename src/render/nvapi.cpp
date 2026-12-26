@@ -814,8 +814,8 @@ SK_NvAPI_CheckColorSupport_SDR (
     colorCheck.data.colorFormat  = (NvU8)formatTest;
     colorCheck.data.bpc          = bpcTest;
 
-  return
-    NvAPI_Disp_ColorControl_Original ( displayId, &colorCheck );
+  return NvAPI_Disp_ColorControl_Original != nullptr                 ?
+         NvAPI_Disp_ColorControl_Original ( displayId, &colorCheck ) : NVAPI_NO_IMPLEMENTATION;
 }
 
 NvAPI_Status
@@ -842,8 +842,8 @@ SK_NvAPI_CheckColorSupport_HDR (
     colorCheck.data.colorFormat  = (NvU8)formatTest;
     colorCheck.data.bpc          =       bpcTest;
 
-  return
-    NvAPI_Disp_ColorControl_Original ( displayId, &colorCheck );
+  return NvAPI_Disp_ColorControl_Original != nullptr                 ? 
+         NvAPI_Disp_ColorControl_Original ( displayId, &colorCheck ) : NVAPI_NO_IMPLEMENTATION;
 }
 
 
@@ -1354,7 +1354,8 @@ NvAPI_Disp_HdrColorControl_Override ( NvU32              displayId,
     colorCheck.cmd     = NV_COLOR_CMD_GET_DEFAULT;
 
     // Fill-in default values if needed...
-    if ( NVAPI_OK == NvAPI_Disp_ColorControl_Original (displayId, &colorCheck) )
+    if ( nullptr  != NvAPI_Disp_ColorControl_Original &&
+         NVAPI_OK == NvAPI_Disp_ColorControl_Original (displayId, &colorCheck) )
     {
       NV_HDR_CAPABILITIES
           hdrCapabilities                                  = { };
@@ -1687,6 +1688,9 @@ SK_RenderBackend_V2::scan_out_s::
                                             NV_BPC          bpc_,
                                             NvU32           display_id )
 {
+  if (NvAPI_Disp_ColorControl_Original == nullptr)
+    return false;
+
   if (display_id == std::numeric_limits <NvU32>::max ())
       display_id = raw.display_id;
 
@@ -1784,6 +1788,9 @@ SK_RenderBackend_V2::scan_out_s::
                                             NV_BPC          bpc_,
                                             NvU32           display_id )
 {
+  if (NvAPI_Disp_ColorControl_Original == nullptr)
+    return false;
+
   if (display_id == std::numeric_limits <NvU32>::max ())
   {
     display_id =
@@ -2357,7 +2364,7 @@ SK_NvAPI_PreInitHDR (void)
         SK_CreateFuncHook ( L"NvAPI_Disp_HdrColorControl",
                               NvAPI_QueryInterface (891134500),
                               NvAPI_Disp_HdrColorControl_Override,
-    static_cast_p2p <void> (&NvAPI_Disp_HdrColorControl_Original) );
+     static_cast_p2p <void> (&NvAPI_Disp_HdrColorControl_Original) );
 
         SK_CreateFuncHook ( L"NvAPI_Disp_GetHdrCapabilities",
                               NvAPI_QueryInterface (2230495455),
@@ -2681,6 +2688,16 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
         nv_hardware = false;
       }
 
+      if (NvAPI_Disp_ColorControl_Original == nullptr && (! SK_IsRunDLLInvocation ()))
+      {
+        SK_CreateFuncHook (      L"NvAPI_Disp_ColorControl",
+                                   NvAPI_QueryInterface (2465847309),
+                                   NvAPI_Disp_ColorControl_Override,
+          static_cast_p2p <void> (&NvAPI_Disp_ColorControl_Original) );
+
+        MH_QueueEnableHook (NvAPI_QueryInterface (2465847309));
+      }
+
       if (NvAPI_Disp_HdrColorControl_Original == nullptr && (! SK_IsRunDLLInvocation ()))
       {
         SK_CreateFuncHook (      L"NvAPI_Disp_HdrColorControl",
@@ -2688,7 +2705,7 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
                                    NvAPI_Disp_HdrColorControl_Override,
           static_cast_p2p <void> (&NvAPI_Disp_HdrColorControl_Original) );
 
-             SK_CreateFuncHook ( L"NvAPI_Disp_GetHdrCapabilities",
+        SK_CreateFuncHook (      L"NvAPI_Disp_GetHdrCapabilities",
                                    NvAPI_QueryInterface (2230495455),
                                    NvAPI_Disp_GetHdrCapabilities_Override,
           static_cast_p2p <void> (&NvAPI_Disp_GetHdrCapabilities_Original) );
