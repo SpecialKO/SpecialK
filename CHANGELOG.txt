@@ -1,4 +1,9 @@
-﻿26.12.26.2
+﻿26.12.26.3
+==========
+ + Fixed Epic Games Store games potentially loading/saving INI files using
+     the wrong game name / wrong DLL name for SK profiles.
+
+26.12.26.2
 ==========
  + Fixed buffer overrun when zeroing RawInput memory to block input if the
      game only requests RID_HEADER instead of RID_INPUT.

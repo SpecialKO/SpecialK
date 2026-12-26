@@ -1522,19 +1522,52 @@ SK_GetConfigPathEx (bool reset)
   static wchar_t
     cached_path [MAX_PATH + 2] = { };
 
-  if (reset || InterlockedCompareExchange (&init, 3, 2) == 2)
+  // Thread performing the initial path resolution (init == 3)
+  static volatile LONG resolving_tid = 0;
+
+  const LONG current_tid =
+    static_cast <LONG> (SK_GetCurrentThreadId ());
+
+  auto _ResolvePath = [&](void)
   {
     wcscpy_s ( cached_path, MAX_PATH,
                app_cache_mgr->getConfigPathFromAppPath (
                  SK_GetFullyQualifiedApp ()
                ).c_str ()
            );
+  };
 
-    InterlockedIncrement (&init);
+  // init: 2 = AppCache ready, 3 = Resolving path, 4 = Path is valid
+  if (reset)
+  {
+    _ResolvePath ();
+
+    InterlockedExchange (&init, 4);
+  }
+
+  else if (InterlockedCompareExchange (&init, 3, 2) == 2)
+  {
+    InterlockedExchange (&resolving_tid, current_tid);
+
+    _ResolvePath ();
+
+    InterlockedExchange (&resolving_tid, 0);
+    InterlockedExchange (&init,          4);
+  }
+
+  // Resolving the path may load a config file, which needs the path...
+  //
+  //   (e.g. getConfigPathForEpicApp -> SK::EOS::AppName -> SK_LoadConfig)
+  //
+  //  The app's name is already known by then, so resolve it again rather than
+  //    returning an empty path and loading an INI from the working directory.
+  else if (ReadAcquire (&init) == 3 && ReadAcquire (&resolving_tid) == current_tid)
+  {
+    _ResolvePath ();
   }
 
   else
-    SK_Thread_SpinUntilAtomicMin (&init, 3);
+    SK_Thread_SpinUntilAtomicMin (&init, 4);
 
   return
     cached_path;
