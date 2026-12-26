@@ -5336,7 +5336,8 @@ SK_RBkEnd_UpdateMonitorName ( SK_RenderBackend_V2::output_s& display,
           auto vrr_caps =
             rb.decodeEDIDForVRRCaps (EDID_Data.get (), sizeofEDID);
 
-          if (vrr_caps.min_refresh != vrr_caps.max_refresh)
+          if (vrr_caps.min_refresh != vrr_caps.max_refresh &&
+              vrr_caps.min_refresh != 0)
           {
             display.vrr.min_refresh = vrr_caps.min_refresh;
             display.vrr.max_refresh = vrr_caps.max_refresh;
@@ -5443,7 +5444,8 @@ SK_RBkEnd_UpdateMonitorName ( SK_RenderBackend_V2::output_s& display,
               auto vrr_caps =
                 rb.decodeEDIDForVRRCaps (EDID_Data.get (), sizeofEDID);
 
-              if (vrr_caps.min_refresh != vrr_caps.max_refresh)
+              if (vrr_caps.min_refresh != vrr_caps.max_refresh &&
+                  vrr_caps.min_refresh != 0)
               {
                 display.vrr.min_refresh = vrr_caps.min_refresh;
                 display.vrr.max_refresh = vrr_caps.max_refresh;
@@ -6236,7 +6238,8 @@ SK_RenderBackend_V2::updateOutputTopology (void)
 
             display.nvapi.monitor_caps = monitor_caps;
             display.nvapi.vrr_enabled  = vrr_info.bIsVRREnabled;
-            display.nvapi.true_gsync   = monitor_caps.data.caps.isTrueGsync ? 1 : 0;
+            display.nvapi.true_gsync   = monitor_caps.data.caps.supportVRR &&
+                                         monitor_caps.data.caps.isTrueGsync ? 1 : 0;
           }
         }
 
