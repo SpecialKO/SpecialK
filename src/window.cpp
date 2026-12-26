@@ -5214,6 +5214,18 @@ GetMessageA_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterM
 {
   SK_LOG_FIRST_CALL
 
+  if (lpMsg == nullptr)
+  {
+    SK_SetLastError (ERROR_INVALID_PARAMETER);
+    return -1;
+  }
+
+  if (! IsWindow (hWnd))
+  {
+    SK_SetLastError (ERROR_INVALID_WINDOW_HANDLE);
+    return -1;
+  }
+
   DWORD dwWait = WAIT_TIMEOUT;
   MSG      msg = { };
 
@@ -5302,6 +5314,18 @@ WINAPI
 GetMessageW_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax)
 {
   SK_LOG_FIRST_CALL
+
+  if (lpMsg == nullptr)
+  {
+    SK_SetLastError (ERROR_INVALID_PARAMETER);
+    return -1;
+  }
+
+  if (! IsWindow (hWnd))
+  {
+    SK_SetLastError (ERROR_INVALID_WINDOW_HANDLE);
+    return -1;
+  }
 
   DWORD dwWait = WAIT_TIMEOUT;
   MSG      msg = { };
