@@ -774,7 +774,12 @@ GetRawInputBuffer_Detour (_Out_opt_ PRAWINPUT pData,
   // Common usage involves calling this with a wrong sized buffer, then calling it again...
   //   early-out if it returns -1.
   if (sk::narrow_cast <INT> (temp_ret) < 0 || max_items == 0)
+  {
+    // Report the size exactly as Windows left it, or the game may retry with 0.
+    *pcbSize = cbSize;
+
     return temp_ret;
+  }
 
   auto* pItem =
         pInput;
