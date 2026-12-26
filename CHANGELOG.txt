@@ -1,4 +1,13 @@
-﻿26.12.26.1
+﻿26.12.26.2
+==========
+ + Fixed buffer overrun when zeroing RawInput memory to block input if the
+     game only requests RID_HEADER instead of RID_INPUT.
+
+   * Fixes crash that would occur intermittently while running
+       Path of Exile 2 with Background Rendering enabled and SKIF or the
+         task switcher window active.
+
+26.12.26.1
 ==========
  + Fixed invalid parameter validation from GetMessageA|W hooks; hWnd == 0
      is valid.

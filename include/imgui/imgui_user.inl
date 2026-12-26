@@ -519,8 +519,10 @@ SK_ImGui_ProcessRawInput ( _In_      HRAWINPUT hRawInput,
         return filter;
       };
 
+  // Classify using the cached packet, it is always complete; pData may only have
+  //   room for a RAWINPUTHEADER if the game is using RID_HEADER.
   filter =
-    FilterRawInput (uiCommand, (RAWINPUT *)pData, mouse, keyboard) && (! self);
+    FilterRawInput (uiCommand, pRawCtx->cached_input.Data, mouse, keyboard) && (! self);
 
 
   if (uiCommand == RID_INPUT)
@@ -591,36 +593,27 @@ SK_ImGui_ProcessRawInput ( _In_      HRAWINPUT hRawInput,
     SK_ReleaseAssert (*pcbSize >= static_cast <UINT> (size) &&
                       *pcbSize >= sizeof (RAWINPUTHEADER));
 
-    if (keyboard)
+    // For RID_HEADER, the game's buffer ends where the header does; writing to
+    //   anything in RAWINPUT::data would corrupt the game's heap (Path of Exile 2).
+    if (uiCommand == RID_INPUT && size > sizeof (RAWINPUTHEADER))
     {
-    //if (! (((RAWINPUT *)pData)->data.keyboard.Flags & RI_KEY_BREAK))
-             ((RAWINPUT *)pData)->data.keyboard.VKey  = 0;
-
-      // Fake key release
-      ((RAWINPUT *)pData)->data.keyboard.Flags |= RI_KEY_BREAK;
-    }
-
-    // Block mouse input in The Witness by zeroing-out the memory; most other 
-    //   games will see *pcbSize=0 and RIM_INPUTSINK and not process input...
-    else
-    {
-      if (mouse)
-        RtlZeroMemory (&((RAWINPUT *)pData)->data.mouse, *pcbSize - sizeof (RAWINPUTHEADER));
-      else if (gamepad)
+      if (keyboard)
       {
-        if (*pcbSize <= sizeof (RAWINPUTHEADER))
-          RtlZeroMemory (&((RAWINPUT *)pData)->data.hid, *pcbSize);
-        else
-        {
-          SK_ReleaseAssert (
-            *pcbSize - sizeof (RAWINPUTHEADER) >= (((RAWINPUT *)pData)->data.hid.dwCount *
-                                                   ((RAWINPUT *)pData)->data.hid.dwSizeHid) + 2 * sizeof (DWORD)
-          );
+      //if (! (((RAWINPUT *)pData)->data.keyboard.Flags & RI_KEY_BREAK))
+               ((RAWINPUT *)pData)->data.keyboard.VKey  = 0;
 
-          RtlZeroMemory (&((RAWINPUT *)pData)->data.hid,
-                         (((RAWINPUT *)pData)->data.hid.dwCount *
-                          ((RAWINPUT *)pData)->data.hid.dwSizeHid) + 2 * sizeof (DWORD));
-        }
+        // Fake key release
+        ((RAWINPUT *)pData)->data.keyboard.Flags |= RI_KEY_BREAK;
+      }
+
+      // Block mouse input in The Witness by zeroing-out the memory; most other
+      //   games will see *pcbSize=0 and RIM_INPUTSINK and not process input...
+      //
+      //  * Only clear what was actually written (size), *pcbSize is whatever the
+      //      game claims the size of its buffer is.
+      else if (mouse || gamepad)
+      {
+        RtlZeroMemory (&((RAWINPUT *)pData)->data, size - sizeof (RAWINPUTHEADER));
       }
     }
 
