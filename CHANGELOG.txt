@@ -1,4 +1,9 @@
-﻿26.12.26.5
+﻿26.12.26.6
+==========
+ + Disable framerate limiter fix in Octopath Traveler because it no longer
+     works with patched versions of the game.
+
+26.12.26.5
 ==========
  + Added workaround for NVIDIA Streamline DXGI factory vftable rewrites that
      used to cause Forza Horizon 5 and 6 to crash at launch unless using local
