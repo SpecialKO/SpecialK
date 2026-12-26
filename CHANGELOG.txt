@@ -1,4 +1,10 @@
-﻿26.12.26.3
+﻿26.12.26.4
+==========
+ + Prevent reading/writing INI files with no name.
+ + Assign the name "Fixed Refresh" instead of NVIDIA G-SYNC to vrr type if
+     no EDID data is present. NVAPI should fix-up lack of EDID for G-SYNC.
+
+26.12.26.3
 ==========
  + Fixed Epic Games Store games potentially loading/saving INI files using
      the wrong game name / wrong DLL name for SK profiles.

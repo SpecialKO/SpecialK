@@ -1627,9 +1627,8 @@ SK_LoadConfigEx (std::wstring name, bool create)
       name = SK_GetBackend ();
   }
 
-  static std::wstring orig_name = name;
-
-  if (name.empty ()) name = orig_name;
+  if (name.empty ())
+    return false;
 
   SK_ScopedLocale _locale (L"en_us.utf8");
 
@@ -7089,6 +7088,9 @@ SK_DeleteConfig (std::wstring name)
       name = SK_GetBackend ();
   }
 
+  if (name.empty ())
+    return false;
+
 
   wchar_t wszFullName [ MAX_PATH + 2 ] = { };
 
@@ -7124,6 +7126,9 @@ SK_SaveConfig ( std::wstring name,
     else
       name = SK_GetBackend ();
   }
+
+    if (name.empty ())
+      return;
 
   //
   // Shutting down before initialization would be damn near fatal if we didn't catch this! :)
