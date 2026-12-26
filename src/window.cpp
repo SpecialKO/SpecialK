@@ -5220,7 +5220,7 @@ GetMessageA_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterM
     return -1;
   }
 
-  if (! IsWindow (hWnd))
+  if (hWnd != 0 && ! IsWindow (hWnd))
   {
     SK_SetLastError (ERROR_INVALID_WINDOW_HANDLE);
     return -1;
@@ -5321,7 +5321,7 @@ GetMessageW_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterM
     return -1;
   }
 
-  if (! IsWindow (hWnd))
+  if (hWnd != 0 && ! IsWindow (hWnd))
   {
     SK_SetLastError (ERROR_INVALID_WINDOW_HANDLE);
     return -1;

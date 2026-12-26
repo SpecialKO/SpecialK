@@ -1,4 +1,9 @@
-﻿26.12.26
+﻿26.12.26.1
+==========
+ + Fixed invalid parameter validation from GetMessageA|W hooks; hWnd == 0
+     is valid.
+
+26.12.26
 ========
  + Fixed potential uninitialized hook on NvAPI_Disp_ColorControl (...) that
      could have been triggered by loading ReShade.
