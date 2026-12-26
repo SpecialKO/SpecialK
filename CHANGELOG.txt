@@ -2,7 +2,7 @@
 ==========
  + Added workaround for NVIDIA Streamline DXGI factory vftable rewrites that
      used to cause Forza Horizon 5 and 6 to crash at launch unless using local
-       injection or... and AMD GPU.
+       injection or... an AMD GPU.
 
 26.12.26.4
 ==========
