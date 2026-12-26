@@ -2014,11 +2014,6 @@ SK_StartupCore (const wchar_t* backend, void* callback)
 
   __SK_BootedCore = backend;
 
-  // Must be set before anything below has a chance to load a config file; the
-  //   INI is named after the backend when SK is a local wrapper DLL, and Epic
-  //     games load their config early (SK_Steam_GetAppID_NoAPI -> EOS::AppName).
-  SK_SetBackend (backend);
-
   // Before loading any config files, test the game's environment variables
   //  to determine if the Steam client has given us the AppID without having
   //    to initialize SteamAPI first.
@@ -2058,6 +2053,8 @@ SK_StartupCore (const wchar_t* backend, void* callback)
   init_          = {     };
   init_.backend  = backend;
   init_.callback = callback;
+
+  SK_SetBackend (backend);
 
   bool blacklist = false;
 
