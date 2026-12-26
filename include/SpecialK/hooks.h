@@ -283,6 +283,13 @@ SK_CreateVFTableHook2 ( const wchar_t  *pwszFuncName,
                               void     *pDetour,
                               void    **ppOriginal );
 
+// Returns the function a VFTable entry had before other software patched it,
+//   or nullptr if that cannot be determined.
+void*
+__stdcall
+SK_GetOriginalVFTableEntry ( void  **ppVFTable,
+                             DWORD   dwIndex );
+
 MH_STATUS __stdcall SK_ApplyQueuedHooks (void);
 
 MH_STATUS __stdcall SK_EnableHook     (void *pTarget);

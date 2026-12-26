@@ -816,6 +816,123 @@ SK_ValidateVFTableAddress ( const wchar_t *wszHookName,
   return true;
 }
 
+// Looks up the function a VFTable entry had before anything patched it.
+//
+//   The original pointer is read from the DLL that owns the VFTable (on disk),
+//     and rebased to wherever that DLL is currently loaded.
+//
+//  * Returns nullptr if the original function cannot be determined.
+void*
+__stdcall
+SK_GetOriginalVFTableEntry ( void  **ppVFTable,
+                             DWORD   dwIndex )
+{
+  HMODULE hModVFTable =
+    SK_GetModuleFromAddr (ppVFTable);
+
+  // VFTable was dynamically allocated
+  if (hModVFTable == nullptr)
+    return nullptr;
+
+  const auto* pBase =
+    reinterpret_cast <const uint8_t *> (hModVFTable);
+
+  const auto* pLoadedNt =
+    reinterpret_cast <const IMAGE_NT_HEADERS *> (
+      pBase + reinterpret_cast <const IMAGE_DOS_HEADER *> (pBase)->e_lfanew
+    );
+
+  SK_AutoHandle hFile (
+    CreateFileW ( SK_GetModuleFullName (hModVFTable).c_str (),
+                    GENERIC_READ,  FILE_SHARE_READ | FILE_SHARE_DELETE,
+                      nullptr,     OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL, nullptr )
+  );
+
+  if (! hFile.isValid ())
+    return nullptr;
+
+  auto _ReadAt = [&](LONGLONG offset, void* pDest, DWORD dwSize) -> bool
+  {
+    LARGE_INTEGER liOffset = { };
+                  liOffset.QuadPart = offset;
+    DWORD         dwRead   = 0;
+
+    return
+      SetFilePointerEx (hFile.m_h, liOffset, nullptr, FILE_BEGIN) &&
+      ReadFile         (hFile.m_h, pDest, dwSize, &dwRead, nullptr) &&
+                                          dwSize == dwRead;
+  };
+
+  IMAGE_DOS_HEADER dos = { };
+  IMAGE_NT_HEADERS nt  = { };
+
+  if (! (_ReadAt (0,            &dos, sizeof (dos)) && dos.e_magic  == IMAGE_DOS_SIGNATURE &&
+         _ReadAt (dos.e_lfanew, &nt,  sizeof (nt))  && nt.Signature == IMAGE_NT_SIGNATURE))
+    return nullptr;
+
+  // The file may have been replaced (i.e. Windows Update) since it was loaded
+  if ( nt.OptionalHeader.Magic       != pLoadedNt->OptionalHeader.Magic       ||
+       nt.OptionalHeader.SizeOfImage != pLoadedNt->OptionalHeader.SizeOfImage ||
+       nt.OptionalHeader.CheckSum    != pLoadedNt->OptionalHeader.CheckSum    ||
+       nt.FileHeader.TimeDateStamp   != pLoadedNt->FileHeader.TimeDateStamp )
+    return nullptr;
+
+  std::vector <IMAGE_SECTION_HEADER>
+    sections (nt.FileHeader.NumberOfSections);
+
+  if ( sections.empty () ||
+       (! _ReadAt ( static_cast <LONGLONG> (dos.e_lfanew) +
+                      FIELD_OFFSET (IMAGE_NT_HEADERS, OptionalHeader) +
+                                 nt.FileHeader.SizeOfOptionalHeader,
+                      sections.data (),
+                        static_cast <DWORD> (sections.size () *
+                                             sizeof (IMAGE_SECTION_HEADER)) )) )
+    return nullptr;
+
+  const uintptr_t entry_rva =
+    reinterpret_cast <uintptr_t> (&ppVFTable [dwIndex]) -
+    reinterpret_cast <uintptr_t> (pBase);
+
+  uintptr_t func_va = 0;
+
+  for (const auto& section : sections)
+  {
+    if ( entry_rva                      >= section.VirtualAddress &&
+         entry_rva + sizeof (uintptr_t) <= static_cast <uintptr_t> (section.VirtualAddress) +
+                                                                    section.SizeOfRawData )
+    {
+      if (! _ReadAt ( static_cast <LONGLONG> (section.PointerToRawData) +
+                                 (entry_rva - section.VirtualAddress),
+                        &func_va, sizeof (func_va) ))
+        return nullptr;
+
+      break;
+    }
+  }
+
+  // Pointers in the file are relative to the DLL's preferred base address
+  if (func_va <= nt.OptionalHeader.ImageBase)
+    return nullptr;
+
+  const uintptr_t func_rva =
+    func_va - static_cast <uintptr_t> (nt.OptionalHeader.ImageBase);
+
+  for (const auto& section : sections)
+  {
+    if ( (section.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0 &&
+         func_rva >= section.VirtualAddress                     &&
+         func_rva <  static_cast <uintptr_t> (section.VirtualAddress) +
+                                              section.Misc.VirtualSize )
+    {
+      return
+        const_cast <uint8_t *> (pBase + func_rva);
+    }
+  }
+
+  return nullptr;
+}
+
 MH_STATUS
 __stdcall
 SK_CreateDLLHook ( const wchar_t  *pwszModule, const char  *pszProcName,

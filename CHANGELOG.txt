@@ -1,4 +1,10 @@
-﻿26.12.26.4
+﻿26.12.26.5
+==========
+ + Added workaround for NVIDIA Streamline DXGI factory vftable rewrites that
+     used to cause Forza Horizon 5 and 6 to crash at launch unless using local
+       injection or... and AMD GPU.
+
+26.12.26.4
 ==========
  + Prevent reading/writing INI files with no name.
  + Assign the name "Fixed Refresh" instead of NVIDIA G-SYNC to vrr type if

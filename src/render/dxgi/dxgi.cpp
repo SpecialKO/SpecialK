@@ -10557,6 +10557,65 @@ SK_DXGI_HookFactory (IDXGIFactory* pProxyFactory)
 
     //int iver = SK_GetDXGIFactoryInterfaceVer (pFactory);
 
+    //
+    // If slInit (...) runs before SK is injected, Streamline has already replaced
+    //   the SwapChain creation functions in DXGI's VFTable with its own.
+    //
+    //  * Hooking Streamline's functions would put SK between the game and Streamline,
+    //      and the game would get a SwapChain that has no Streamline proxy.
+    //
+    //  Hook the original DXGI functions instead, so that Streamline calls SK; this is
+    //    the same order as local injection.
+    //
+    void*   vftable_copy [17] = { };
+    void**  pCopiedVFTable    = vftable_copy;
+    void*** pHookFactory      = *reinterpret_cast <void ****> (&pFactory.p);
+
+    if (bHasStreamline)
+    {
+      SK_ComQIPtr <IDXGIFactory2> pFactory2 (pFactory);
+
+      // Indices 15 and 16 only exist in IDXGIFactory2+
+      if (pFactory2.p != nullptr)
+      {
+        void** pVFTable = *pHookFactory;
+        bool   bPatched = false;
+
+        std::copy_n (pVFTable, std::size (vftable_copy), vftable_copy);
+
+        const HMODULE hModInterposer =
+          SK_GetModuleHandleW (L"sl.interposer.dll");
+
+        for (const DWORD idx : { 10UL, 15UL, 16UL })
+        {
+          if ( hModInterposer == nullptr ||
+               hModInterposer != SK_GetModuleFromAddr (pVFTable [idx]) )
+            continue;
+
+          void* pOriginal =
+            SK_GetOriginalVFTableEntry (pVFTable, idx);
+
+          if (pOriginal != nullptr)
+          {
+            SK_LOGi0 ( L"Streamline has replaced IDXGIFactory VFTable entry %lu, hooking original: %ws",
+                         idx, SK_MakePrettyAddress (pOriginal).c_str () );
+
+            vftable_copy [idx] = pOriginal;
+            bPatched           = true;
+          }
+
+          else
+          {
+            SK_LOGi0 ( L"Streamline has replaced IDXGIFactory VFTable entry %lu, and the "
+                       L"original function could not be found!", idx );
+          }
+        }
+
+        if (bPatched)
+          pHookFactory = &pCopiedVFTable;
+      }
+    }
+
     //  0 QueryInterface
     //  1 AddRef
     //  2 Release
@@ -10571,7 +10630,7 @@ SK_DXGI_HookFactory (IDXGIFactory* pProxyFactory)
     // 11 CreateSoftwareAdapter
     if (! LocalHook_IDXGIFactory_CreateSwapChain.active)
     {
-      DXGI_VIRTUAL_HOOK ( &pFactory,     10,
+      DXGI_VIRTUAL_HOOK ( &pHookFactory, 10,
                           "IDXGIFactory::CreateSwapChain",
                            DXGIFactory_CreateSwapChain_Override,
                                        CreateSwapChain_Original,
@@ -10579,7 +10638,7 @@ SK_DXGI_HookFactory (IDXGIFactory* pProxyFactory)
 
       SK_Hook_TargetFromVFTable (
         LocalHook_IDXGIFactory_CreateSwapChain,
-          (void **)&pFactory, 10 );
+          (void **)&pHookFactory, 10 );
     }
 
     if (! config.compatibility.using_wine)
@@ -10640,7 +10699,7 @@ SK_DXGI_HookFactory (IDXGIFactory* pProxyFactory)
       {
         if (! LocalHook_IDXGIFactory2_CreateSwapChainForHwnd.active)
         {
-          DXGI_VIRTUAL_HOOK ( /*&pFactory2.p*/&pFactory, 15,
+          DXGI_VIRTUAL_HOOK ( /*&pFactory2.p*/&pHookFactory, 15,
                               "IDXGIFactory2::CreateSwapChainForHwnd",
                                DXGIFactory2_CreateSwapChainForHwnd_Override,
                                             CreateSwapChainForHwnd_Original,
@@ -10648,19 +10707,19 @@ SK_DXGI_HookFactory (IDXGIFactory* pProxyFactory)
 
           SK_Hook_TargetFromVFTable (
             LocalHook_IDXGIFactory2_CreateSwapChainForHwnd,
-              (void **)/*&pFactory2.p*/&pFactory, 15 );
+              (void **)/*&pFactory2.p*/&pHookFactory, 15 );
         }
 
         if (! LocalHook_IDXGIFactory2_CreateSwapChainForCoreWindow.active)
         {
-          DXGI_VIRTUAL_HOOK ( /*&pFactory2.p*/&pFactory, 16,
+          DXGI_VIRTUAL_HOOK ( /*&pFactory2.p*/&pHookFactory, 16,
                               "IDXGIFactory2::CreateSwapChainForCoreWindow",
                                DXGIFactory2_CreateSwapChainForCoreWindow_Override,
                                             CreateSwapChainForCoreWindow_Original,
                                             CreateSwapChainForCoreWindow_pfn );
           SK_Hook_TargetFromVFTable (
             LocalHook_IDXGIFactory2_CreateSwapChainForCoreWindow,
-              (void **)/*&pFactory2.p*/&pFactory, 16 );
+              (void **)/*&pFactory2.p*/&pHookFactory, 16 );
         }
 
     ////if (! LocalHook_IDXGIFactory2_CreateSwapChainForComposition.active)
