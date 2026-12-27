@@ -1132,9 +1132,12 @@ SK_Input_ClearKeyboardState (void)
       if (SK_GetCurrentRenderBackend ().windows.sdl ||
           SK_GetCurrentRenderBackend ().windows.unity)
       {
+// It is not clear what game this was referring to, but it is not a good behavior to have :(
+#if 0
         // SDL has issues if we try to block keyboard input in the background.
         if (SK_GetCurrentRenderBackend ().windows.sdl && config.input.keyboard.org_disabled_to_game == SK_InputEnablement::DisabledInBackground)
                                                          config.input.keyboard.org_disabled_to_game  = SK_InputEnablement::Enabled;
+#endif
 
         INPUT inputs [256] = {};
         int   num_inputs   =  0;

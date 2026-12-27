@@ -1,4 +1,9 @@
-﻿26.12.27.1
+﻿26.12.27.2
+==========
+ + Stop forcing SDL games to receive background keyboard input if
+     Background Rendering is enabled, 26.12.26.2 should resolve those problems.
+
+26.12.27.1
 ==========
  + Improved handling of unresponsive windows that SK was designed to, but
      rarely successfully did, hide. Uses DWM API and window cloaking now.
