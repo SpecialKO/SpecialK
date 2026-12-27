@@ -93,6 +93,20 @@ HRESULT
 WINAPI
 SK_DWM_EnableMMCSS (BOOL enable);
 
+// Hides a window by having DWM cloak it.
+//
+//  * Does NOT require the window to process its message loop; it works even if the
+//      window's thread is hung or has crashed, and may be called from any thread.
+//
+//  * Only works on windows that belong to the current process.
+//
+//  * The window is invisible, but not deactivated; it may keep keyboard focus and
+//      IsWindowVisible (...) still returns TRUE (check DWMWA_CLOAKED instead).
+//
+bool
+WINAPI
+SK_DWM_HideWindow (HWND hWnd);
+
 using CreateWindowExA_pfn    = HWND (WINAPI *)(
     _In_     DWORD     dwExStyle,
     _In_opt_ LPCSTR    lpClassName,

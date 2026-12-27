@@ -33,6 +33,9 @@
 #include <SpecialK/render/d3d9/d3d9_backend.h>
 #include <SpecialK/render/dxgi/dxgi_util.h>
 
+#include <dwmapi.h>
+#pragma comment (lib, "dwmapi.lib")
+
 static constexpr int SK_MAX_WINDOW_DIM = 16384;
 
 // WS_SYSMENU keeps the window's icon unchanged (but is invalid without WS_CAPTION!)
@@ -9048,6 +9051,20 @@ SK_DWM_EnableMMCSS (BOOL enable)
       DwmEnableMMCSS (  enable  ) : E_NOTIMPL;
 }
 
+// Does not require the window to process its message loop, see window.h
+bool
+WINAPI
+SK_DWM_HideWindow (HWND hWnd)
+{
+  BOOL bCloak = TRUE;
+
+  // Statically imported, so that nothing has to be loaded while crashing / exiting
+  return
+    SUCCEEDED (
+      DwmSetWindowAttribute (hWnd, DWMWA_CLOAK, &bCloak, sizeof (bCloak))
+    );
+}
+
 void
 WINAPI
 SK_DWM_Flush (void)
@@ -9859,7 +9876,7 @@ SK_Window_CreateTopMostFixupThread (void)
         }
       };
 
-      SK_ShowWindowAsync (game_window.hWnd, SW_HIDE);
+      SK_DWM_HideWindow (game_window.hWnd);
 
       SK_Thread_CloseSelf ();
 
