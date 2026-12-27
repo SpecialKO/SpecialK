@@ -432,8 +432,7 @@ SK_ReShadeAddOn_CleanupRTVs (reshade::api::device *device, bool must_wait)
 
   if (must_wait)
   {
-    for ( auto& frame : _d3d12_rbk->frames_ )
-      frame.wait_for_gpu ();
+    _d3d12_rbk->drain_queue ();
   }
   
   while (! dxgi_rtvs.empty ())
@@ -505,13 +504,7 @@ SK_ReShadeAddOn_DestroyRuntime (reshade::api::effect_runtime *runtime)
 
   SK_ReShadeAddOn_CleanupRTVs (runtime, true);
 
-  if (! _d3d12_rbk->frames_.empty ())
-  {
-    for ( auto& frame : _d3d12_rbk->frames_ )
-    {
-      frame.wait_for_gpu ();
-    }
-  }
+  _d3d12_rbk->drain_queue ();
 
   const auto hwnd =
     (HWND)runtime->get_hwnd ();
@@ -535,13 +528,7 @@ SK_ReShadeAddOn_DestroyDevice (reshade::api::device *device)
   if (ReadAcquire (&__SK_DLL_Ending) || device == nullptr)
     return;
 
-  if (! _d3d12_rbk->frames_.empty ())
-  {
-    for ( auto& frame : _d3d12_rbk->frames_ )
-    {
-      frame.wait_for_gpu ();
-    }
-  }
+  _d3d12_rbk->drain_queue ();
 
   const auto api =
     device->get_api ();
@@ -570,13 +557,7 @@ SK_ReShadeAddOn_DestroySwapChain (reshade::api::swapchain *swapchain)
   if (ReadAcquire (&__SK_DLL_Ending) || swapchain == nullptr)
     return;
 
-  if (! _d3d12_rbk->frames_.empty ())
-  {
-    for ( auto& frame : _d3d12_rbk->frames_ )
-    {
-      frame.wait_for_gpu ();
-    }
-  }
+  _d3d12_rbk->drain_queue ();
 
   SK_ReleaseAssert (swapchain->get_device () != nullptr);
   SK_ReleaseAssert (swapchain->get_native () !=       0);
@@ -1604,13 +1585,7 @@ SK_ReShadeAddOn_DestroyEffectRuntime (reshade::api::effect_runtime *runtime)
     if (cmd_queue == nullptr)
       return;
 
-    if (! _d3d12_rbk->frames_.empty ())
-    {
-      for ( auto& frame : _d3d12_rbk->frames_ )
-      {
-        frame.wait_for_gpu ();
-      }
-    }
+    _d3d12_rbk->drain_queue ();
 
     cmd_queue->wait_idle ();
 

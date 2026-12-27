@@ -567,7 +567,7 @@ struct SK_D3D12_RenderCtx {
     SK_D3D12_RenderCtx::FenceCtx          dlssg_fence;
   } computeCopy;
 
-	struct FrameCtx {
+  struct FrameCtx {
     SK_D3D12_RenderCtx*                   pRoot               = nullptr;
 
     SK_D3D12_RenderCtx::FenceCtx
@@ -578,8 +578,8 @@ struct SK_D3D12_RenderCtx {
     SK_ComPtr <ID3D12CommandAllocator>    pCmdAllocator       = nullptr;
     bool                                  bCmdListRecording   =   false;
 
-		SK_ComPtr <ID3D12Resource>            pBackBuffer         = nullptr;
-		D3D12_CPU_DESCRIPTOR_HANDLE           hBackBufferRTV      =  { 0 };
+    SK_ComPtr <ID3D12Resource>            pBackBuffer         = nullptr;
+    D3D12_CPU_DESCRIPTOR_HANDLE           hBackBufferRTV      =  { 0 };
     D3D12_CPU_DESCRIPTOR_HANDLE           hBackBufferRTV_sRGB =  { 0 };
     D3D12_CPU_DESCRIPTOR_HANDLE           hReShadeRTV         =  { 0 };
     D3D12_CPU_DESCRIPTOR_HANDLE           hReShadeRTV_sRGB    =  { 0 };
@@ -625,11 +625,11 @@ struct SK_D3D12_RenderCtx {
 
     bool wait_for_gpu   (void) noexcept;
     bool begin_cmd_list (const SK_ComPtr <ID3D12PipelineState> &state = nullptr);
-	  bool exec_cmd_list  (void);
+    bool exec_cmd_list  (void);
     bool flush_cmd_list (void);
 
               ~FrameCtx (void);
-	};
+  };
 
   std::vector <FrameCtx>                frames_;
 
@@ -637,32 +637,43 @@ struct SK_D3D12_RenderCtx {
   void release (IDXGISwapChain*     pSwapChain);
   bool init    (IDXGISwapChain3*    pSwapChain,
                 ID3D12CommandQueue* pCommandQueue);
-  
+
+  // Waits for the GPU to finish all frames.
+  //
+  //  * SIDE-EFFECT: Closes and executes any command list that is being recorded!
+  //
+  //      Call begin_cmd_list (...) before recording anything else.
+  //
+  //  * On failure, frames_ may have been cleared; any FrameCtx reference or
+  //      iterator held by the caller is then invalid.
+  //
+  //  FrameCtx::wait_for_gpu (...) behaves the same way for a single frame.
+  //
   bool drain_queue (void) noexcept;
 
   static void
     transition_state (
-		  const SK_ComPtr <ID3D12GraphicsCommandList>& list,
-		  const SK_ComPtr <ID3D12Resource>&            res,
-		                         D3D12_RESOURCE_STATES from,
+      const SK_ComPtr <ID3D12GraphicsCommandList>& list,
+      const SK_ComPtr <ID3D12Resource>&            res,
+                             D3D12_RESOURCE_STATES from,
                              D3D12_RESOURCE_STATES to,
-		                                          UINT subresource =
+                                              UINT subresource =
                              D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                       D3D12_RESOURCE_BARRIER_FLAGS flags =
                              D3D12_RESOURCE_BARRIER_FLAG_NONE
     )
-	  {
-	  	D3D12_RESOURCE_BARRIER
+    {
+      D3D12_RESOURCE_BARRIER
         transition = { D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
-	  	  transition.Transition.pResource   = res.p;
-	  	  transition.Transition.Subresource = subresource;
-	  	  transition.Transition.StateBefore = from;
-	  	  transition.Transition.StateAfter  = to;
+        transition.Transition.pResource   = res.p;
+        transition.Transition.Subresource = subresource;
+        transition.Transition.StateBefore = from;
+        transition.Transition.StateAfter  = to;
         transition.Flags                  = flags;
 
-	  	list->ResourceBarrier
+      list->ResourceBarrier
       ( 1,    &transition );
-	  }
+    }
 
   // On reset, delay re-initialization
   std::atomic_int frame_delay  = 1;
@@ -690,10 +701,10 @@ struct SK_ImGui_ResourcesD3D12
   SK_ComPtr <ID3D12PipelineState> pipeline;
   SK_ComPtr <ID3D12RootSignature> signature;
 
-	SK_ComPtr <ID3D12Resource> indices  [DXGI_MAX_SWAP_CHAIN_BUFFERS] = {};
+  SK_ComPtr <ID3D12Resource> indices  [DXGI_MAX_SWAP_CHAIN_BUFFERS] = {};
   int                    num_indices  [DXGI_MAX_SWAP_CHAIN_BUFFERS] = {};
   SK_ComPtr <ID3D12Resource> vertices [DXGI_MAX_SWAP_CHAIN_BUFFERS] = {};
-	int                    num_vertices [DXGI_MAX_SWAP_CHAIN_BUFFERS] = {};
+  int                    num_vertices [DXGI_MAX_SWAP_CHAIN_BUFFERS] = {};
 };
 
 enum class SK_D3D12_ShaderType {

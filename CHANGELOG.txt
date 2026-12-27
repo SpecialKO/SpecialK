@@ -1,4 +1,13 @@
-﻿26.12.26.6
+﻿26.12.26.7
+==========
+ + Fixed issues related to draining SK's D3D12 frame queue without reopening
+     the command list for recording that would lead to crashes.
+ + Removed hack that used to change the Draw ReShade First setting in D3D12
+     games that used NVIDIA Streamline to avoid the abovementioned problem.
+ + Discard failed screenshot capture attempts rather than retrying them a
+     frame later.
+
+26.12.26.6
 ==========
  + Disable framerate limiter fix in Octopath Traveler because it no longer
      works with patched versions of the game.
