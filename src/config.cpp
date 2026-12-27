@@ -956,6 +956,7 @@ sk::ParameterBool*        game_output             = nullptr;
 sk::ParameterBool*        handle_crashes          = nullptr;
 sk::ParameterBool*        silent_crash            = nullptr;
 sk::ParameterBool*        crash_suppression       = nullptr;
+sk::ParameterBool*        write_minidumps         = nullptr;
 sk::ParameterBool*        prefer_fahrenheit       = nullptr;
 sk::ParameterInt*         log_level               = nullptr;
 sk::ParameterBool*        trace_libraries         = nullptr;
@@ -2140,6 +2141,7 @@ auto DeclKeybind =
     ConfigEntry (handle_crashes,                         L"Use Custom Crash Handler",                                  dll_ini,         L"SpecialK.System",       L"UseCrashHandler"),
     ConfigEntry (silent_crash,                           L"Disable Crash Sound",                                       dll_ini,         L"SpecialK.System",       L"NoCrashSound"),
     ConfigEntry (crash_suppression,                      L"Try to Recover from Exceptions that Would Cause a Crash",   dll_ini,         L"SpecialK.System",       L"EnableCrashSuppression"),
+    ConfigEntry (write_minidumps,                        L"Write a Minidump (logs/crash/.../crash.dmp) on Crash",      dll_ini,         L"SpecialK.System",       L"WriteMinidumps"),
     ConfigEntry (debug_wait,                             L"Halt Special K Initialization Until Debugger is Attached",  dll_ini,         L"SpecialK.System",       L"WaitForDebugger"),
     ConfigEntry (debug_output,                           L"Print Application's Debug Output in real-time",             dll_ini,         L"SpecialK.System",       L"DebugOutput"),
     ConfigEntry (game_output,                            L"Log Application's Debug Output",                            dll_ini,         L"SpecialK.System",       L"GameOutput"),
@@ -6543,6 +6545,7 @@ auto DeclKeybind =
   handle_crashes->load      (config.system.handle_crashes);
   silent_crash->load        (config.system.silent_crash);
   crash_suppression->load   (config.system.suppress_crashes);
+  write_minidumps->load     (config.system.write_minidumps);
   debug_wait->load          (config.system.wait_for_debugger);
   debug_output->load        (config.system.display_debug_out);
   game_output->load         (config.system.game_output);
@@ -8030,6 +8033,7 @@ SK_SaveConfig ( std::wstring name,
   }
 
   silent_crash->store                          (config.system.silent_crash);
+  write_minidumps->store                       (config.system.write_minidumps);
 
   game_output->store                           (config.system.game_output);
 

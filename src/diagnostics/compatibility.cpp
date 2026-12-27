@@ -1035,7 +1035,7 @@ SK_COMPAT_FixUpFullscreen_DXGI (bool Fullscreen)
     if (SK_GetCurrentGameID () == SK_GAME_ID::WorldOfFinalFantasy)
     {
       ShowCursor    (TRUE);
-      ( SK_GetForegroundWindow (), SW_HIDE );
+      ShowWindow    ( SK_GetForegroundWindow (), SW_HIDE );
       MessageBox    ( SK_GetForegroundWindow (),
                         L"Please re-configure this game to run in windowed mode",
                           L"Special K Conflict",

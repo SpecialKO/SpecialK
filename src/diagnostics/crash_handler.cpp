@@ -269,6 +269,8 @@ CrashHandler::Reinstall (void)
 }
 
 
+static void SK_Crash_InitMiniDump (void);
+
 void
 CrashHandler::Init (void)
 {
@@ -307,6 +309,8 @@ CrashHandler::Init (void)
           }
 
           Reinstall ();
+
+          SK_Crash_InitMiniDump ();
 
           InterlockedIncrement (&init);
 
@@ -550,6 +554,7 @@ static struct {
   decltype (&::SymGetModuleBase64)          SymGetModuleBase64          = nullptr;
   decltype (&::SymLoadModuleExW)            SymLoadModuleExW            = nullptr;
   decltype (&::UnDecorateSymbolName)        UnDecorateSymbolName        = nullptr;
+  decltype (&::MiniDumpWriteDump)           MiniDumpWriteDump           = nullptr;
 } SK_Crash_DbgHelp;
 
 static void
@@ -568,11 +573,288 @@ SK_Crash_ResolveDbgHelp (void)
       SK_Crash_DbgHelp.SymGetModuleBase64          = (decltype (&::SymGetModuleBase64))         SK_GetProcAddress (hModDbgHelp, "SymGetModuleBase64");
       SK_Crash_DbgHelp.SymLoadModuleExW            = (decltype (&::SymLoadModuleExW))           SK_GetProcAddress (hModDbgHelp, "SymLoadModuleExW");
       SK_Crash_DbgHelp.UnDecorateSymbolName        = (decltype (&::UnDecorateSymbolName))       SK_GetProcAddress (hModDbgHelp, "UnDecorateSymbolName");
+      SK_Crash_DbgHelp.MiniDumpWriteDump           = (decltype (&::MiniDumpWriteDump))          SK_GetProcAddress (hModDbgHelp, "MiniDumpWriteDump");
 
       return true;
     } ();
 
   std::ignore = resolved;
+}
+
+//
+// Minidumps
+//
+//  Everything needed to write one is prepared in advance, nothing may be created
+//    while crashing: SK's NtCreateThreadEx hook takes the DbgHelp locks, and new
+//      threads cannot start if the crashed thread owns the loader lock.
+//
+//  * MiniDumpWriteDump suspends all threads except for its caller, including the
+//      one that crashed, so that thread CANNOT enforce a time limit by itself.
+//
+//    -> The watchdog is excluded from the dump, which also means that DbgHelp
+//         does not suspend it, and it terminates the game if a dump gets stuck.
+//
+static constexpr DWORD SK_MINIDUMP_START_TIMEOUT =  2000UL;
+static constexpr DWORD SK_MINIDUMP_WRITE_TIMEOUT = 10000UL;
+
+enum SK_MiniDump_State : LONG {
+  Idle      = 0,
+  Requested = 1,
+  Writing   = 2,
+  Cancelled = 3
+};
+
+static struct {
+  HANDLE                         hRequest      = nullptr; // Crashed thread -> Writer
+  HANDLE                         hStarted      = nullptr; // Writer -> Crashed thread, Watchdog
+  HANDLE                         hFinished     = nullptr; // Writer -> Crashed thread, Watchdog
+  HANDLE                         hFile         = INVALID_HANDLE_VALUE;
+  MINIDUMP_EXCEPTION_INFORMATION exception     = { };
+  DWORD                          dwWriterTid   = 0;
+  DWORD                          dwWatchdogTid = 0;
+  DWORD                          dwError       = ERROR_SUCCESS;
+  BOOL                           bSuccess      = FALSE;
+  volatile LONG                  ready         = 0;       // Number of parked threads
+  volatile LONG                  state         = Idle;
+} SK_Crash_MiniDump;
+
+static BOOL
+CALLBACK
+SK_Crash_MiniDumpCallback ( PVOID,
+                            PMINIDUMP_CALLBACK_INPUT  pInput,
+                            PMINIDUMP_CALLBACK_OUTPUT )
+{
+  // Threads that are not included in the dump are not suspended
+  if (pInput->CallbackType == IncludeThreadCallback)
+  {
+    return
+      ( pInput->IncludeThread.ThreadId != SK_Crash_MiniDump.dwWatchdogTid &&
+        pInput->IncludeThread.ThreadId != SK_Crash_MiniDump.dwWriterTid );
+  }
+
+  return TRUE;
+}
+
+static void
+SK_Crash_CallMiniDumpWriteDump (void)
+{
+  auto& dump = SK_Crash_MiniDump;
+
+  MINIDUMP_CALLBACK_INFORMATION
+    callback                 = {                       };
+    callback.CallbackRoutine = SK_Crash_MiniDumpCallback;
+
+  __try
+  {
+    dump.bSuccess =
+      SK_Crash_DbgHelp.MiniDumpWriteDump (
+        GetCurrentProcess (), GetCurrentProcessId (), dump.hFile,
+          static_cast <MINIDUMP_TYPE> ( MiniDumpWithThreadInfo                 |
+                                        MiniDumpWithUnloadedModules            |
+                                        MiniDumpWithIndirectlyReferencedMemory |
+                                        MiniDumpIgnoreInaccessibleMemory ),
+            &dump.exception, nullptr, &callback );
+
+    if (! dump.bSuccess)
+      dump.dwError = GetLastError ();
+  }
+
+  __except (EXCEPTION_EXECUTE_HANDLER)
+  {
+    // The rest of the game's threads are most likely still suspended
+    SK_TerminateProcess (0x3);
+  }
+}
+
+static DWORD
+WINAPI
+SK_Crash_MiniDumpWriterThread (LPVOID)
+{
+  auto& dump = SK_Crash_MiniDump;
+
+  SK_Crash_ResolveDbgHelp ();
+
+  if (SK_Crash_DbgHelp.MiniDumpWriteDump != nullptr)
+  {
+    dump.dwWriterTid = GetCurrentThreadId ();
+
+    InterlockedIncrement (&dump.ready);
+
+    const HANDLE hEvents [] = { dump.hRequest, __SK_DLL_TeardownEvent };
+
+    if (WAIT_OBJECT_0 == WaitForMultipleObjects (2, hEvents, FALSE, INFINITE))
+    {
+      std::scoped_lock auto_lock { *cs_dbghelp, *cs_dbghelp2 };
+
+      // The crashed thread may have given up while this was waiting for the locks
+      if ( Requested ==
+             InterlockedCompareExchange (&dump.state, Writing, Requested) )
+      {
+        SetEvent (dump.hStarted);
+        SK_Crash_CallMiniDumpWriteDump ();
+        SetEvent (dump.hFinished);
+      }
+    }
+  }
+
+  SK_Thread_CloseSelf ();
+
+  return 0;
+}
+
+// Must not allocate memory or take any locks, the threads that own them are suspended
+static DWORD
+WINAPI
+SK_Crash_MiniDumpWatchdogThread (LPVOID)
+{
+  auto& dump = SK_Crash_MiniDump;
+
+  dump.dwWatchdogTid = GetCurrentThreadId ();
+
+  InterlockedIncrement (&dump.ready);
+
+  const HANDLE hEvents [] = { dump.hStarted, __SK_DLL_TeardownEvent };
+
+  if (WAIT_OBJECT_0 == WaitForMultipleObjects (2, hEvents, FALSE, INFINITE))
+  {
+    if (WAIT_OBJECT_0 != WaitForSingleObject (dump.hFinished, SK_MINIDUMP_WRITE_TIMEOUT))
+      SK_TerminateProcess (0x3);
+  }
+
+  SK_Thread_CloseSelf ();
+
+  return 0;
+}
+
+static void
+SK_Crash_InitMiniDump (void)
+{
+  if (! (config.system.handle_crashes && config.system.write_minidumps))
+    return;
+
+  if ( cs_dbghelp  == nullptr ||
+       cs_dbghelp2 == nullptr || __SK_DLL_TeardownEvent == nullptr )
+    return;
+
+  auto& dump = SK_Crash_MiniDump;
+
+  dump.hRequest  = CreateEventW (nullptr, TRUE, FALSE, nullptr);
+  dump.hStarted  = CreateEventW (nullptr, TRUE, FALSE, nullptr);
+  dump.hFinished = CreateEventW (nullptr, TRUE, FALSE, nullptr);
+
+  if ( dump.hRequest  == nullptr ||
+       dump.hStarted  == nullptr ||
+       dump.hFinished == nullptr )
+    return;
+
+  SK_Thread_CreateEx (SK_Crash_MiniDumpWatchdogThread, L"[SK] Minidump Watchdog");
+  SK_Thread_CreateEx (SK_Crash_MiniDumpWriterThread,   L"[SK] Minidump Writer");
+}
+
+// Writes crash.dmp to wszOutDir (which must end in a backslash), at most once.
+//
+//  * Does not return if writing the dump gets stuck, the process is terminated.
+//
+static void
+SK_Crash_WriteMiniDump ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo,
+                         _In_ const  wchar_t             *wszOutDir )
+{
+  auto& dump = SK_Crash_MiniDump;
+
+  // Both threads exit once teardown begins
+  if (ReadAcquire (&dump.ready) != 2 || ReadAcquire (&__SK_DLL_Ending))
+    return;
+
+  if (Idle != InterlockedCompareExchange (&dump.state, Requested, Idle))
+  {
+    // Another thread crashed first, do not terminate the game while it is busy
+    WaitForSingleObject ( dump.hFinished, SK_MINIDUMP_START_TIMEOUT +
+                                          SK_MINIDUMP_WRITE_TIMEOUT );
+    return;
+  }
+
+  wchar_t   wszDumpPath [MAX_PATH * 2 + 1] = { };
+  wcscpy_s (wszDumpPath, wszOutDir);
+  wcscat_s (wszDumpPath, L"crash.dmp");
+
+  SK_CreateDirectoriesEx (wszDumpPath, false);
+
+  dump.hFile =
+    CreateFileW ( wszDumpPath, GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr,
+                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr );
+
+  if (dump.hFile == INVALID_HANDLE_VALUE)
+  {
+    crash_log->Log (L"Could not create minidump file (Error=%d)", GetLastError ());
+
+    SetEvent (dump.hFinished);
+    return;
+  }
+
+  // Have Windows delete the file unless it is finished, so that terminating
+  //   the process part-way through does not leave a truncated dump behind.
+  FILE_DISPOSITION_INFO                              disposition = { TRUE };
+  SetFileInformationByHandle (dump.hFile, FileDispositionInfo,
+                                                    &disposition, sizeof (disposition));
+
+  // DbgHelp needs the original exception, or the dump will blame this filter
+  dump.exception.ThreadId          = GetCurrentThreadId ();
+  dump.exception.ExceptionPointers = ExceptionInfo;
+  dump.exception.ClientPointers    = FALSE;
+
+  SetEvent (dump.hRequest);
+
+  if ( WAIT_OBJECT_0 != WaitForSingleObject (dump.hStarted, SK_MINIDUMP_START_TIMEOUT) &&
+           Requested == InterlockedCompareExchange (&dump.state, Cancelled, Requested) )
+  {
+    // Nothing has been suspended yet, so it is safe to continue without a dump
+    crash_log->Log (L"Minidump cancelled, the DbgHelp locks are not available");
+  }
+
+  else
+  {
+    // No timeout, because this thread is suspended (see watchdog)
+    WaitForSingleObject (dump.hFinished, INFINITE);
+
+    if (dump.bSuccess)
+    {
+      disposition.DeleteFile = FALSE;
+      SetFileInformationByHandle (dump.hFile, FileDispositionInfo,
+                                             &disposition, sizeof (disposition));
+
+      crash_log->Log (L"Minidump written to crash.dmp");
+    }
+
+    else
+      crash_log->Log (L"Minidump failed (Error=%x)", dump.dwError);
+  }
+
+  CloseHandle (dump.hFile);
+               dump.hFile = INVALID_HANDLE_VALUE;
+
+  SetEvent (dump.hFinished);
+  fflush   (crash_log->fLog);
+}
+
+// Directory (ending in a backslash) that logs and minidumps are stored in after a crash
+static void
+SK_Crash_GetOutputDir (wchar_t (&wszOutDir) [MAX_PATH * 2 + 1])
+{
+  wchar_t wszTime [MAX_PATH + 1] = { };
+
+         time_t now    = { };
+  struct tm     now_tm = { };
+
+                  time (&now);
+  localtime_s (&now_tm, &now);
+
+  wcsftime (wszTime, MAX_PATH, L"%Y-%m-%d__%H'%M'%S\\", &now_tm);
+
+  *wszOutDir = L'\0';
+
+  lstrcatW (wszOutDir, SK_GetConfigPath ());
+  lstrcatW (wszOutDir, LR"(logs\crash\)");
+  lstrcatW (wszOutDir, wszTime);
 }
 
 // Returns the base of the module containing addr, loading the module into DbgHelp
@@ -1926,6 +2208,20 @@ SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
     if (pTLS != nullptr)
         pTLS->debug.last_chance = true;
 
+    // Hide the game window before doing anything slow, or attempting to display
+    //   any messages for the user...
+    //
+    //  * This works even if the window's thread is hung or has crashed.
+    //
+    SK_DWM_HideWindow (game_window.hWnd);
+
+    wchar_t                wszOutDir [MAX_PATH * 2 + 1] = { };
+    SK_Crash_GetOutputDir (wszOutDir);
+
+    // Must happen before relocating logs, which takes locks, and before
+    //   SK_SelfDestruct (...), which changes the state being dumped.
+    SK_Crash_WriteMiniDump (ExceptionInfo, wszOutDir);
+
     wchar_t   wszFindPattern [MAX_PATH * 2 + 1] = { };
     lstrcatW (wszFindPattern, SK_GetConfigPath ());
     lstrcatW (wszFindPattern,    LR"(logs\*.log)");
@@ -1937,26 +2233,9 @@ SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
     if (hFind != INVALID_HANDLE_VALUE)
     {
       wchar_t wszBaseDir [MAX_PATH * 2 + 1] = { };
-      wchar_t wszOutDir  [MAX_PATH * 2 + 1] = { };
-      wchar_t wszTime    [MAX_PATH * 2 + 1] = { };
 
       lstrcatW (wszBaseDir, SK_GetConfigPath ( ));
       lstrcatW (wszBaseDir, LR"(logs\)");
-
-      wcscpy   (wszOutDir, wszBaseDir);
-      lstrcatW (wszOutDir, LR"(crash\)");
-
-             time_t now    = { };
-      struct tm     now_tm = { };
-
-                      time (&now);
-      localtime_s (&now_tm, &now);
-
-      static const wchar_t* wszTimestamp =
-        L"%Y-%m-%d__%H'%M'%S\\";
-
-      wcsftime (wszTime, MAX_PATH, wszTimestamp, &now_tm);
-      lstrcatW (wszOutDir, wszTime);
 
       wchar_t wszOrigPath [MAX_PATH + 2] = { };
       wchar_t wszDestPath [MAX_PATH + 2] = { };
@@ -2063,13 +2342,6 @@ SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
 
     crash_log->lines++;
 
-    // Hide the game window before attempting to display any
-    //   messages for the user...
-    SetWindowPos (game_window.hWnd, HWND_BOTTOM, 0,0, 0,0,
-         SWP_NOSIZE|SWP_NOMOVE|SWP_ASYNCWINDOWPOS|
-                SWP_HIDEWINDOW);
-       SK_SleepEx (25UL, FALSE);
-
     SK_COMPAT_WarnIfRTSSIsIncompatible ();
 
     if (! config.system.silent_crash && (! ReadAcquire (&__SK_DLL_Ending)))
@@ -2112,6 +2384,17 @@ SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
 
   else
   {
+    // This also ends the process, without ever getting to the code above
+    if (config.system.handle_crashes)
+    {
+      SK_DWM_HideWindow (game_window.hWnd);
+
+      wchar_t                wszOutDir [MAX_PATH * 2 + 1] = { };
+      SK_Crash_GetOutputDir (wszOutDir);
+
+      SK_Crash_WriteMiniDump (ExceptionInfo, wszOutDir);
+    }
+
     return EXCEPTION_EXECUTE_HANDLER;
   }
 }

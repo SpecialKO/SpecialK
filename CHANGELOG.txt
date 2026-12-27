@@ -1,4 +1,18 @@
-﻿26.12.27
+﻿26.12.27.1
+==========
+ + Improved handling of unresponsive windows that SK was designed to, but
+     rarely successfully did, hide. Uses DWM API and window cloaking now.
+ + Added INI setting to write a crash minidump alongside SK's normal crash.log
+     file, for use with specialized debug tools.
+
+      [SpecialK.System]
+      WriteMinidumps={true|false}  Default: false
+
+    * This introduces a blocking wait up to 12 seconds in the worst-case,
+        more likely 2-seconds, for the dump file to finish writing; disabled
+          by default because crashes are common and debugging them is not :)
+
+26.12.27
 ========
  + Ensure that ReShade does not post-process its own UI when SK's AddOn is
      active.
