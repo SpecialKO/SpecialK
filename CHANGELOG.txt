@@ -1,4 +1,11 @@
-﻿26.12.26.7
+﻿26.12.27
+========
+ + Ensure that ReShade does not post-process its own UI when SK's AddOn is
+     active.
+ + Strictly order HDR processing to respect the "Draw ReShade First" setting
+     in D3D11 and D3D12 when loaded as a plug-in.
+
+26.12.26.7
 ==========
  + Fixed issues related to draining SK's D3D12 frame queue without reopening
      the command list for recording that would lead to crashes.

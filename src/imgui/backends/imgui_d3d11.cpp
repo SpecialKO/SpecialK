@@ -2222,6 +2222,66 @@ void  SK_HDR_SnapshotSwapchain (void);
 bool  ImGui_DX11Startup        (IDXGISwapChain* pSwapChain);
 
 void
+SK_D3D11_RenderCtx::process_hdr_early (HWND hWnd)
+{
+  std::scoped_lock lock(_ctx_lock);
+
+  if ( (! reshade_presents_first) || frames_.empty ()       ||
+       _pSwapChain.p == nullptr   || _pDeviceCtx.p == nullptr )
+  {
+    return;
+  }
+
+  SK_RenderBackend& rb =
+    SK_GetCurrentRenderBackend ();
+
+  if (! (rb.isHDRCapable () && rb.isHDRActive ()))
+    return;
+
+  DXGI_SWAP_CHAIN_DESC               swapDesc = { };
+  if (FAILED (_pSwapChain->GetDesc (&swapDesc)) || swapDesc.OutputWindow != hWnd)
+    return;
+
+  if (! SK_D3D11_EnsureMatchingDevices (_pSwapChain, _pDevice))
+    return;
+
+  SK_TLS *pTLS =
+    SK_TLS_Bottom ();
+
+  if (! pTLS)
+    return;
+
+  // Do not state track our own activity
+  SK_ScopedBool auto_bool0 (&rb.in_present_call);
+                             rb.in_present_call = false;
+  SK_ScopedBool auto_bool1 (&pTLS->imgui->drawing);
+                             pTLS->imgui->drawing = TRUE;
+  SK_ScopedBool auto_bool2 (&pTLS->texture_management.injection_thread);
+                             pTLS->texture_management.injection_thread = TRUE;
+
+  auto flag_result =
+    SK_ImGui_FlagDrawing_OnD3D11Ctx (
+      SK_D3D11_GetDeviceContextHandle (_pDeviceCtx)
+    );
+
+  SK_ScopedBool auto_bool3 (flag_result.first);
+                           *flag_result.first = flag_result.second;
+
+  D3DX11_STATE_BLOCK sblock = { };
+  auto *sb =        &sblock;
+
+  CreateStateblock (_pDeviceCtx, sb);
+
+  _pDeviceCtx->OMSetRenderTargetsAndUnorderedAccessViews (0, nullptr, nullptr, 0, 0, nullptr, nullptr);
+
+  SK_HDR_SnapshotSwapchain ();
+
+  ApplyStateblock (_pDeviceCtx, sb);
+
+  hdr_processed_early = true;
+}
+
+void
 SK_D3D11_RenderCtx::present (IDXGISwapChain* pSwapChain)
 {
   std::scoped_lock lock(_ctx_lock);
@@ -2260,10 +2320,20 @@ SK_D3D11_RenderCtx::present (IDXGISwapChain* pSwapChain)
 
   CreateStateblock (_pDeviceCtx, sb);
 
+  const bool bHDRProcessedEarly =
+    std::exchange (hdr_processed_early, false);
+
+  reshade_presents_first =
+    config.reshade.is_addon && SK_ReShadeAddOn_HasPresentedThisFrame (_pSwapChain);
+
+  // If ReShade's Present hook ran before SK's, then its effects and overlay are already in
+  //   the backbuffer; rendering effects now would post-process ReShade's overlay.
+  const bool bDrawReShade =
+    config.reshade.is_addon && (! reshade_presents_first);
+
   auto _DrawAllReShadeEffects = [&](bool draw_first)
   {
-    if ( config.reshade.is_addon   &&
-         config.reshade.draw_first == draw_first )
+    if (bDrawReShade && config.reshade.draw_first == draw_first)
     {
       SK_ComQIPtr <IDXGISwapChain1>         pSwapChain1 (_pSwapChain.p);
       SK_ReShadeAddOn_RenderEffectsD3D11Ex (pSwapChain1.p, _Frame [0].pRenderTargetView.p,
@@ -2320,7 +2390,7 @@ SK_D3D11_RenderCtx::present (IDXGISwapChain* pSwapChain)
         SK_DXGI_LinearizeSRGB (_pSwapChain);
     }
 
-    if (hdr_mode)
+    if (hdr_mode && (! bHDRProcessedEarly))
     {
       // Last-ditch effort to get the HDR post-process done before the UI.
       SK_HDR_SnapshotSwapchain ();

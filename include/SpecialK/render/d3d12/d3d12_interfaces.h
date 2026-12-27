@@ -621,6 +621,7 @@ struct SK_D3D12_RenderCtx {
       } barriers;
 
       bool                                skip_copy           = false;
+      bool                                processed_early     = false; // By process_hdr_early (...)
     } hdr;
 
     bool wait_for_gpu   (void) noexcept;
@@ -633,8 +634,14 @@ struct SK_D3D12_RenderCtx {
 
   std::vector <FrameCtx>                frames_;
 
-  void present (IDXGISwapChain3*    pSwapChain);
+  void present (IDXGISwapChain3*    pSwapChain, bool hdr_only = false);
   void release (IDXGISwapChain*     pSwapChain);
+
+  // Performs HDR processing before ReShade draws, for use when ReShade's Present hook
+  //   runs before SK's. The next call to present (...) will skip HDR processing.
+  void process_hdr_early (HWND hWnd);
+
+  bool reshade_presents_first = false; // Hook order observed the last time SK presented
   bool init    (IDXGISwapChain3*    pSwapChain,
                 ID3D12CommandQueue* pCommandQueue);
 

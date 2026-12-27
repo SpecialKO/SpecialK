@@ -2314,7 +2314,27 @@ bool SK_D3D12_RenderCtx_IsHDRCompatible (ID3D12GraphicsCommandList* pCommandList
 }
 
 void
-SK_D3D12_RenderCtx::present (IDXGISwapChain3 *pSwapChain)
+SK_D3D12_RenderCtx::process_hdr_early (HWND hWnd)
+{
+#ifndef _M_IX86
+  std::scoped_lock lock(_ctx_lock);
+#endif
+
+  if ( (! reshade_presents_first) || frames_.empty () || _pSwapChain.p == nullptr ||
+       (! (__SK_HDR_16BitSwap     || __SK_HDR_10BitSwap)) )
+  {
+    return;
+  }
+
+  HWND                             hWndSwapChain = 0;
+  if (FAILED (_pSwapChain->GetHwnd (&hWndSwapChain)) || hWndSwapChain != hWnd)
+    return;
+
+  present (_pSwapChain, true);
+}
+
+void
+SK_D3D12_RenderCtx::present (IDXGISwapChain3 *pSwapChain, bool hdr_only)
 {
 #ifndef _M_IX86
   std::scoped_lock lock(_ctx_lock);
@@ -2384,8 +2404,13 @@ SK_D3D12_RenderCtx::present (IDXGISwapChain3 *pSwapChain)
   if (stagingFrame.fence == nullptr || pCommandList == nullptr)
     return;
 
+  // HDR was already processed (before ReShade) using this frame's command allocator, and the
+  //   GPU may not be finished. Keep adding to the allocator rather than stalling to reset it.
+  const bool bHDRProcessedEarly =
+    (! hdr_only) && std::exchange (stagingFrame.hdr.processed_early, false);
+
   // Make sure all commands for this command allocator have finished executing before reseting it
-  if (stagingFrame.fence->GetCompletedValue () < stagingFrame.fence.value)
+  if ((! bHDRProcessedEarly) && stagingFrame.fence->GetCompletedValue () < stagingFrame.fence.value)
   {
     if ( SUCCEEDED ( stagingFrame.fence->SetEventOnCompletion (
                      stagingFrame.fence.value,
@@ -2413,7 +2438,8 @@ SK_D3D12_RenderCtx::present (IDXGISwapChain3 *pSwapChain)
   // Screenshot may have left this in a recording state
   if (! stagingFrame.bCmdListRecording)
   {
-    stagingFrame.pCmdAllocator->Reset ();
+    if (! bHDRProcessedEarly)
+      stagingFrame.pCmdAllocator->Reset ();
 
     if (! stagingFrame.begin_cmd_list ())
     {
@@ -2464,22 +2490,38 @@ SK_D3D12_RenderCtx::present (IDXGISwapChain3 *pSwapChain)
     //
     stagingFrame.hdr.skip_copy;
 
+  if (bHDRProcessedEarly)
+    bHDR = false;
+
+  if (! hdr_only)
+  {
+    reshade_presents_first =
+      config.reshade.is_addon && SK_ReShadeAddOn_HasPresentedThisFrame (_pSwapChain);
+  }
+
+  // If ReShade's Present hook ran before SK's, then its effects and overlay are already in
+  //   the backbuffer; rendering effects now would post-process ReShade's overlay.
+  const bool bDrawReShade =
+    config.reshade.is_addon && _pReShadeRuntime != nullptr &&
+      (! reshade_presents_first);
+
+  // The backbuffer must be in D3D12_RESOURCE_STATE_RENDER_TARGET when calling this.
+  //
   // Returns false if stagingFrame's command list is no longer usable; the frame
   //   itself may have been destroyed, so do not touch it and skip drawing.
   auto _DrawAllReShadeEffects = [&](bool draw_first) -> bool
   {
-    if ( config.reshade.is_addon                 &&
-         config.reshade.draw_first == draw_first && _pReShadeRuntime != nullptr )
+    if (bDrawReShade && config.reshade.draw_first == draw_first)
     {
-      if (! draw_first)
+      // Split the command list (flush existing, begin new, draw ReShade in-between)
+      //
+      //  * ReShade uses its own command list, so the backbuffer's transition to
+      //      render target has to be submitted before ReShade's commands are.
+      if ( stagingFrame.flush_cmd_list () == false ||
+           stagingFrame.begin_cmd_list () == false )
       {
-        // Split the command list (flush existing, begin new, draw ReShade in-between)
-        if ( stagingFrame.flush_cmd_list () == false ||
-             stagingFrame.begin_cmd_list () == false )
-        {
-          // Uh oh... skip this frame.
-          return false;
-        }
+        // Uh oh... skip this frame.
+        return false;
       }
 
       // Lazy final-initialization of ReShade for AddOn support
@@ -2650,12 +2692,20 @@ SK_D3D12_RenderCtx::present (IDXGISwapChain3 *pSwapChain)
       cbuffer_cspace.tonemapOverbright = __SK_HDR_TonemapOverbright;
 
 
-    if ( config.reshade.is_addon   &&
-         config.reshade.draw_first == true )
+    if (bDrawReShade && config.reshade.draw_first)
     {
+      transition_state (pCommandList, stagingFrame.pBackBuffer, D3D12_RESOURCE_STATE_PRESENT,
+                                                                D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                                D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+
       // Draw ReShade before HDR image processing
       if (! _DrawAllReShadeEffects (true))
         return;
+
+      // HDR processing expects to begin in STATE_PRESENT
+      transition_state (pCommandList, stagingFrame.pBackBuffer, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                                D3D12_RESOURCE_STATE_PRESENT,
+                                                                D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
     }
 
     // Optional (if not already performed by Streamline) SwapChain Backbuffer Copy
@@ -2744,9 +2794,29 @@ SK_D3D12_RenderCtx::present (IDXGISwapChain3 *pSwapChain)
       if (! _DrawAllReShadeEffects (false))
         return;
     }
+
+    if (hdr_only)
+    {
+      // ReShade is about to draw, and expects the backbuffer to be in STATE_PRESENT
+      transition_state (pCommandList, stagingFrame.pBackBuffer, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                                D3D12_RESOURCE_STATE_PRESENT,
+                                                                D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+
+      // If this fails, stagingFrame may no longer exist
+      if (stagingFrame.flush_cmd_list ())
+          stagingFrame.hdr.processed_early = true;
+
+      return;
+    }
   }
 
-  // Regular SDR Render Setup
+  // Nothing to do; the command list is left recording, and present (...) will use it.
+  else if (hdr_only)
+  {
+    return;
+  }
+
+  // Regular SDR Render Setup (or HDR was processed early)
   else
   {
     transition_state (pCommandList, stagingFrame.pBackBuffer, D3D12_RESOURCE_STATE_PRESENT,
@@ -3575,12 +3645,10 @@ SK_D3D12_RenderCtx::init (IDXGISwapChain3 *pSwapChain, ID3D12CommandQueue *pComm
           }
         }
 
-        // Hookless ReShade is not in use, do the normal thing.
-        else
-        {
-          _pDevice->CreateRenderTargetView ( frame.pBackBuffer, nullptr,
-                                             frame.hBackBufferRTV );
-        }
+        // SK's UI and HDR processing always need this, even if ReShade never draws using SK;
+        //   it is replaced by a copy of ReShade's descriptor if SK does render its effects.
+        _pDevice->CreateRenderTargetView ( frame.pBackBuffer, nullptr,
+                                           frame.hBackBufferRTV );
 
         ThrowIfFailed (
           _pDevice->CreateCommittedResource (
