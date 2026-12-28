@@ -77,6 +77,7 @@ Options can be combined, e.g. `32 64 rebuild install`.
 | `DelayLoadDLLs` | `tobii_stream_engine_sk64.dll` (or `sk32`) | Without the setting above, its import stays in and Special K won't load where that DLL is missing. *(tested)* |
 | Map file | on | Lists the address of every function |
 | DirectXTex, MinHook, lzma | own copies in `build\LivePatch\obj\<platform>\lib` | The normal ones use LTCG. One such library makes the linker restart with LTCG for everything |
+| Headers made from shaders | `build\LivePatch\obj\<platform>\SpecialK\generated` | In `include\shaders` every build writes them again, with other content per platform, and `sk-live` took that for an edit. A first build in a new checkout could not be patched at all *(tested)* |
 | `SK_LIVE_PATCH`, `src\diagnostics\live_patch.cpp` | on, added | Special K's half of live patching. No other build has it |
 | Everything else | as Release | Same optimisation, so behaviour stays close to what users run |
 
