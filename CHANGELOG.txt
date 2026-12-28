@@ -1,4 +1,9 @@
-﻿26.12.28.2
+﻿26.12.28.3
+==========
+ + Added rudimentary handling of HID device file HANDLE recycling.
+ + Added debug logging to keep track of HID device file cache growth.
+
+26.12.28.2
 ==========
  + Added Unreal Engine Crash Reporter bypass to allow SK to handle crashes even
      if they happen on threads that Unreal created.
