@@ -4495,21 +4495,22 @@ SK_FramerateLimit_Factory ( IUnknown *pSwapChain_,
     return nullptr;
 
 #if 0
-  if (! SK_Framerate_ValidateSwapChain (pSwapChain_))
-    return nullptr;
+  SK_ComPtr <IDXGISwapChain> pUnwrap;
 
-  // Prefer to reference SwapChains we wrap by their wrapped pointer
-  SK_ComQIPtr <IDXGISwapChain> pSwapChain (pSwapChain_);
-  SK_ComPtr   <IDXGISwapChain> pUnwrap;
+  if (SK_Framerate_ValidateSwapChain (pSwapChain_))
+  {
+    // Prefer to reference SwapChains we wrap by their wrapped pointer
+    SK_ComQIPtr <IDXGISwapChain> pSwapChain (pSwapChain_);
 
-  UINT size = sizeof (LPVOID);
+    UINT size = sizeof (LPVOID);
 
-  if (pSwapChain.p != nullptr)
-      pSwapChain.p->GetPrivateData (IID_IUnwrappedDXGISwapChain, &size, (void *)&pUnwrap.p);
+    if (pSwapChain.p != nullptr)
+        pSwapChain.p->GetPrivateData (IID_IUnwrappedDXGISwapChain, &size, (void *)&pUnwrap.p);
 
-  if ( pUnwrap != nullptr &&
-       pUnwrap != pSwapChain_ )
-     pSwapChain_ = pUnwrap;
+    if ( pUnwrap != nullptr &&
+         pUnwrap != pSwapChain_ )
+       pSwapChain_ = pUnwrap;
+  }
 #endif
 
   SK_RunOnce (
