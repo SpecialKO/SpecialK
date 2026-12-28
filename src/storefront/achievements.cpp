@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -774,10 +772,46 @@ SK_Platform_PingBackendForNonSteamGame (void)
     std::filesystem::path   lock_img (achievements_path /
         SK_FormatString   ("Locked_%s.jpg", szName));
 
-    if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
-            sk_download_request_s (unlock_img, achievement ["icon"    ].get <std::string_view> ().data ()), true);
-    if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
-            sk_download_request_s (lock_img,   achievement ["icongray"].get <std::string_view> ().data ()), true);
+    if (! (std::filesystem::exists (unlock_img, ec) &&
+           std::filesystem::exists (  lock_img, ec)))
+    {
+      // Steam's Achievement schema returned by the WebAPI includes invalid URLs for newer games, so
+      //   queue a second download request with a modernized URL if necessary.
+      bool workaround_steam_cdn_bug = false;
+
+      std::string icon     = achievement ["icon"    ].get <std::string_view> ().data ();
+      std::string icongray = achievement ["icongray"].get <std::string_view> ().data ();
+
+      for ( auto* str : { &icon,
+                          &icongray } )
+      {
+        if (str->find ("https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/") != std::string::npos)
+        {
+          *str =
+            SK_FormatString ( "https://shared.fastly.steamstatic.com/community_assets/images/apps/%d/%hs",
+              appid, str->substr (str->find_last_of ("/")).c_str ()
+            );
+
+          workaround_steam_cdn_bug = true;
+        }
+      }
+
+      // (Attempt to) download using the modified URL first.
+      //
+      //  * If the original URL actually exists remotely, it will overwrite whatever this downloads.
+      if (workaround_steam_cdn_bug)
+      {
+        if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
+                sk_download_request_s (unlock_img, icon),     true);
+        if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
+                sk_download_request_s (lock_img,   icongray), true);
+      }
+
+      if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
+              sk_download_request_s (unlock_img, achievement ["icon"    ].get <std::string_view> ().data ()), true);
+      if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
+              sk_download_request_s (lock_img,   achievement ["icongray"].get <std::string_view> ().data ()), true);
+    }
   };
 
   if ( static bool        checked_global_stats = false ;
@@ -1317,10 +1351,46 @@ SK_AchievementManager::Achievement::Achievement (int idx, const char* szName, IS
     std::filesystem::path   lock_img (achievements_path /
         SK_FormatString   ("Locked_%s.jpg", szName));
 
-    if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
-            sk_download_request_s (unlock_img, achievement ["icon"    ].get <std::string_view> ().data ()), true);
-    if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
-            sk_download_request_s (lock_img,   achievement ["icongray"].get <std::string_view> ().data ()), true);
+    if (! (std::filesystem::exists (unlock_img, ec) &&
+           std::filesystem::exists (  lock_img, ec)))
+    {
+      // Steam's Achievement schema returned by the WebAPI includes invalid URLs for newer games, so
+      //   queue a second download request with a modernized URL if necessary.
+      bool workaround_steam_cdn_bug = false;
+
+      std::string icon     = achievement ["icon"    ].get <std::string_view> ().data ();
+      std::string icongray = achievement ["icongray"].get <std::string_view> ().data ();
+
+      for ( auto* str : { &icon,
+                          &icongray } )
+      {
+        if (str->find ("https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/") != std::string::npos)
+        {
+          *str =
+            SK_FormatString ( "https://shared.fastly.steamstatic.com/community_assets/images/apps/%d/%hs",
+              config.steam.appid, str->substr (str->find_last_of ("/")).c_str ()
+            );
+
+          workaround_steam_cdn_bug = true;
+        }
+      }
+
+      // (Attempt to) download using the modified URL first.
+      //
+      //  * If the original URL actually exists remotely, it will overwrite whatever this downloads.
+      if (workaround_steam_cdn_bug)
+      {
+        if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
+                sk_download_request_s (unlock_img, icon),     true);
+        if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
+                sk_download_request_s (lock_img,   icongray), true);
+      }
+
+      if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
+              sk_download_request_s (unlock_img, achievement ["icon"    ].get <std::string_view> ().data ()), true);
+      if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
+              sk_download_request_s (lock_img,   achievement ["icongray"].get <std::string_view> ().data ()), true);
+    }
   };
 
   if ( static bool        checked_schema = false ;

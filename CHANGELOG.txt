@@ -1,4 +1,12 @@
-﻿26.12.27.2
+﻿26.12.27.3
+==========
+ + Workaround several month old bug in Steam web API that produces invalid URLs
+     for Steam achievement icons in the achievement schema JSON.
+
+    * Use https://shared.fastly.steamstatic.com/community_assets/images/apps/
+        instead of steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/
+
+26.12.27.2
 ==========
  + Stop forcing SDL games to receive background keyboard input if
      Background Rendering is enabled, 26.12.26.2 should resolve those problems.
