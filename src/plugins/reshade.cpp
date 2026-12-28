@@ -1509,8 +1509,9 @@ SK_ReShadeAddOn_Init (HMODULE reshade_module)
                file.path ();
 
         if (          file.is_regular_file (ec) &&
-           !_wcsicmp (path.extension ().c_str (), SK_RunLHIfBitness (64, L".addon64",
-                                                                         L".addon32")))
+          (!_wcsicmp (path.extension ().c_str (), SK_RunLHIfBitness (64, L".addon64",
+                                                                         L".addon32")) ||
+           !_wcsicmp (path.extension ().c_str (),                        L".addon")))
         {
           // It's already loaded...
           if (GetModuleHandleW (path.filename ().wstring ().data ()))

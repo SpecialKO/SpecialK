@@ -1,5 +1,7 @@
 ﻿26.12.27.3
 ==========
+ + Added support for loading ReShade AddOns using the vague .addon extension in
+     addition to .addon32 and .addon64.
  + Workaround several month old bug in Steam web API that produces invalid URLs
      for Steam achievement icons in the achievement schema JSON.
 
