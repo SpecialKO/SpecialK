@@ -35,6 +35,18 @@
 
 HWND SK_hWndDeviceListener;
 
+// Windows adds a controller's audio device about a second after the controller,
+//   and sends several notifications for it: wait for the last one
+static constexpr UINT     SK_WM_AUDIO_DEVICE_CHANGE = WM_APP + 0x51;
+static constexpr UINT_PTR SK_AUDIO_DEVICE_TIMER     = 0x51;
+
+void
+SK_HID_NotifyAudioDeviceChange (void)
+{
+  if (              SK_hWndDeviceListener != 0)
+    PostMessageW (  SK_hWndDeviceListener, SK_WM_AUDIO_DEVICE_CHANGE, 0, 0);
+}
+
 
 struct {
   volatile DWORD RecheckInterval = 2500UL;
@@ -299,6 +311,8 @@ SK_HID_DeviceNotifyProc (HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 
                     if (        controller.hReconnectEvent != nullptr)
                       SetEvent (controller.hReconnectEvent);
+
+                    SK_HID_NotifyAudioDeviceChange ();
                   }
 
                   else
@@ -332,8 +346,8 @@ SK_HID_DeviceNotifyProc (HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 
               controller.bBluetooth =
                 StrStrNIW (
-                  controller.wszDevicePath, //Bluetooth_Base_UUID
-                          L"{00001124-0000-1000-8000-00805f9b34fb}", MAX_PATH
+                  wszFileName, //Bluetooth_Base_UUID
+                               L"{00001124-0000-1000-8000-00805f9b34fb}", MAX_PATH
                 );
 
               controller.bDualSense =
@@ -479,6 +493,8 @@ SK_HID_DeviceNotifyProc (HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
               iter->initialize_serial   ();
               iter->write_output_report ();
 
+              SK_HID_NotifyAudioDeviceChange ();
+
               if (config.system.log_level > 0)
                 SK_ImGui_Warning (L"PlayStation Controller Connected");
 
@@ -546,6 +562,24 @@ SK_HID_DeviceNotifyProc (HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
     }
   }
 
+  else if (Msg == SK_WM_AUDIO_DEVICE_CHANGE)
+  {
+    SetTimer (hWnd, SK_AUDIO_DEVICE_TIMER, 250UL, nullptr);
+
+    return 0;
+  }
+
+  else if (Msg == WM_TIMER && wParam == SK_AUDIO_DEVICE_TIMER)
+  {
+    KillTimer (hWnd, SK_AUDIO_DEVICE_TIMER);
+
+    // Without a wired controller, audio devices are none of our business
+    if (SK_HID_FindPlayStationAudioEndpoints ())
+      SK_WASAPI_WatchEndPoints ();
+
+    return 0;
+  }
+
   return
     DefWindowProcW (hWnd, Msg, wParam, lParam);
 };
@@ -556,6 +590,9 @@ SK_HID_Hotplug_Dispatch (LPVOID user)
 {
   HANDLE hNotify =
     (HANDLE)user;
+
+  // For the audio devices of controllers
+  SK_AutoCOMInit _require_COM;
 
   HANDLE phWaitObjects [2] = {
     hNotify, __SK_DLL_TeardownEvent
@@ -587,6 +624,9 @@ SK_HID_Hotplug_Dispatch (LPVOID user)
     // It's technically unnecessary to register this, but not a bad idea
     HDEVNOTIFY hDevNotify =
       SK_RegisterDeviceNotification (SK_hWndDeviceListener);
+
+    // Controllers may have been set up before this window existed
+    SK_HID_NotifyAudioDeviceChange ();
 
     do
     {
