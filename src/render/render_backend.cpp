@@ -2598,7 +2598,9 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
     }
 
     // Opt-in to Auto-Low Latency the first time this is seen
-    if (capable && active && config.render.framerate.present_interval != 0)
+    //   (Not before the refresh rate is known, or after the window is gone and the primary display is assumed)
+    if (capable && active && config.render.framerate.present_interval != 0 &&
+          display.signal.timing.vsync_freq.Denominator != 0 && IsWindow (game_window.hWnd))
     {
       bool bRefreshRateChanged = false;
       bool bDisplayChanged     = false;
@@ -2636,10 +2638,13 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
              (config.render.framerate.last_refresh_rate *
               config.render.framerate.last_refresh_rate) / 3600.0 );
 
-          // Snap framerate limits close to screen refres to exactly screen refresh, or those higher than VRR max.
+          // Snap framerate limits close to screen refres to exactly screen refresh, or those at VRR max or higher.
+          //   (Older versions set AutoVRR limits to 0.5% or 1% below VRR max)
           if ( ( config.render.framerate.target_fps <=  config.render.framerate.last_refresh_rate + 0.5f && 
                  config.render.framerate.target_fps >=  config.render.framerate.last_refresh_rate - 0.5f ) 
-            || ( config.render.framerate.target_fps >= dVRROptimalFPS + 0.05 ) )
+            || ( config.render.framerate.target_fps >= dVRROptimalFPS - 0.1 )
+            || ( fabs (config.render.framerate.target_fps - dVRROptimalFPS * 0.995) < 0.1 )
+            || ( fabs (config.render.framerate.target_fps - dVRROptimalFPS * 0.990) < 0.1 ) )
           {
             // Re-apply AutoVRR
             if ( config.render.framerate.auto_low_latency.triggered ||
@@ -2648,10 +2653,11 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
               config.render.framerate.auto_low_latency.triggered = false;
               config.render.framerate.auto_low_latency.waiting   = true;
             }
+
+            // Only clear limits that are about to be recalculated, any other limit is the user's own
+            __target_fps = 0.0f;
           }
         }
-
-        __target_fps = 0.0f;
       }
 
       if (config.render.framerate.auto_low_latency.waiting)
