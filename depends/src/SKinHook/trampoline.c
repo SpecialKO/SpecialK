@@ -149,6 +149,12 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
 
             // Modify the RIP relative address.
             PUINT32 pRelAddr;
+            INT64   relAddr =
+                (INT64)((pOldInst + hs.len + (INT32)hs.disp.disp32) - (pNewInst + hs.len));
+
+            // The trampoline is too far from the data for a 32-bit displacement.
+            if (relAddr != (INT32)relAddr)
+                return FALSE;
 
             // Avoid using memcpy to reduce the footprint.
 #ifndef _MSC_VER
@@ -160,8 +166,7 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
 
             // Relative address is stored at (instruction length - immediate value length - 4).
             pRelAddr = (PUINT32)(instBuf + hs.len - ((hs.flags & 0x3C) >> 2) - 4);
-            *pRelAddr
-                = (UINT32)((pOldInst + hs.len + (INT32)hs.disp.disp32) - (pNewInst + hs.len));
+            *pRelAddr = (UINT32)relAddr;
 
             // Complete the function if JMP (FF /4).
             if (hs.opcode == 0xFF && hs.modrm_reg == 4)
