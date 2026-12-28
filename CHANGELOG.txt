@@ -1,4 +1,11 @@
-﻿26.12.28.3
+﻿26.12.28.4
+==========
+ + Reduce HID device file log spam.
+ + Improve AutoVRR behavior when existing limits are already in range.
+ + Avoid saving display settings to INI if Display Setting confirmation
+     dialog is enabled and user does not click Yes.
+
+26.12.28.3
 ==========
  + Added rudimentary handling of HID device file HANDLE recycling.
  + Added debug logging to keep track of HID device file cache growth.

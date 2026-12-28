@@ -602,13 +602,24 @@ SK_ImGui_ReportModeSwitchFailure (void)
 bool  SK_ImGui_UnconfirmedDisplayChanges = false;
 DWORD SK_ImGui_DisplayChangeTime         = 0;
 
+struct SK_Display_OriginalINIValues {
+  SK_Display_OriginalINIValues (void) : x            (config.display.resolution.override.x),
+                                        y            (config.display.resolution.override.y),
+                                        refresh_rate (config.display.refresh_rate) { };
+
+  int   x;
+  int   y;
+  float refresh_rate;
+};
+
 void
-SK_ImGui_ConfirmDisplaySettings (bool *pDirty_, std::string display_name_, DEVMODEW& orig_mode_)
+SK_ImGui_ConfirmDisplaySettings (bool *pDirty_, std::string display_name_, DEVMODEW& orig_mode_, SK_Display_OriginalINIValues orig_ini_ = SK_Display_OriginalINIValues ())
 {
-  static bool              *pDirty = nullptr;
-  static std::string  display_name = "";
-  static DEVMODEW        orig_mode = { };
-  static DWORD         dwInitiated = DWORD_MAX;
+  static bool                          *pDirty = nullptr;
+  static std::string              display_name = "";
+  static DEVMODEW                    orig_mode = { };
+  static SK_Display_OriginalINIValues orig_ini = { };
+  static DWORD                     dwInitiated = DWORD_MAX;
 
   // We're initiating
   if (pDirty_ != nullptr)
@@ -616,6 +627,7 @@ SK_ImGui_ConfirmDisplaySettings (bool *pDirty_, std::string display_name_, DEVMO
     pDirty       = pDirty_;
     display_name = std::move (display_name_);
     orig_mode    = orig_mode_;
+    orig_ini     = orig_ini_;
     dwInitiated  = SK_timeGetTime ();
 
     if (config.display.confirm_mode_changes)
@@ -623,7 +635,7 @@ SK_ImGui_ConfirmDisplaySettings (bool *pDirty_, std::string display_name_, DEVMO
       SK_ImGui_UnconfirmedDisplayChanges = true;
     } SK_ImGui_DisplayChangeTime         = dwInitiated;
 
-         *pDirty = true;
+    *pDirty = true;
   }
 
   if (SK_ImGui_UnconfirmedDisplayChanges)
@@ -641,6 +653,14 @@ SK_ImGui_ConfirmDisplaySettings (bool *pDirty_, std::string display_name_, DEVMO
       pDirty       = nullptr;
       orig_mode    = { };
       display_name.clear ();
+
+      if (config.display.resolution.save)
+      {
+        config.display.resolution.override.x = orig_ini.x;
+        config.display.resolution.override.y = orig_ini.y;
+        config.display.refresh_rate          = orig_ini.refresh_rate;
+        config.display.resolution.applied    = true;
+      }
 
       SK_ImGui_UnconfirmedDisplayChanges = false;
 
@@ -1241,6 +1261,8 @@ SK_Display_ResolutionSelectUI (bool bMarkDirty)
                                         0, 0x0/*CDS_UPDATEREGISTRY*/, nullptr)
            )
         {
+          SK_ImGui_ConfirmDisplaySettings (&dirty, display_name, dm_orig);
+
           if (config.display.resolution.save)
           {
             config.display.resolution.override.x = resolution.modes [resolution.idx].dmPelsWidth;
@@ -1248,8 +1270,6 @@ SK_Display_ResolutionSelectUI (bool bMarkDirty)
           }
 
           config.display.resolution.applied = true;
-
-          SK_ImGui_ConfirmDisplaySettings (&dirty, display_name, dm_orig);
         }
       }
     }
