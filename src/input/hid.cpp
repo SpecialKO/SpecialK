@@ -1582,6 +1582,42 @@ SK_StrSupA (const char *szString, const char *szPattern, int len = -1)
     0 == StrCmpNIA (szString, szPattern, len);
 }
 
+// Windows reuses a handle's value once the handle is closed, and SK does not
+//   watch for HID device files being closed.
+//
+//   A game's data file that is opened next may get the value of a controller
+//     that is long gone, and SK would then treat reads from it as HID Input
+//       Reports: while gamepad input is blocked the game would be told that
+//         the read succeeded, without ever getting the data.
+//
+//  * Call this for every file that is opened and is not a HID device.
+//
+static
+void
+SK_HID_ForgetReusedHandle (HANDLE hFile)
+{
+  if ( auto hid_file  = SK_HID_DeviceFiles.find (hFile);
+            hid_file != SK_HID_DeviceFiles.end  (     ) )
+  {
+    auto& dev_file =
+      hid_file->second;
+
+    if (dev_file.device_type != sk_input_dev_type::Other)
+    {
+      SK_LOGi1 (
+        L"HID Device File ( vid=%04x, pid=%04x ) was closed, its handle (%p) now belongs to another file",
+          dev_file.device_vid, dev_file.device_pid, hFile
+      );
+    }
+
+    // Concurrent containers cannot erase safely, so leave the entry behind as
+    //   something SK ignores; opening a HID device again will replace it.
+    dev_file.device_type       = sk_input_dev_type::Other;
+    dev_file.hFile             = INVALID_HANDLE_VALUE;
+    dev_file.wszDevicePath [0] = L'\0';
+  }
+}
+
 static
 HANDLE
 WINAPI
@@ -1626,6 +1662,9 @@ CreateFileA_Detour (LPCSTR                lpFileName,
 
   if (bSuccess)
   {
+    if (! SK_StrSupA (lpFileName, R"(\\?\hid)", 7))
+      SK_HID_ForgetReusedHandle (hRet);
+
     for ( auto callback : plugin_mgr->open_file_a_fns )
     {
       callback (lpFileName, hRet);
@@ -1752,6 +1791,9 @@ CreateFile2_Detour (
 
   const bool bSuccess = (LONG_PTR)hRet > 0;
 
+  if (bSuccess && (! SK_StrSupW (lpFileName, LR"(\\?\hid)", 7)))
+    SK_HID_ForgetReusedHandle (hRet);
+
   // Examine all UNC paths closely, some of these files are
   //   input devices in disguise...
   if ( bSuccess && SK_StrSupW (lpFileName, LR"(\\)", 2) )
@@ -1877,6 +1919,9 @@ CreateFileW_Detour ( LPCWSTR               lpFileName,
 
   if (bSuccess)
   {
+    if (! SK_StrSupW (lpFileName, LR"(\\?\hid)", 7))
+      SK_HID_ForgetReusedHandle (hRet);
+
     for ( auto callback : plugin_mgr->open_file_w_fns )
     {
       callback (lpFileName, hRet);
