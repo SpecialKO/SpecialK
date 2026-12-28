@@ -2653,11 +2653,10 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
               config.render.framerate.auto_low_latency.triggered = false;
               config.render.framerate.auto_low_latency.waiting   = true;
             }
-
-            // Only clear limits that are about to be recalculated, any other limit is the user's own
-            __target_fps = 0.0f;
           }
         }
+
+        __target_fps = 0.0f;
       }
 
       if (config.render.framerate.auto_low_latency.waiting)

@@ -5666,8 +5666,9 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 
         if (bLimitRequiredForVRR && ImGui::IsItemClicked ())
         {
-          config.render.framerate.target_fps = fMaxHzForVRR;
-                                __target_fps = fMaxHzForVRR;
+          SK_GetCommandProcessor ()->ProcessCommandFormatted (
+            "TargetFPS %f", fMaxHzForVRR
+          );
           config.utility.save_async ();
         }
       }

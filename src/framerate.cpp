@@ -1601,6 +1601,22 @@ class SK_FramerateLimiter_CfgProxy : public SK_IVariableListener {
   {
     if ( static_cast <float *> (var->getValuePointer ()) == &__target_fps )
     {
+      const SK_RenderBackend& rb =
+        SK_GetCurrentRenderBackend ();
+
+      const auto& display    = rb.displays [rb.active_display];
+      const auto& vsync_freq = display.signal.timing.vsync_freq;
+
+      // Remember the display this limit is configured on, or AutoVRR will clear it
+      if (vsync_freq.Denominator != 0)
+      {
+        config.render.framerate.last_refresh_rate = static_cast <float> (
+          static_cast <double> (vsync_freq.Numerator) /
+          static_cast <double> (vsync_freq.Denominator)
+        );
+        config.render.framerate.last_monitor_path = display.path_name;
+      }
+
       config.render.framerate.target_fps =
         *static_cast <float *> (val);
 
