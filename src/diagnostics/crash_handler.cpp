@@ -23,6 +23,7 @@
 #include <SpecialK/resource.h>
 
 #include <SpecialK/render/d3d11/d3d11_tex_mgr.h>
+#include <SpecialK/diagnostics/live_patch.h>
 
 #define _L2(w)  L ## w
 #define  _L(w) _L2(w)
@@ -1787,6 +1788,15 @@ SK_Crash_HandleException ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo,
   //{
   //  __debugbreak ();
   //}
+
+  // At the top, and once more if something was patched since the last (suppressed) crash
+  static std::atomic <const wchar_t *> last_summary = nullptr;
+
+  if ( const wchar_t* wszSummary  = SK_LivePatch_GetSummary ();
+                      wszSummary != nullptr && last_summary.exchange (wszSummary) != wszSummary )
+  {
+    crash_log->LogEx (false, L"\n%ws", wszSummary);
+  }
 
   SK_RunOnce (
   {

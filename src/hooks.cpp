@@ -22,6 +22,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/diagnostics/live_patch.h>
 #include <winternl.h>
 
 #include <boost/container/static_vector.hpp>
@@ -759,7 +760,7 @@ SK_GetModuleFromAddr (void* pAddr) noexcept
                                     &hModRet )
        )
     {
-      return hModRet;
+      return SK_LivePatch_GetOwner (hModRet);
     }
   }
 
