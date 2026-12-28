@@ -136,7 +136,7 @@ SK_Xbox_RegisterCallbacks (void)
   if (callbacks_registered)
     return;
 
-  // Only try this once per-frame; avoid spawning multiple threads per-frame.
+  // Only try this once per-frame;  avoid spawning multiple threads per-frame.
   static uint64_t    lastFrameTried = 0;
   if (std::exchange (lastFrameTried, SK_GetFramesDrawn ()) == SK_GetFramesDrawn ())
     return;

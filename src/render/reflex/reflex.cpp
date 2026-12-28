@@ -943,36 +943,11 @@ SK_RenderBackend_V2::setLatencyMarkerNV (NV_LATENCY_MARKER_TYPE marker) const no
     if (! (pDev11 || pDev12))
       return false; // Uh... what?
 
-#ifdef DEBUG
-    SK_ReleaseAssert (SK_ComQIPtr <IDXGISwapChain> (swapchain.p) != nullptr);
-#endif
-
-    SK_ComPtr <IDXGISwapChain1>
-        pSwapChain ((IDXGISwapChain1*)swapchain.p);
-    if (pSwapChain.p != nullptr)
-    {
-      // This fails in some ReShade setups, we need to write private data to
-      //   the SwapChain device and see if reading it back works... but for now,
-      //     just ignore the problem outright.
-#if 0
-      SK_ComPtr                  <ID3D11Device>            pSwapDev11;
-      SK_ComPtr                  <ID3D12Device>            pSwapDev12;
-
-      if (                        pDev11.p != nullptr)
-      pSwapChain->GetDevice ( IID_ID3D11Device,  (void **)&pSwapDev11.p );
-      if (                        pDev12.p != nullptr)
-      pSwapChain->GetDevice ( IID_ID3D12Device,  (void **)&pSwapDev12.p );
-      
-      if (! ((pDev11.p != nullptr && pDev11.IsEqualObject (pSwapDev11.p)) ||
-             (pDev12.p != nullptr && pDev12.IsEqualObject (pSwapDev12.p))))
-      {
-        return false; // Nope, let's get the hell out of here!
-      }
-#endif
-    }
-
     if (marker == RENDERSUBMIT_END)
     {
+      SK_ComPtr <IDXGISwapChain1>
+          pSwapChain ((IDXGISwapChain1*)swapchain.p);
+
       latency.submitQueuedFrame (pSwapChain.p);
     }
 
@@ -992,8 +967,11 @@ SK_RenderBackend_V2::setLatencyMarkerNV (NV_LATENCY_MARKER_TYPE marker) const no
       }
 
       if (swapchain.p != nullptr &&
-          config.render.framerate.pre_render_limit != -1)
+          config.render.framerate.pre_render_limit != -1 && marker != INPUT_SAMPLE)
       {
+        // ReShade is hold an input lock while marker == INPUT_SAMPLE,
+        //   and its SwapChain wrapper will deadlock us if we try to query the SwapChain
+        //     interface below...
         SK_ComQIPtr <IDXGISwapChain>
             pChain (      swapchain);
         if (pChain.p != nullptr)

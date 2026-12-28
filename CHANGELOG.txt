@@ -1,4 +1,10 @@
-﻿26.12.28
+﻿26.12.28.1
+==========
+ + Prevent ReShade from deadlocking on SK's Input Latency Marker submission
+     while it holds _input_mutex and SK is trying to submit a marker to Reflex
+       using the DXGI SwapChain.
+
+26.12.28
 ========
  + Move Xbox Game Bar callback registration code to a dedicated thread, because
      it has a tendency to deadlock Unity if done from a game's render thread.
