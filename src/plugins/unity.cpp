@@ -622,6 +622,9 @@ static mono_jit_init_pfn
 using  mono_jit_init_version_pfn      = MonoDomain* (*)(const char *root_domain_name, const char *runtime_version);
 static mono_jit_init_version_pfn
        mono_jit_init_version_Original = nullptr;
+using  mono_jit_cleanup_pfn           = void        (*)(MonoDomain *domain);
+static mono_jit_cleanup_pfn
+       mono_jit_cleanup_Original      = nullptr;
 
 void SK_Unity_OnInitMono (MonoDomain* domain = nullptr);
 
@@ -672,6 +675,53 @@ mono_jit_init_version_Detour (const char *root_domain_name, const char *runtime_
   }
 
   return domain;
+}
+
+// Unity shuts Mono down before it destroys the game's window, and a thread that attaches to Mono
+//   after that aborts the game (Assertion at mono-threads.c, condition `result' not met).
+//
+//  * Threads created by SK must only use Mono between a successful call to
+//      SK_Unity_EnterMono (...) and SK_Unity_LeaveMono (...).
+static volatile LONG SK_Unity_MonoShutdown = FALSE;
+static volatile LONG SK_Unity_MonoThreads  = 0;
+
+static
+void
+SK_Unity_LeaveMono (void)
+{
+  InterlockedDecrement (&SK_Unity_MonoThreads);
+}
+
+static
+bool
+SK_Unity_EnterMono (void)
+{
+  InterlockedIncrement (&SK_Unity_MonoThreads);
+
+  if (InterlockedCompareExchange (&SK_Unity_MonoShutdown, FALSE, FALSE) == FALSE)
+    return true;
+
+  SK_Unity_LeaveMono ();
+
+  return false;
+}
+
+static
+void
+mono_jit_cleanup_Detour (MonoDomain *domain)
+{
+  SK_LOG_FIRST_CALL
+
+  InterlockedExchange (&SK_Unity_MonoShutdown, TRUE);
+
+  // SK's threads leave Mono within a few milliseconds, but do not hang the game if one is stuck.
+  const DWORD dwStart =
+    SK_timeGetTime ();
+
+  while (ReadAcquire (&SK_Unity_MonoThreads) > 0 && SK_timeGetTime () - dwStart < 1000UL)
+    SK_SleepEx (1UL, FALSE);
+
+  mono_jit_cleanup_Original (domain);
 }
 
 #include <aetherim/image.hpp>
@@ -854,6 +904,15 @@ SK_Unity_HookMonoInit (void)
     static_cast_p2p <void> (&mono_jit_exec_Original),
                            &pfnMonoJitExec );
   SK_QueueEnableHook (      pfnMonoJitExec );
+
+  // Unity calls mono_unity_jit_cleanup, which jumps to mono_jit_cleanup.
+  void*                   pfnMonoJitCleanup = nullptr;
+  SK_CreateDLLHook (  loaded_mono_dll,
+                            "mono_jit_cleanup",
+                             mono_jit_cleanup_Detour,
+    static_cast_p2p <void> (&mono_jit_cleanup_Original),
+                           &pfnMonoJitCleanup );
+  SK_QueueEnableHook (      pfnMonoJitCleanup );
   SK_ApplyQueuedHooks();
 
   // If this was pre-loaded, then the above hooks never run and we should initialize everything immediately...
@@ -1906,6 +1965,7 @@ SK_Unity_UpdateTimingOverrides (void)
         bool attached = false;
         bool il2cpp   = false;
         bool mono     = false;
+        bool in_mono  = false;
 
         while (! ReadAcquire (&__SK_DLL_Ending))
         {
@@ -1974,6 +2034,15 @@ SK_Unity_UpdateTimingOverrides (void)
             {
               if (! attached)
               {
+                in_mono =
+                  SK_Unity_EnterMono ();
+
+                if (! in_mono)
+                {
+                  SK_LOGi0 (L"Unity Framerate Override: Mono has shut down");
+                  break;
+                }
+
                 AttachThread ();
 
                 attached = true;
@@ -1989,6 +2058,9 @@ SK_Unity_UpdateTimingOverrides (void)
                 DetachCurrentThreadIfNotNative ();
 
                 attached = false;
+
+                SK_Unity_LeaveMono ();
+                in_mono = false;
               }
             }
           }
@@ -2025,6 +2097,9 @@ SK_Unity_UpdateTimingOverrides (void)
           __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
 
+        if (in_mono)
+          SK_Unity_LeaveMono ();
+
         SK_Thread_CloseSelf ();
 
         WriteRelease (&timing_thread, 0);
@@ -2044,6 +2119,12 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
   {
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
+      if (! SK_Unity_EnterMono ())
+      {
+        SK_Thread_CloseSelf ();
+        return 0;
+      }
+
       AttachThread ();
 
       SK_RunOnce (LoadMonoAssembly ("UnityEngine.CoreModule"));
@@ -2245,6 +2326,7 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
 
       DetachCurrentThreadIfNotNative ();
 
+      SK_Unity_LeaveMono  ();
       SK_Thread_CloseSelf ();
 
       return 0;
@@ -2449,6 +2531,12 @@ SK_Unity_UpdateGlyphOverride (void)
   {
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
+      if (! SK_Unity_EnterMono ())
+      {
+        SK_Thread_CloseSelf ();
+        return 0;
+      }
+
       AttachThread ();
 
       static auto assemblyInControl = SK_Unity_MonoAssemblies.assemblyInControl;
@@ -2493,6 +2581,7 @@ SK_Unity_UpdateGlyphOverride (void)
       SK_Unity_GlyphCacheDirty = true;
 
       SK_mono_thread_detach (SK_mono_thread_current ());
+      SK_Unity_LeaveMono             ();
       SK_Thread_CloseSelf            ();
 
       return 0;
@@ -3290,6 +3379,13 @@ SK_Unity_SetupInputHooks (void)
   SK_RunOnce (
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
+      if (! SK_Unity_EnterMono ())
+      {
+        SetEvent (hMonoInitFinished);
+        SK_Thread_CloseSelf ();
+        return 0;
+      }
+
       AttachThread ();
 
       // Optional, may not exist.
@@ -3455,6 +3551,7 @@ SK_Unity_SetupInputHooks (void)
       SetEvent (hMonoInitFinished);
 
       SK_mono_thread_detach (SK_mono_thread_current ());
+      SK_Unity_LeaveMono             ();
       SK_Thread_CloseSelf            ();
 
       return 0;
