@@ -677,33 +677,49 @@ mono_jit_init_version_Detour (const char *root_domain_name, const char *runtime_
   return domain;
 }
 
-// Unity shuts Mono down before it destroys the game's window, and a thread that attaches to Mono
-//   after that aborts the game (Assertion at mono-threads.c, condition `result' not met).
+// Unity shuts its managed runtime down before it destroys the game's window, and SK's threads must
+//   not use the runtime after that. Mono even aborts the game if a thread attaches that late
+//     (Assertion at mono-threads.c, condition `result' not met).
 //
-//  * Threads created by SK must only use Mono between a successful call to
-//      SK_Unity_EnterMono (...) and SK_Unity_LeaveMono (...).
-static volatile LONG SK_Unity_MonoShutdown = FALSE;
-static volatile LONG SK_Unity_MonoThreads  = 0;
+//  * Threads created by SK must only use the runtime between a successful call to
+//      SK_Unity_EnterManaged (...) and SK_Unity_LeaveManaged (...).
+static volatile LONG SK_Unity_ManagedShutdown = FALSE;
+static volatile LONG SK_Unity_ManagedThreads  = 0;
 
 static
 void
-SK_Unity_LeaveMono (void)
+SK_Unity_LeaveManaged (void)
 {
-  InterlockedDecrement (&SK_Unity_MonoThreads);
+  InterlockedDecrement (&SK_Unity_ManagedThreads);
 }
 
 static
 bool
-SK_Unity_EnterMono (void)
+SK_Unity_EnterManaged (void)
 {
-  InterlockedIncrement (&SK_Unity_MonoThreads);
+  InterlockedIncrement (&SK_Unity_ManagedThreads);
 
-  if (InterlockedCompareExchange (&SK_Unity_MonoShutdown, FALSE, FALSE) == FALSE)
+  if (InterlockedCompareExchange (&SK_Unity_ManagedShutdown, FALSE, FALSE) == FALSE)
     return true;
 
-  SK_Unity_LeaveMono ();
+  SK_Unity_LeaveManaged ();
 
   return false;
+}
+
+// Call this right before the managed runtime shuts down.
+static
+void
+SK_Unity_BeginManagedShutdown (void)
+{
+  InterlockedExchange (&SK_Unity_ManagedShutdown, TRUE);
+
+  // SK's threads leave within a few milliseconds, but do not hang the game if one is stuck.
+  const DWORD dwStart =
+    SK_timeGetTime ();
+
+  while (ReadAcquire (&SK_Unity_ManagedThreads) > 0 && SK_timeGetTime () - dwStart < 1000UL)
+    SK_SleepEx (1UL, FALSE);
 }
 
 static
@@ -712,14 +728,7 @@ mono_jit_cleanup_Detour (MonoDomain *domain)
 {
   SK_LOG_FIRST_CALL
 
-  InterlockedExchange (&SK_Unity_MonoShutdown, TRUE);
-
-  // SK's threads leave Mono within a few milliseconds, but do not hang the game if one is stuck.
-  const DWORD dwStart =
-    SK_timeGetTime ();
-
-  while (ReadAcquire (&SK_Unity_MonoThreads) > 0 && SK_timeGetTime () - dwStart < 1000UL)
-    SK_SleepEx (1UL, FALSE);
+  SK_Unity_BeginManagedShutdown ();
 
   mono_jit_cleanup_Original (domain);
 }
@@ -1962,10 +1971,10 @@ SK_Unity_UpdateTimingOverrides (void)
       {
         SK_Thread_SetCurrentPriority (THREAD_PRIORITY_LOWEST);
 
-        bool attached = false;
-        bool il2cpp   = false;
-        bool mono     = false;
-        bool in_mono  = false;
+        bool attached   = false;
+        bool il2cpp     = false;
+        bool mono       = false;
+        bool in_managed = false;
 
         while (! ReadAcquire (&__SK_DLL_Ending))
         {
@@ -2034,12 +2043,12 @@ SK_Unity_UpdateTimingOverrides (void)
             {
               if (! attached)
               {
-                in_mono =
-                  SK_Unity_EnterMono ();
+                in_managed =
+                  SK_Unity_EnterManaged ();
 
-                if (! in_mono)
+                if (! in_managed)
                 {
-                  SK_LOGi0 (L"Unity Framerate Override: Mono has shut down");
+                  SK_LOGi0 (L"Unity Framerate Override: Managed runtime has shut down");
                   break;
                 }
 
@@ -2059,8 +2068,8 @@ SK_Unity_UpdateTimingOverrides (void)
 
                 attached = false;
 
-                SK_Unity_LeaveMono ();
-                in_mono = false;
+                SK_Unity_LeaveManaged ();
+                in_managed = false;
               }
             }
           }
@@ -2097,8 +2106,8 @@ SK_Unity_UpdateTimingOverrides (void)
           __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
 
-        if (in_mono)
-          SK_Unity_LeaveMono ();
+        if (in_managed)
+          SK_Unity_LeaveManaged ();
 
         SK_Thread_CloseSelf ();
 
@@ -2119,7 +2128,7 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
   {
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
-      if (! SK_Unity_EnterMono ())
+      if (! SK_Unity_EnterManaged ())
       {
         SK_Thread_CloseSelf ();
         return 0;
@@ -2326,8 +2335,8 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
 
       DetachCurrentThreadIfNotNative ();
 
-      SK_Unity_LeaveMono  ();
-      SK_Thread_CloseSelf ();
+      SK_Unity_LeaveManaged ();
+      SK_Thread_CloseSelf   ();
 
       return 0;
     }, L"[SK] SetFixedDeltaTime_mono");
@@ -2531,7 +2540,7 @@ SK_Unity_UpdateGlyphOverride (void)
   {
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
-      if (! SK_Unity_EnterMono ())
+      if (! SK_Unity_EnterManaged ())
       {
         SK_Thread_CloseSelf ();
         return 0;
@@ -2581,7 +2590,7 @@ SK_Unity_UpdateGlyphOverride (void)
       SK_Unity_GlyphCacheDirty = true;
 
       SK_mono_thread_detach (SK_mono_thread_current ());
-      SK_Unity_LeaveMono             ();
+      SK_Unity_LeaveManaged          ();
       SK_Thread_CloseSelf            ();
 
       return 0;
@@ -3379,7 +3388,7 @@ SK_Unity_SetupInputHooks (void)
   SK_RunOnce (
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
-      if (! SK_Unity_EnterMono ())
+      if (! SK_Unity_EnterManaged ())
       {
         SetEvent (hMonoInitFinished);
         SK_Thread_CloseSelf ();
@@ -3551,7 +3560,7 @@ SK_Unity_SetupInputHooks (void)
       SetEvent (hMonoInitFinished);
 
       SK_mono_thread_detach (SK_mono_thread_current ());
-      SK_Unity_LeaveMono             ();
+      SK_Unity_LeaveManaged          ();
       SK_Thread_CloseSelf            ();
 
       return 0;
