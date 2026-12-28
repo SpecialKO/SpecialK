@@ -102,4 +102,5 @@ typedef struct _TRAMPOLINE
     UINT8  newIPs[8];       // [Out] Instruction boundaries of the trampoline function.
 } TRAMPOLINE, *PTRAMPOLINE;
 
+VOID GetTrampolineRange(LPVOID pTarget, ULONG_PTR *pMinAddr, ULONG_PTR *pMaxAddr);
 BOOL CreateTrampolineFunction(PTRAMPOLINE ct);

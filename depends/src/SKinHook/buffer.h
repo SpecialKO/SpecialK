@@ -37,6 +37,6 @@
 
 VOID   InitializeBuffer(VOID);
 VOID   UninitializeBuffer(VOID);
-LPVOID AllocateBuffer(LPVOID pOrigin);
+LPVOID AllocateBuffer(LPVOID pOrigin, ULONG_PTR minAddr, ULONG_PTR maxAddr);
 VOID   FreeBuffer(LPVOID pBuffer);
 BOOL   IsExecutableAddress(LPVOID pAddress);

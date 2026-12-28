@@ -34,18 +34,6 @@
 // Size of each memory block. (= page size of VirtualAlloc)
 #define MEMORY_BLOCK_SIZE 0x4000
 
-// Preferred range for seeking a memory block. (= 1024MB)
-//
-//   RIP-relative operands copied into a trampoline may refer to data on the far
-//     side of the hooked function, and still have to fit in a signed 32-bit
-//       displacement. Blocks in this range leave plenty of room for that.
-#define PREFERRED_MEMORY_RANGE 0x40000000
-
-// Max range for seeking a memory block. (= 2048MB)
-//
-//   Limit of the jump from the hooked function to its relay function.
-#define MAX_MEMORY_RANGE 0x80000000
-
 // Memory protection flags to check the executable address.
 #define PAGE_EXECUTE_FLAGS \
     (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
@@ -185,27 +173,22 @@ FindNextFreeRegion (LPVOID pAddress, LPVOID pMaxAddr, DWORD dwAllocationGranular
 
 //-------------------------------------------------------------------------
 static PMEMORY_BLOCK
-GetMemoryBlock (LPVOID pOrigin, ULONG_PTR range)
+GetMemoryBlock (LPVOID pOrigin, ULONG_PTR minAddr, ULONG_PTR maxAddr)
 {
   UNREFERENCED_PARAMETER (pOrigin);
-  UNREFERENCED_PARAMETER (range);
+  UNREFERENCED_PARAMETER (minAddr);
+  UNREFERENCED_PARAMETER (maxAddr);
 
   PMEMORY_BLOCK pBlock;
 #ifdef _M_X64
-    ULONG_PTR minAddr;
-    ULONG_PTR maxAddr;
-
     SYSTEM_INFO si;
     GetSystemInfo(&si);
-    minAddr = (ULONG_PTR)si.lpMinimumApplicationAddress;
-    maxAddr = (ULONG_PTR)si.lpMaximumApplicationAddress;
 
-    // pOrigin ± range
-    if ((ULONG_PTR)pOrigin > range && minAddr < (ULONG_PTR)pOrigin - range)
-        minAddr = (ULONG_PTR)pOrigin - range;
+    if (minAddr < (ULONG_PTR)si.lpMinimumApplicationAddress)
+        minAddr = (ULONG_PTR)si.lpMinimumApplicationAddress;
 
-    if (maxAddr > (ULONG_PTR)pOrigin + range)
-        maxAddr = (ULONG_PTR)pOrigin + range;
+    if (maxAddr > (ULONG_PTR)si.lpMaximumApplicationAddress)
+        maxAddr = (ULONG_PTR)si.lpMaximumApplicationAddress;
 
     // Make room for MEMORY_BLOCK_SIZE bytes.
     maxAddr -= MEMORY_BLOCK_SIZE - 1;
@@ -285,15 +268,10 @@ GetMemoryBlock (LPVOID pOrigin, ULONG_PTR range)
 
 //-------------------------------------------------------------------------
 LPVOID
-AllocateBuffer (LPVOID pOrigin)
+AllocateBuffer (LPVOID pOrigin, ULONG_PTR minAddr, ULONG_PTR maxAddr)
 {
     PMEMORY_SLOT  pSlot;
-    PMEMORY_BLOCK pBlock = GetMemoryBlock(pOrigin, PREFERRED_MEMORY_RANGE);
-#ifdef _M_X64
-    // No memory nearby, settle for anything the jump can reach.
-    if (pBlock == NULL)
-        pBlock = GetMemoryBlock(pOrigin, MAX_MEMORY_RANGE);
-#endif
+    PMEMORY_BLOCK pBlock = GetMemoryBlock(pOrigin, minAddr, maxAddr);
     if (pBlock == NULL)
         return NULL;
 
