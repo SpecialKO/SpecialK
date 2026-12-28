@@ -72,7 +72,58 @@ static BOOL IsCodePadding(LPBYTE pInst, UINT size)
 }
 
 //-------------------------------------------------------------------------
-BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
+// Get the memory range a trampoline for this function has to be placed in.
+//
+//   Both the function, which jumps to the relay, and the data used by the
+//     instructions that are going to be copied must be within 2 GiB.
+VOID GetTrampolineRange (LPVOID pTarget, ULONG_PTR *pMinAddr, ULONG_PTR *pMaxAddr)
+{
+#ifdef _M_X64
+    const ULONG_PTR maxDistance = 0x80000000;
+
+    ULONG_PTR pInst   = (ULONG_PTR)pTarget;
+    ULONG_PTR lowest  = (ULONG_PTR)pTarget;
+    ULONG_PTR highest = (ULONG_PTR)pTarget;
+
+    while (pInst < (ULONG_PTR)pTarget + sizeof(JMP_REL))
+    {
+        HDE hs;
+
+        pInst += HDE_DISASM((LPVOID)pInst, &hs);
+        if (hs.flags & F_ERROR)
+            break;
+
+        if ((hs.modrm & 0xC7) == 0x05)
+        {
+            // Instructions using RIP relative addressing. (ModR/M = 00???101B)
+            ULONG_PTR dest = pInst + (INT32)hs.disp.disp32;
+
+            if (lowest > dest)
+                lowest = dest;
+
+            if (highest < dest)
+                highest = dest;
+        }
+        else if ((hs.opcode & 0xFD) == 0xE9 || (hs.opcode & 0xFE) == 0xC2)
+        {
+            // Nothing is copied past a JMP (EB or E9) or RET (C2 or C3).
+            break;
+        }
+    }
+
+    *pMinAddr = highest > maxDistance ? highest - maxDistance : 0;
+    *pMaxAddr = lowest + maxDistance;
+#else
+    UNREFERENCED_PARAMETER(pTarget);
+
+    // In x86 mode, a trampoline can be placed anywhere.
+    *pMinAddr = 0;
+    *pMaxAddr = MAXULONG_PTR;
+#endif
+}
+
+//-------------------------------------------------------------------------
+BOOL CreateTrampolineFunction (PTRAMPOLINE ct)
 {
 #ifdef _M_X64
     CALL_ABS call = {
@@ -149,6 +200,12 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
 
             // Modify the RIP relative address.
             PUINT32 pRelAddr;
+            INT64   relAddr =
+                (INT64)((pOldInst + hs.len + (INT32)hs.disp.disp32) - (pNewInst + hs.len));
+
+            // The trampoline is too far from the data for a 32-bit displacement.
+            if (relAddr != (INT32)relAddr)
+                return FALSE;
 
             // Avoid using memcpy to reduce the footprint.
 #ifndef _MSC_VER
@@ -160,8 +217,7 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
 
             // Relative address is stored at (instruction length - immediate value length - 4).
             pRelAddr = (PUINT32)(instBuf + hs.len - ((hs.flags & 0x3C) >> 2) - 4);
-            *pRelAddr
-                = (UINT32)((pOldInst + hs.len + (INT32)hs.disp.disp32) - (pNewInst + hs.len));
+            *pRelAddr = (UINT32)relAddr;
 
             // Complete the function if JMP (FF /4).
             if (hs.opcode == 0xFF && hs.modrm_reg == 4)

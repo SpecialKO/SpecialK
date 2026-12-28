@@ -1253,7 +1253,12 @@ MH_CreateHookEx ( LPVOID   pTarget,   LPVOID pDetour,
 
       if (pos == INVALID_HOOK_POS)
       {
-        LPVOID pBuffer = AllocateBuffer (pTarget);
+        ULONG_PTR minAddr;
+        ULONG_PTR maxAddr;
+
+        GetTrampolineRange (pTarget, &minAddr, &maxAddr);
+
+        LPVOID pBuffer = AllocateBuffer (pTarget, minAddr, maxAddr);
 
         if (pBuffer != NULL)
         {

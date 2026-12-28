@@ -34,9 +34,6 @@
 // Size of each memory block. (= page size of VirtualAlloc)
 #define MEMORY_BLOCK_SIZE 0x4000
 
-// Max range for seeking a memory block. (= 1024MB)
-#define MAX_MEMORY_RANGE 0x80000000
-
 // Memory protection flags to check the executable address.
 #define PAGE_EXECUTE_FLAGS \
     (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
@@ -176,26 +173,22 @@ FindNextFreeRegion (LPVOID pAddress, LPVOID pMaxAddr, DWORD dwAllocationGranular
 
 //-------------------------------------------------------------------------
 static PMEMORY_BLOCK
-GetMemoryBlock (LPVOID pOrigin)
+GetMemoryBlock (LPVOID pOrigin, ULONG_PTR minAddr, ULONG_PTR maxAddr)
 {
   UNREFERENCED_PARAMETER (pOrigin);
+  UNREFERENCED_PARAMETER (minAddr);
+  UNREFERENCED_PARAMETER (maxAddr);
 
   PMEMORY_BLOCK pBlock;
 #ifdef _M_X64
-    ULONG_PTR minAddr;
-    ULONG_PTR maxAddr;
-
     SYSTEM_INFO si;
     GetSystemInfo(&si);
-    minAddr = (ULONG_PTR)si.lpMinimumApplicationAddress;
-    maxAddr = (ULONG_PTR)si.lpMaximumApplicationAddress;
 
-    // pOrigin ± 512MB
-    if ((ULONG_PTR)pOrigin > MAX_MEMORY_RANGE && minAddr < (ULONG_PTR)pOrigin - MAX_MEMORY_RANGE)
-        minAddr = (ULONG_PTR)pOrigin - MAX_MEMORY_RANGE;
+    if (minAddr < (ULONG_PTR)si.lpMinimumApplicationAddress)
+        minAddr = (ULONG_PTR)si.lpMinimumApplicationAddress;
 
-    if (maxAddr > (ULONG_PTR)pOrigin + MAX_MEMORY_RANGE)
-        maxAddr = (ULONG_PTR)pOrigin + MAX_MEMORY_RANGE;
+    if (maxAddr > (ULONG_PTR)si.lpMaximumApplicationAddress)
+        maxAddr = (ULONG_PTR)si.lpMaximumApplicationAddress;
 
     // Make room for MEMORY_BLOCK_SIZE bytes.
     maxAddr -= MEMORY_BLOCK_SIZE - 1;
@@ -275,10 +268,10 @@ GetMemoryBlock (LPVOID pOrigin)
 
 //-------------------------------------------------------------------------
 LPVOID
-AllocateBuffer (LPVOID pOrigin)
+AllocateBuffer (LPVOID pOrigin, ULONG_PTR minAddr, ULONG_PTR maxAddr)
 {
     PMEMORY_SLOT  pSlot;
-    PMEMORY_BLOCK pBlock = GetMemoryBlock(pOrigin);
+    PMEMORY_BLOCK pBlock = GetMemoryBlock(pOrigin, minAddr, maxAddr);
     if (pBlock == NULL)
         return NULL;
 

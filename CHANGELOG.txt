@@ -1,4 +1,13 @@
-﻿26.12.28.4
+﻿26.12.28.5
+==========
+ + Fixed MinHook trampolines crashing in 64-bit software when the patched code
+     to jump to is more than 2 GiB away from the calling function and unable to
+       use x64 RIP addressing.
+
+     * Allocated patch memory is placed within 2 GiB relative to the call site
+         now if possible, or the function is rejected instead of crashing. #464
+
+26.12.28.4
 ==========
  + Reduce HID device file log spam.
  + Improve AutoVRR behavior when existing limits are already in range.
