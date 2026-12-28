@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -3075,6 +3073,9 @@ SK_ShutdownCore (const wchar_t* backend)
   {
     //SK_LOGi0 (L"Wait Could Deadlock!");
   }
+
+  if (game_window.hWnd != 0)
+    SK_DWM_HideWindow (game_window.hWnd);
 
   SK_Inject_BroadcastExitNotify ();
   SK_DisableApplyQueuedHooks    ();

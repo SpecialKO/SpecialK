@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
 * This file is part of Special K.
 *
 * Special K is free software : you can redistribute it
@@ -5224,6 +5222,10 @@ SHGetKnownFolderPath_Detour ( _In_     REFKNOWNFOLDERID              rfid,
                               _In_opt_ HANDLE                        hToken,
                               _Outptr_ PWSTR *                       ppszPath )
 {
+  // Heavier duty solution that may be necessary in the future if other software starts
+  //   to hook this function (ugh, NV, we need an actual off switch).
+  //if (SK_IsModuleInCallstack (SK_GetModuleHandleW (L"sl.interposer.dll")))
+
   if (SK_GetCallerName ().find (L"sl.interposer") != std::wstring::npos)
   {
     // Give it an outlandish path that can't possibly exist, and then it should

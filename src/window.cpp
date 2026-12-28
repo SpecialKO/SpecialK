@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
 * This file is part of Special K.
 *
 * Special K is free software : you can redistribute it
@@ -9059,6 +9057,8 @@ bool
 WINAPI
 SK_DWM_HideWindow (HWND hWnd)
 {
+  SK_ShowWindowAsync (hWnd, SW_HIDE);
+
   BOOL bCloak = TRUE;
 
   // Statically imported, so that nothing has to be loaded while crashing / exiting

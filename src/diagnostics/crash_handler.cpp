@@ -269,7 +269,8 @@ CrashHandler::Reinstall (void)
 }
 
 
-static void SK_Crash_InitMiniDump (void);
+static void SK_Crash_InitMiniDump    (void);
+extern void SK_UE_HookCrashReporter  (void); // plugins/unreal.cpp
 
 void
 CrashHandler::Init (void)
@@ -313,6 +314,8 @@ CrashHandler::Init (void)
           SK_Crash_InitMiniDump ();
 
           InterlockedIncrement (&init);
+
+          SK_UE_HookCrashReporter ();
 
           SK_Thread_CloseSelf ();
 
@@ -1747,9 +1750,11 @@ SKX_GetNextInstruction (LPVOID addr)
     (LPVOID)((uintptr_t)addr + disasm.len);
 }
 
+// final:  The exception will not be raised again if this returns, so do not wait
+//           for it to repeat before ending the process.
 LONG
-WINAPI
-SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
+SK_Crash_HandleException ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo,
+                                                      bool  final )
 {
   const bool ending =
     ReadAcquire (&__SK_DLL_Ending) != 0;
@@ -2173,7 +2178,8 @@ SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
   fflush (crash_log->fLog);
 
 
-  if ( (non_continue && repeat_sequence > 1) ||
+  if ( final                                 ||
+       (non_continue && repeat_sequence > 1) ||
                         repeat_sequence > 2 ) /*&&
       (ExceptionInfo->ExceptionRecord->ExceptionCode != EXCEPTION_BREAKPOINT)*/ //)
   {
@@ -2399,6 +2405,14 @@ SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
 
     return EXCEPTION_EXECUTE_HANDLER;
   }
+}
+
+LONG
+WINAPI
+SK_TopLevelExceptionFilter ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo )
+{
+  return
+    SK_Crash_HandleException (ExceptionInfo, false);
 }
 
 ULONG
