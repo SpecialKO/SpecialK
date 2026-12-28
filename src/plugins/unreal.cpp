@@ -54,6 +54,9 @@ SK_Crash_HandleException ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo,
 //    -> It is told apart from anything else that a filter may call by the counter
 //         that makes it report only the first crash.
 //
+//  * Modular builds (e.g. Satisfactory) have the guards in the executable, but the
+//      function is in the engine's Core DLL, and that one does export it by name.
+//
 #ifdef _M_AMD64
 struct SK_PE_ScopeTable {
   DWORD Count;
@@ -258,6 +261,56 @@ SK_UE_FindReportCrash (const BYTE *pImage)
   return found;
 }
 
+// Modular builds only: Returns the address of the ReportCrash that is exported by
+//   one of the DLLs the executable imports, or nullptr
+static BYTE*
+SK_UE_FindExportedReportCrash (const BYTE *pImage)
+{
+  __try
+  {
+    const auto* pDosHdr =
+      reinterpret_cast <const IMAGE_DOS_HEADER *> (pImage);
+    const auto* pNtHdrs =
+      reinterpret_cast <const IMAGE_NT_HEADERS *> (pImage + pDosHdr->e_lfanew);
+
+    const DWORD dwImageSize =
+      pNtHdrs->OptionalHeader.SizeOfImage;
+
+    const auto& dir =
+      pNtHdrs->OptionalHeader.DataDirectory [IMAGE_DIRECTORY_ENTRY_IMPORT];
+
+    if (dir.VirtualAddress == 0 || dir.VirtualAddress >= dwImageSize)
+      return nullptr;
+
+    for ( const auto* pImport =
+            reinterpret_cast <const IMAGE_IMPORT_DESCRIPTOR *> (pImage + dir.VirtualAddress) ;
+                      pImport->Name != 0 && pImport->Name < dwImageSize ;
+                    ++pImport )
+    {
+      const HMODULE hModule =
+        GetModuleHandleA (reinterpret_cast <const char *> (pImage + pImport->Name));
+
+      if (hModule == nullptr)
+        continue;
+
+      // int ReportCrash (EXCEPTION_POINTERS *)
+      if ( auto pReportCrash =
+             SK_GetProcAddress (hModule, "?ReportCrash@@YAHPEAU_EXCEPTION_POINTERS@@@Z") ;
+                pReportCrash != nullptr )
+      {
+        return
+          reinterpret_cast <BYTE *> (pReportCrash);
+      }
+    }
+  }
+
+  __except (EXCEPTION_EXECUTE_HANDLER)
+  {
+  }
+
+  return nullptr;
+}
+
 using SK_UE_ReportCrash_pfn = int (*)(EXCEPTION_POINTERS *);
 static SK_UE_ReportCrash_pfn
        SK_UE_ReportCrash_Original = nullptr;
@@ -331,41 +384,56 @@ SK_UE_HookCrashReporter (void)
   if (! StrStrIW (SK_GetHostApp (), L"-Shipping"))
     return;
 
+  // This is called again once the game has a window, because its code may not
+  //   have been unpacked yet the first time; that is the game's own thread, so
+  //     never wait for anything here.
+  static volatile LONG hooked = FALSE;
+
+  if (InterlockedCompareExchange (&hooked, TRUE, FALSE) != FALSE)
+    return;
+
   auto* pImage =
     reinterpret_cast <BYTE *> (GetModuleHandleW (nullptr));
 
-  DWORD rva =
-    SK_UE_FindReportCrash (pImage);
+  BYTE* pReportCrash =
+    SK_UE_FindExportedReportCrash (pImage);
 
-  // The code may not have been unpacked yet, try once more
-  if (rva == 0 && __SK_DLL_TeardownEvent != nullptr)
+  if (pReportCrash == nullptr)
   {
-    if (WAIT_TIMEOUT != WaitForSingleObject (__SK_DLL_TeardownEvent, 10000UL))
-      return;
-
-    rva =
+    const DWORD rva =
       SK_UE_FindReportCrash (pImage);
+
+    if (rva != 0)
+      pReportCrash = pImage + rva;
   }
 
-  if (rva == 0 || ReadAcquire (&__SK_DLL_Ending) != 0)
+  if (pReportCrash == nullptr || ReadAcquire (&__SK_DLL_Ending) != 0)
+  {
+    InterlockedExchange (&hooked, FALSE);
     return;
+  }
+
+  const HMODULE hModule =
+    SK_GetModuleFromAddr (pReportCrash);
+  const DWORD   rva     =
+    static_cast <DWORD> (pReportCrash - reinterpret_cast <BYTE *> (hModule));
 
   if ( MH_OK ==
          SK_CreateFuncHook (      L"UnrealEngine::ReportCrash",
-                                     pImage + rva,
+                                     pReportCrash,
                                     SK_UE_ReportCrash_Detour,
            static_cast_p2p <void> (&SK_UE_ReportCrash_Original) ) &&
-       MH_OK == MH_EnableHook (      pImage + rva) )
+       MH_OK == MH_EnableHook (      pReportCrash) )
   {
     SK_LOG0 ( ( L"Hooked Unreal Engine's crash reporter (%ws+%08xh)",
-                  SK_GetHostApp (), rva ),
+                  SK_GetModuleName (hModule).c_str (), rva ),
                 __SK_SUBSYSTEM__ );
   }
 
   else
   {
     SK_LOG0 ( ( L"Failed to hook Unreal Engine's crash reporter (%ws+%08xh)",
-                  SK_GetHostApp (), rva ),
+                  SK_GetModuleName (hModule).c_str (), rva ),
                 __SK_SUBSYSTEM__ );
   }
 #endif

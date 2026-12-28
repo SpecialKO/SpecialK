@@ -8243,6 +8243,10 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
   {
     SK_GetCurrentRenderBackend ().windows.unreal = true;
 
+    // If the UE "plugin" ever does anything more than workaround UE's
+    extern void SK_UE_HookCrashReporter (void); // plugins/unreal.cpp
+                SK_UE_HookCrashReporter ();
+
     DisableProcessWindowsGhosting ();
 
     SK_ReShade_HasRenoDX ();
