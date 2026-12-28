@@ -66,7 +66,7 @@
 struct _XINPUT_STATE;
 
 #define SK_PLUGIN_API_MAJOR 1 // breaking change
-#define SK_PLUGIN_API_MINOR 0 // fields appended
+#define SK_PLUGIN_API_MINOR 1 // fields appended
 
 #define SK_PLUGIN_CALL __cdecl
 
@@ -96,7 +96,12 @@ typedef enum SK_PlugIn_CallbackType {
   SK_PLUGIN_CB_XINPUT_VIRTUAL_PAD = 9, // SK_PlugInCB_XInputVirtualPad_pfn
   SK_PLUGIN_CB_EXIT_GAME          = 10,// SK_PlugInCB_Frame_pfn
 
-  SK_PLUGIN_CB_COUNT_V1_0
+  SK_PLUGIN_CB_COUNT_V1_0,
+
+  // 1.1
+  SK_PLUGIN_CB_CONTROLLERS_CHANGED = 11, // SK_PlugInCB_Frame_pfn; see get_controllers
+
+  SK_PLUGIN_CB_COUNT_V1_1
 } SK_PlugIn_CallbackType;
 
 // The first frame the game presents (swap chain, sync interval, flags)
@@ -337,6 +342,43 @@ typedef enum SK_PathId {
 #define SK_IMGUI_WANTS_KEYBOARD     0x2u // Special K's UI uses the keyboard
 #define SK_IMGUI_CONTROL_PANEL_OPEN 0x4u // the control panel is open
 
+//////////////////////////////////////////////////////////////////////////////
+// Controllers and audio devices (1.1)
+//////////////////////////////////////////////////////////////////////////////
+
+typedef enum SK_ControllerModel {
+  SK_CONTROLLER_DUALSHOCK3     = 1,
+  SK_CONTROLLER_DUALSHOCK4     = 2,
+  SK_CONTROLLER_DUALSENSE      = 3, // or one that works like it
+  SK_CONTROLLER_DUALSENSE_EDGE = 4
+} SK_ControllerModel;
+
+typedef enum SK_ControllerConnection {
+  SK_CONTROLLER_USB       = 1,
+  SK_CONTROLLER_BLUETOOTH = 2,
+  SK_CONTROLLER_ADAPTOR   = 3  // SONY's USB wireless adaptor for the DualShock 4
+} SK_ControllerConnection;
+
+typedef struct SK_ControllerInfo {
+  uint32_t id;           // the same one for as long as the game runs, also when it is connected again
+  uint32_t model;        // SK_ControllerModel; a newer Special K may know more of them
+  uint32_t connection;   // SK_ControllerConnection
+  uint16_t vid, pid;
+  uint32_t ready;        // 1: it has sent input since it was connected; headphones is not known before
+  uint32_t headphones;   // 1: its headphone jack is in use
+  uint64_t last_active;  // QueryPerformanceCounter when a button or stick last moved, 0: not so far
+  wchar_t  audio_device [128]; // the ID of its audio device in Windows; empty: none, or turned off.
+                               //   Always empty on Bluetooth, and on the first DualShock 4 (PID 05C4)
+} SK_ControllerInfo;
+
+typedef struct SK_AudioDevice {
+  wchar_t  id   [128];
+  wchar_t  name [128];   // as Windows shows it
+  float    volume;       // the device's own, 0 to 1
+  uint32_t muted;
+  uint32_t is_default;   // 1: what programs play on unless told otherwise
+} SK_AudioDevice;
+
 typedef enum SK_ImGuiStructGroup {
   SK_IMGUI_STRUCTS_PUBLIC   = 0, // ImGuiIO, ImGuiStyle, ImDrawList and the other imgui.h structs
   SK_IMGUI_STRUCTS_INTERNAL = 1  // ImGuiContext, ImGuiWindow and the other imgui_internal.h structs
@@ -417,6 +459,23 @@ typedef struct SK_PlugInAPI {
   //   brightness in its UserCallbackData (a float's bits, in nits; 0 = the OSD's).
   //   NULL when the renderer has no such support.
   void*    (SK_PLUGIN_CALL *imgui_hdr_nits_callback)(void);
+
+  // 1.1: controllers and audio devices
+
+  // The PlayStation controllers that are connected, up to count of them, each cb bytes apart
+  //   (sizeof (SK_ControllerInfo)); returns how many there are.  Special K reads them anyway, so
+  //   this costs next to nothing.  SK_PLUGIN_CB_CONTROLLERS_CHANGED comes when anything but
+  //   last_active changes.  None until Special K has looked for them, soon after the first frame
+  uint32_t (SK_PLUGIN_CALL *get_controllers)     (SK_ControllerInfo* out, uint32_t count, uint32_t cb);
+  // Has a controller play its audio device on its speaker (true), or as it does by itself (false).
+  //   The speaker plays the right channel; a DualSense's channels 3 and 4 are its vibration motors.
+  //   Takes a few milliseconds: not for the render thread
+  bool     (SK_PLUGIN_CALL *controller_speaker)  (uint32_t id, bool enable);
+  // A playback device by its ID (NULL: the default one).  This and set_audio_volume need a thread
+  //   that has initialized COM, and take a few milliseconds
+  bool     (SK_PLUGIN_CALL *get_audio_device)    (const wchar_t* id, SK_AudioDevice* out, uint32_t cb);
+  // The device's own volume, 0 to 1, as in Windows' settings; it stays that way after the game
+  bool     (SK_PLUGIN_CALL *set_audio_volume)    (const wchar_t* id, float volume, bool muted);
 } SK_PlugInAPI;
 
 // Exported by SpecialK64.dll / SpecialK32.dll; NULL when major differs or min_minor is too new

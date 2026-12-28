@@ -90,7 +90,7 @@ namespace
 
   using listener_list = std::vector <listener_s>;
 
-  constexpr size_t num_cb_types     = SK_PLUGIN_CB_COUNT_V1_0;
+  constexpr size_t num_cb_types     = SK_PLUGIN_CB_COUNT_V1_1;
   constexpr size_t num_d3d11_events = SK_D3D11_EVENT_COUNT_V1_0;
 
   struct registry_s {
@@ -865,6 +865,202 @@ namespace
     return reinterpret_cast <void *> (&SK_ImGui_HDRNitsCallback);
   }
 
+  //////////////////////////////////////////////////////////////////////////
+  // Controllers and audio devices
+  //////////////////////////////////////////////////////////////////////////
+
+  // Structs grow at the end: a plug-in gets as much as it knows of
+  template <typename T>
+  void copy_sized (void* out, const T& in, uint32_t cb)
+  {
+    memset (out, 0,   cb);
+    memcpy (out, &in, std::min (static_cast <size_t> (cb), sizeof (T)));
+  }
+
+  // False when there is no controller: SONY's adaptor is a device even without one
+  bool controller_info (const SK_HID_PlayStationDevice& dev, uint32_t id, SK_ControllerInfo& info)
+  {
+    info = { };
+
+    if (! dev.bConnected)
+      return false;
+
+    const bool adaptor =
+      (dev.pid == SK_HID_PID_DUALSHOCK4_DONGLE);
+
+    if (adaptor && (dev.bAdaptorEmpty || (! dev.bReported)))
+      return false;
+
+    info.id          = id;
+    info.model       = dev.bDualSenseEdge ? SK_CONTROLLER_DUALSENSE_EDGE :
+                       dev.bDualSense     ? SK_CONTROLLER_DUALSENSE      :
+                       dev.bDualShock4    ? SK_CONTROLLER_DUALSHOCK4     :
+                                            SK_CONTROLLER_DUALSHOCK3;
+    info.connection  = adaptor            ? SK_CONTROLLER_ADAPTOR        :
+                       dev.bBluetooth     ? SK_CONTROLLER_BLUETOOTH      :
+                                            SK_CONTROLLER_USB;
+    info.vid         = dev.vid;
+    info.pid         = dev.pid;
+    info.ready       = dev.bReported          ? 1 : 0;
+    info.headphones  = dev.bHeadphonesPlugged ? 1 : 0;
+    info.last_active = ReadULong64Acquire (&dev.xinput.last_active);
+
+    if (info.connection != SK_CONTROLLER_BLUETOOTH)
+      dev.getAudioEndpointId (info.audio_device, std::size (info.audio_device));
+
+    return true;
+  }
+
+  uint32_t SK_PLUGIN_CALL api_get_controllers (SK_ControllerInfo* out, uint32_t count, uint32_t cb)
+  {
+    if (! SK_HID_IsPlayStationSetupFinished ())
+      return 0;
+
+    uint32_t id        = 0,
+             connected = 0;
+
+    for (const auto& dev : SK_HID_PlayStationControllers)
+    {
+      SK_ControllerInfo info;
+
+      if (! controller_info (dev, id++, info))
+        continue;
+
+      if (out != nullptr && connected < count)
+        copy_sized (reinterpret_cast <uint8_t *> (out) + static_cast <size_t> (connected) * cb, info, cb);
+
+      ++connected;
+    }
+
+    return connected;
+  }
+
+  bool SK_PLUGIN_CALL api_controller_speaker (uint32_t id, bool enable)
+  {
+    if ((! SK_HID_IsPlayStationSetupFinished ()) || id >= SK_HID_PlayStationControllers.size ())
+      return false;
+
+    return
+      SK_HID_PlayStationControllers [id].setSpeaker (enable);
+  }
+
+  // Called each frame: everything a controller's state can change in is written by
+  //   its own threads, and comparing it is cheaper than having all of them tell
+  bool controllers_changed (void)
+  {
+    static uint32_t last_state = 0;
+
+    if (! SK_HID_IsPlayStationSetupFinished ())
+      return false;
+
+    uint32_t id    = 0,
+             state = 0;
+
+    for (const auto& dev : SK_HID_PlayStationControllers)
+    {
+      SK_ControllerInfo info;
+
+      if (! controller_info (dev, id++, info))
+        continue;
+
+      info.last_active = 0;
+
+      state =
+        crc32c (state, &info, sizeof (info));
+    }
+
+    return
+      std::exchange (last_state, state) != state;
+  }
+
+  // The device by ID, or the default one
+  SK_IMMDevice audio_device (const wchar_t* id)
+  {
+    SK_IMMDevice           device;
+    SK_IMMDeviceEnumerator devices;
+
+    if (FAILED (SK_CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS (&devices.p))))
+      return device;
+
+    if (id == nullptr) devices->GetDefaultAudioEndpoint (eRender, eConsole, &device.p);
+    else               devices->GetDevice               (id,                &device.p);
+
+    return device;
+  }
+
+  bool SK_PLUGIN_CALL api_get_audio_device (const wchar_t* id, SK_AudioDevice* out, uint32_t cb)
+  {
+    if (out == nullptr)
+      return false;
+
+    const auto device =
+      audio_device (id);
+
+    wchar_t* device_id = nullptr;
+
+    if (device.p == nullptr || FAILED (device->GetId (&device_id)))
+      return false;
+
+    SK_AudioDevice info = { };
+
+    wcsncpy_s (info.id, device_id, _TRUNCATE);
+    CoTaskMemFree      (device_id);
+
+    if (id == nullptr)
+      info.is_default = 1;
+
+    else if (const auto usual = audio_device (nullptr); usual.p != nullptr && SUCCEEDED (usual->GetId (&device_id)))
+    {
+      info.is_default = _wcsicmp (info.id, device_id) == 0 ? 1 : 0;
+
+      CoTaskMemFree (device_id);
+    }
+
+    SK_ComPtr <IPropertyStore> props;
+
+    if (SUCCEEDED (device->OpenPropertyStore (STGM_READ, &props.p)))
+    {
+      PROPVARIANT       name = { };
+      PropVariantInit (&name);
+
+      if (SUCCEEDED (props->GetValue (PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR)
+        wcsncpy_s (info.name, name.pwszVal, _TRUNCATE);
+
+      PropVariantClear (&name);
+    }
+
+    const auto volume =
+      SK_MMDev_GetEndpointVolumeControl (device);
+
+    BOOL muted = FALSE;
+
+    if (volume.p == nullptr || FAILED (volume->GetMasterVolumeLevelScalar (&info.volume)) || FAILED (volume->GetMute (&muted)))
+      return false;
+
+    info.muted = muted ? 1 : 0;
+
+    copy_sized (out, info, cb);
+
+    return true;
+  }
+
+  bool SK_PLUGIN_CALL api_set_audio_volume (const wchar_t* id, float level, bool muted)
+  {
+    const auto device =
+      audio_device (id);
+
+    if (device.p == nullptr)
+      return false;
+
+    const auto volume =
+      SK_MMDev_GetEndpointVolumeControl (device);
+
+    return
+      volume.p != nullptr &&
+        SUCCEEDED (volume->SetMasterVolumeLevelScalar (std::clamp (level, 0.0f, 1.0f), nullptr)) &&
+        SUCCEEDED (volume->SetMute                    (muted ? TRUE : FALSE,           nullptr));
+  }
+
   const SK_PlugInAPI* the_api (void)
   {
     static const SK_PlugInAPI api = []
@@ -912,6 +1108,10 @@ namespace
       a.keybind_parse                 = api_keybind_parse;
       a.keybind_update                = api_keybind_update;
       a.imgui_hdr_nits_callback       = api_imgui_hdr_nits_callback;
+      a.get_controllers               = api_get_controllers;
+      a.controller_speaker            = api_controller_speaker;
+      a.get_audio_device              = api_get_audio_device;
+      a.set_audio_volume              = api_set_audio_volume;
 
       return a;
     }();
@@ -1112,6 +1312,14 @@ SK_PlugInAPI_KeyPress (BOOL Control, BOOL Shift, BOOL Alt, BYTE vkCode)
 void
 SK_PlugInAPI_EndFrame (void)
 {
+  if ( const auto listeners = callbacks_of (SK_PLUGIN_CB_CONTROLLERS_CHANGED) ;
+                  listeners != nullptr && (! listeners->empty ()) && controllers_changed () )
+  {
+    for_each_callback (SK_PLUGIN_CB_CONTROLLERS_CHANGED, [](const listener_s& l) {
+      reinterpret_cast <SK_PlugInCB_Frame_pfn> (l.fn) ();
+    });
+  }
+
   for_each_callback (SK_PLUGIN_CB_END_FRAME, [](const listener_s& l) {
     reinterpret_cast <SK_PlugInCB_Frame_pfn> (l.fn) ();
   });
