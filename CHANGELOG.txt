@@ -1,4 +1,10 @@
-﻿26.12.27.3
+﻿26.12.28
+========
+ + Move Xbox Game Bar callback registration code to a dedicated thread, because
+     it has a tendency to deadlock Unity if done on a managed thread and some
+       Unity games stupidly cause their render thread to become managed.
+
+26.12.27.3
 ==========
  + Added support for loading ReShade AddOns using the vague .addon extension in
      addition to .addon32 and .addon64.

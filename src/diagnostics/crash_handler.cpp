@@ -652,7 +652,9 @@ SK_Crash_CallMiniDumpWriteDump (void)
           static_cast <MINIDUMP_TYPE> ( MiniDumpWithThreadInfo                 |
                                         MiniDumpWithUnloadedModules            |
                                         MiniDumpWithIndirectlyReferencedMemory |
-                                        MiniDumpIgnoreInaccessibleMemory ),
+                                        MiniDumpIgnoreInaccessibleMemory       |
+                                        MiniDumpWithHandleData                 |
+                                        MiniDumpWithProcessThreadData ),
             &dump.exception, nullptr, &callback );
 
     if (! dump.bSuccess)
