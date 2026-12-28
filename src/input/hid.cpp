@@ -1619,7 +1619,7 @@ SK_HID_InsertFileHandle (HANDLE hFile)
   }
 #endif
 
-  SK_LOGi0 ( L"New HID Device File Opened (map size=%d files [%d KiB]).",
+  SK_LOGi1 ( L"New HID Device File Opened (map size=%d files [%d KiB]).",
                size, (size * sizeof (SK_HID_DeviceFile)) / 1024 );
 }
 
