@@ -2575,6 +2575,11 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
   else
     friendly_name = wszAppName; // Not so friendly, but whatever...
 
+  // Replace commas with spaces because NVIDIA's driver reserves commas for delimeters.
+  std::replace ( friendly_name.begin (),
+                 friendly_name.end   (), L',',
+                                         L' ' );
+
   if (! config.apis.NvAPI.enable) {
     nv_hardware = false;
     bLibInit    = TRUE + 1; // Clearly this isn't a boolean; just for looks
@@ -5166,6 +5171,22 @@ SK_NvAPI_SetAppName (const wchar_t* wszAppName)
   std::replace ( app_name.begin (),
                  app_name.end   (), L'\\',
                                     L'/' );
+
+  // NVIDIA does not support commas in paths, the path must be stripped
+  //   down to just the filename if one exists.
+  if (app_name.find (L',') != std::wstring::npos)
+  {
+    app_name =
+      std::filesystem::path (app_name).filename ().wstring ();
+
+    if (app_name.find (L',') != std::wstring::npos)
+    {
+      SK_LOGi0 (
+        L"Game executable filename contains commas and cannot be used to "
+        L"create an NVIDIA driver profile!"
+      );
+    }
+  }
 }
 
 void
