@@ -43,6 +43,8 @@ void SK_PlugInAPI_ReleaseOwner   (HMODULE hModule);
 
 // Called from Special K at the matching points
 void SK_PlugInAPI_EndFrame         (void);
+void SK_PlugInAPI_DisplayChange    (void) noexcept; // Windows told the game's window that displays have changed
+bool SK_PlugInAPI_WantsCursorConfined (void) noexcept; // see SK_Window_GetPlugInClipRect (...)
 void SK_PlugInAPI_KeyPress       (BOOL Control, BOOL Shift, BOOL Alt, BYTE vkCode);
 void SK_PlugInAPI_DrawWindows    (bool control_panel_open);
 void SK_PlugInAPI_DrawEULA       (void);

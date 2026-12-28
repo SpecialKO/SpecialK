@@ -19,7 +19,7 @@ This folder holds what a plug-in is built with. Special K's side lives in
 | `tools/skplugin.ps1` | Signing keys, signed `.skplugin` packages, `version.ini` lines |
 | `tools/imgui_gen.ps1` | Regenerates the ImGui files above from Special K's ImGui headers |
 
-Plug-in API version: **1.1** (`SK_PLUGIN_API_MAJOR` / `SK_PLUGIN_API_MINOR`).
+Plug-in API version: **1.2** (`SK_PLUGIN_API_MAJOR` / `SK_PLUGIN_API_MINOR`).
 
 
 ## Quick start: the sample
@@ -134,6 +134,7 @@ All of it is in `plugin_api.h`, with a comment on every function. In short:
 | `XINPUT_VIRTUAL_PAD` | A virtual gamepad on XInput slot 0 |
 | `EXIT_GAME` | The game is closing |
 | `CONTROLLERS_CHANGED` (1.1) | A PlayStation controller was connected or disconnected, its headphone jack is or is no longer in use, or its audio device came or went. Called on the render thread, before `END_FRAME`; `get_controllers` has the new state. |
+| `DISPLAYS_CHANGED` (1.2) | A display was connected or disconnected or has changed (its mode, HDR in Windows ...), or the game's window is on another one. Also half a second after Windows last told of a change, even when none of that is different. Called like `CONTROLLERS_CHANGED`; `get_displays` has the new state. |
 
 **D3D11 events** (`register_d3d11_cb`): before and after `CreateBuffer`,
 `CreateTexture2D`, `CreateShaderResourceView`, `Draw`, `DrawIndexed`, `Dispatch`,
@@ -182,10 +183,19 @@ vtable and on Special K's wrapped device context.
 - **Audio devices (1.1):** `get_audio_device` / `set_audio_volume`: name, volume and
   mute of a playback device. Playing sound on it is up to the plug-in (WASAPI, with
   the ID).
+- **Shaders (1.2):** `d3d11_shader_crc32c` has the number Special K names a shader
+  by, `d3d11_shader_bytecode` the shader as the game created it, to make a changed
+  copy of it.
+- **Key bindings (1.2):** `keybind_prompt` is `keybind_dialog` for bindings that are
+  read by the state of their key: Shift, Ctrl and Alt can be bound on their own, and
+  Mouse 3 to 5.
+- **Displays (1.2):** `get_displays`: where each is, HDR support and state, refresh
+  rate, brightness, names.
+- **Cursor (1.2):** `confine_cursor` keeps the cursor in the game's picture for as
+  long as the plug-in needs it, and leaves the game's own setting in place otherwise.
 
-Fields marked 1.1 are missing from a Special K with API 1.0. Check for them with
-`SK_PLUGIN_API_HAS`, or set `min_minor` to 1 when the plug-in is no use without
-them. Registering a callback type Special K does not know returns NULL.
+Fields marked 1.1 or 1.2 are missing from an older Special K. Check for them with
+`SK_PLUGIN_API_HAS`, or set `min_minor` when the plug-in is no use without them. Registering a callback type Special K does not know returns NULL.
 
 Register and unregister at any time. Every cookie a registration returns goes
 back through `unregister_cb`. A hook has no unregister: it goes when the plug-in

@@ -2020,6 +2020,14 @@ extern SK_API void
 __stdcall
 SK_ImGui_KeybindDialog (SK_Keybind* keybind);
 
+// Like the dialog above (a popup with the binding's name), for bindings that are read by the state of
+//   their key: Shift, Ctrl and Alt can also be bound on their own, and Mouse 3 to 5, if allowed.
+//
+//    A key binds as it is pressed, with the modifiers held then; a modifier as it is released, if no
+//      other key was pressed meanwhile.  True when the binding has changed.
+bool
+SK_ImGui_KeybindPrompt (SK_Keybind* keybind, bool allow_modifiers, bool allow_mouse);
+
 using wstring_hash = size_t;
 
 extern SK_LazyGlobal <std::unordered_map <wstring_hash, BYTE>>           humanKeyNameToVirtKeyCode;

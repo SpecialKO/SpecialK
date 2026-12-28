@@ -8151,10 +8151,25 @@ SK_KeyMap_StandardizeNames (wchar_t* wszNameToFormalize)
       SK_CharNextW (pwszName);
   }
 }
+// Left Shift as the key is not its own modifier as well (Left Shift, not Shift+Left Shift)
+static void
+SK_Keybind_DropOwnModifier (SK_Keybind& kb)
+{
+  switch (kb.vKey)
+  {
+    case VK_LSHIFT:   case VK_RSHIFT:   kb.shift = FALSE; break;
+    case VK_LCONTROL: case VK_RCONTROL: kb.ctrl  = FALSE; break;
+    case VK_LMENU:    case VK_RMENU:    kb.alt   = FALSE; break;
+    default:                                              break;
+  }
+}
+
 void
 SK_Keybind::update (void)
 {
   human_readable.clear ();
+
+  SK_Keybind_DropOwnModifier (*this);
 
   wchar_t* key_name =
     (*virtKeyCodeToHumanKeyName)[static_cast <BYTE>(vKey & 0xFF)];
@@ -8368,6 +8383,14 @@ SK_Keybind::parse (void)
     _PushHumanToVirtual (L"Num Plus", sk::narrow_cast <BYTE> (VK_ADD));
     _PushVirtualToHuman (             sk::narrow_cast <BYTE> (VK_ADD), L"Num Plus");
 
+    // Bound by SK_ImGui_KeybindPrompt (...), where a plug-in asks for them
+    _PushHumanToVirtual (L"Mouse 3", sk::narrow_cast <BYTE> (VK_MBUTTON));
+    _PushHumanToVirtual (L"Mouse 4", sk::narrow_cast <BYTE> (VK_XBUTTON1));
+    _PushHumanToVirtual (L"Mouse 5", sk::narrow_cast <BYTE> (VK_XBUTTON2));
+    _PushVirtualToHuman (            sk::narrow_cast <BYTE> (VK_MBUTTON),  L"Mouse 3");
+    _PushVirtualToHuman (            sk::narrow_cast <BYTE> (VK_XBUTTON1), L"Mouse 4");
+    _PushVirtualToHuman (            sk::narrow_cast <BYTE> (VK_XBUTTON2), L"Mouse 5");
+
     init = true;
   }
 
@@ -8418,6 +8441,8 @@ SK_Keybind::parse (void)
     wszTok =
       std::wcstok (nullptr, L"+", &wszBuf);
   }
+
+  SK_Keybind_DropOwnModifier (*this);
 
   masked_code =
     SK_MakeKeyMask (vKey & 0xFFU, ctrl, shift, alt);

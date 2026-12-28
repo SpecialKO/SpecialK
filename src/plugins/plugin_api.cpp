@@ -30,6 +30,7 @@
 #include <SpecialK/plugin/plugin_manager.h>
 #include <SpecialK/render/screenshot.h>
 #include <SpecialK/render/d3d11/d3d11_core.h>
+#include <SpecialK/render/d3d11/d3d11_state_tracker.h>
 #include <SpecialK/osd/text.h>
 #include <SpecialK/window.h>
 
@@ -90,7 +91,7 @@ namespace
 
   using listener_list = std::vector <listener_s>;
 
-  constexpr size_t num_cb_types     = SK_PLUGIN_CB_COUNT_V1_1;
+  constexpr size_t num_cb_types     = SK_PLUGIN_CB_COUNT_V1_2;
   constexpr size_t num_d3d11_events = SK_D3D11_EVENT_COUNT_V1_0;
 
   struct registry_s {
@@ -102,6 +103,9 @@ namespace
     std::atomic <std::shared_ptr <const listener_list>> callbacks [num_cb_types];
     std::atomic <std::shared_ptr <const listener_list>> d3d11     [num_d3d11_events];
     std::atomic <uint32_t>                              d3d11_count [num_d3d11_events] = { };
+
+    std::vector <HMODULE>                            cursor_owners;   // who has the cursor confined
+    std::atomic <bool>                               cursor_confined = false;
   };
 
   registry_s& registry (void)
@@ -1061,6 +1065,229 @@ namespace
         SUCCEEDED (volume->SetMute                    (muted ? TRUE : FALSE,           nullptr));
   }
 
+  //////////////////////////////////////////////////////////////////////////
+  // Shaders
+  //////////////////////////////////////////////////////////////////////////
+
+  uint32_t SK_PLUGIN_CALL api_d3d11_shader_crc32c (ID3D11DeviceChild* shader)
+  {
+    uint32_t checksum = 0;
+    UINT     size     = sizeof (checksum);
+
+    if ( shader == nullptr ||
+         FAILED (shader->GetPrivateData (SKID_D3D11KnownShaderCrc32c, &size, &checksum)) ||
+         size   != sizeof (checksum) )
+      return 0;
+
+    return checksum;
+  }
+
+  uint32_t SK_PLUGIN_CALL api_d3d11_shader_bytecode (ID3D11DeviceChild* shader, void* out, uint32_t cb)
+  {
+    const uint32_t checksum =
+      api_d3d11_shader_crc32c (shader);
+
+    if (checksum == 0)
+      return 0;
+
+    auto& shaders =
+      SK_D3D11_Shaders;
+
+    using registry_t = SK_D3D11_KnownShaders::ShaderRegistry <IUnknown>;
+
+    const std::pair <SK_Thread_HybridSpinlock*, registry_t*> repositories [] = {
+      { cs_shader_vs.get (), reinterpret_cast <registry_t *> (&shaders->vertex)   },
+      { cs_shader_ps.get (), reinterpret_cast <registry_t *> (&shaders->pixel)    },
+      { cs_shader_gs.get (), reinterpret_cast <registry_t *> (&shaders->geometry) },
+      { cs_shader_hs.get (), reinterpret_cast <registry_t *> (&shaders->hull)     },
+      { cs_shader_ds.get (), reinterpret_cast <registry_t *> (&shaders->domain)   },
+      { cs_shader_cs.get (), reinterpret_cast <registry_t *> (&shaders->compute)  }
+    };
+
+    for (const auto& [lock, repository] : repositories)
+    {
+      if (lock == nullptr)
+        continue;
+
+      std::scoped_lock <SK_Thread_HybridSpinlock> hold (*lock);
+
+      // By the shader itself: its private data has a pointer to the same record, but
+      //   that is not cleared when a device and its records are gone
+      for (const auto& [device, known] : repository->rev)
+      {
+        const auto it =
+          known.find (shader);
+
+        if (it == known.cend () || it->second == nullptr || it->second->crc32c != checksum)
+          continue;
+
+        const auto& bytecode =
+          it->second->bytecode;
+
+        if (out != nullptr && (! bytecode.empty ()) && bytecode.size () <= cb)
+          memcpy (out, bytecode.data (), bytecode.size ());
+
+        return
+          static_cast <uint32_t> (bytecode.size ());
+      }
+    }
+
+    return 0;
+  }
+
+  //////////////////////////////////////////////////////////////////////////
+  // Displays
+  //////////////////////////////////////////////////////////////////////////
+
+  bool display_info (const SK_RenderBackend& rb, int idx, SK_DisplayInfo& info)
+  {
+    info = { };
+
+    const auto& display =
+      rb.displays [idx];
+
+    if ((! display.attached) || IsRectEmpty (&display.rect))
+      return false;
+
+    info.monitor        = display.monitor;
+    info.rect           = display.rect;
+    info.primary        = display.primary          ? 1 : 0;
+    info.active         = idx == rb.active_display ? 1 : 0;
+    info.hdr_supported  = display.hdr.supported    ? 1 : 0;
+    info.hdr_enabled    = display.hdr.enabled      ? 1 : 0;
+    info.bits_per_color = static_cast <uint32_t> (display.bpc);
+    info.native_width   = display.native.width;
+    info.native_height  = display.native.height;
+    info.max_luminance  = display.gamut.maxY;
+    info.sdr_white      = display.hdr.white_level;
+
+    if (const auto& hz = display.signal.timing.vsync_freq; hz.Denominator != 0)
+      info.refresh_rate = static_cast <float> ( static_cast <double> (hz.Numerator) /
+                                                static_cast <double> (hz.Denominator) );
+
+    wcsncpy_s (info.device, display.gdi_name, _TRUNCATE);
+    wcsncpy_s (info.name,   display.name,     _TRUNCATE);
+
+    return true;
+  }
+
+  uint32_t SK_PLUGIN_CALL api_get_displays (SK_DisplayInfo* out, uint32_t count, uint32_t cb)
+  {
+    const SK_RenderBackend& rb =
+      SK_GetCurrentRenderBackend ();
+
+    uint32_t found = 0;
+
+    for (int i = 0; i < SK_RenderBackend::_MAX_DISPLAYS; ++i)
+    {
+      SK_DisplayInfo info;
+
+      if (! display_info (rb, i, info))
+        continue;
+
+      if (out != nullptr && found < count)
+        copy_sized (reinterpret_cast <uint8_t *> (out) + static_cast <size_t> (found) * cb, info, cb);
+
+      ++found;
+    }
+
+    return found;
+  }
+
+  // When Windows last told the game's window of a change
+  std::atomic <ULONGLONG> display_message = 0;
+
+  // Called each frame, while a plug-in wants to know
+  bool displays_changed (void)
+  {
+    // Windows sends several messages while the desktop settles, and the answers it gives right
+    //   after them can still be the old ones: Special K asks again at these times (ms) after the
+    //     last.  Not more often, it can take a few frames' time
+    static constexpr ULONGLONG ask_after [] = { 500, 2500 };
+
+    static ULONGLONG message = 0;
+    static size_t    asked   = std::size (ask_after);
+    static bool      settled = false;
+    static uint32_t  last_state;
+    static bool      known   = false;
+
+    SK_RenderBackend& rb =
+      SK_GetCurrentRenderBackend ();
+
+    // (What was asked for in the last frame is there now)
+    const bool tell =
+      std::exchange (settled, false);
+
+    const ULONGLONG newest =
+      display_message.load ();
+
+    if (std::exchange (message, newest) != newest)
+      asked = 0;
+
+    if (asked < std::size (ask_after) && GetTickCount64 () - message >= ask_after [asked])
+    {
+      rb.queueUpdateOutputs ();
+
+      settled = (asked++ == 0);
+    }
+
+    uint32_t state = 0;
+
+    for (int i = 0; i < SK_RenderBackend::_MAX_DISPLAYS; ++i)
+    {
+      if (SK_DisplayInfo info; display_info (rb, i, info))
+        state = crc32c (state, &info, sizeof (info));
+    }
+
+    const bool changed =
+      std::exchange (last_state, state) != state;
+
+    return
+      ( changed && std::exchange (known, true) ) || tell;
+  }
+
+  //////////////////////////////////////////////////////////////////////////
+  // Key bindings and the cursor
+  //////////////////////////////////////////////////////////////////////////
+
+  bool SK_PLUGIN_CALL api_keybind_prompt (SK_KeybindPOD* kb, uint32_t flags)
+  {
+    if (kb == nullptr || kb->bind_name == nullptr)
+      return false;
+
+    SK_Keybind       bind;
+    keybind_from_pod (bind, kb);
+
+    if (! SK_ImGui_KeybindPrompt (&bind, (flags & SK_KEYBIND_MODIFIERS) != 0,
+                                         (flags & SK_KEYBIND_MOUSE)     != 0))
+      return false;
+
+    keybind_to_pod (bind, kb);
+
+    return true;
+  }
+
+  void SK_PLUGIN_CALL api_confine_cursor (HMODULE owner, bool confine)
+  {
+    auto& reg = registry ();
+
+    // Called each frame by some
+    if ((! confine) && (! reg.cursor_confined.load ()))
+      return;
+
+    std::scoped_lock lock (reg.lock);
+
+    auto& owners = reg.cursor_owners;
+
+    const auto it =
+      std::find (owners.begin (), owners.end (), owner);
+
+    if      (  confine  && it == owners.end ()) owners.push_back (owner);
+    else if ((! confine) && it != owners.end ()) owners.erase     (it);
+
+    reg.cursor_confined.store (! owners.empty ());
+  }
+
   const SK_PlugInAPI* the_api (void)
   {
     static const SK_PlugInAPI api = []
@@ -1112,6 +1339,11 @@ namespace
       a.controller_speaker            = api_controller_speaker;
       a.get_audio_device              = api_get_audio_device;
       a.set_audio_volume              = api_set_audio_volume;
+      a.d3d11_shader_crc32c           = api_d3d11_shader_crc32c;
+      a.d3d11_shader_bytecode         = api_d3d11_shader_bytecode;
+      a.keybind_prompt                = api_keybind_prompt;
+      a.get_displays                  = api_get_displays;
+      a.confine_cursor                = api_confine_cursor;
 
       return a;
     }();
@@ -1177,6 +1409,10 @@ SK_PlugInAPI_ReleaseOwner (HMODULE hModule)
       }
       else ++it;
     }
+
+    std::erase (reg.cursor_owners, hModule);
+
+    reg.cursor_confined.store (! reg.cursor_owners.empty ());
 
     republish (reg);
   }
@@ -1312,17 +1548,37 @@ SK_PlugInAPI_KeyPress (BOOL Control, BOOL Shift, BOOL Alt, BYTE vkCode)
 void
 SK_PlugInAPI_EndFrame (void)
 {
-  if ( const auto listeners = callbacks_of (SK_PLUGIN_CB_CONTROLLERS_CHANGED) ;
-                  listeners != nullptr && (! listeners->empty ()) && controllers_changed () )
+  // Told of a change, if there is one; nothing is looked at without a listener
+  const auto _Notify = [](SK_PlugIn_CallbackType type, bool (*changed)(void))
   {
-    for_each_callback (SK_PLUGIN_CB_CONTROLLERS_CHANGED, [](const listener_s& l) {
-      reinterpret_cast <SK_PlugInCB_Frame_pfn> (l.fn) ();
-    });
-  }
+    if ( const auto listeners = callbacks_of (type) ;
+                    listeners != nullptr && (! listeners->empty ()) && changed () )
+    {
+      for_each_callback (type, [](const listener_s& l) {
+        reinterpret_cast <SK_PlugInCB_Frame_pfn> (l.fn) ();
+      });
+    }
+  };
+
+  _Notify (SK_PLUGIN_CB_CONTROLLERS_CHANGED, controllers_changed);
+  _Notify (SK_PLUGIN_CB_DISPLAYS_CHANGED,    displays_changed);
 
   for_each_callback (SK_PLUGIN_CB_END_FRAME, [](const listener_s& l) {
     reinterpret_cast <SK_PlugInCB_Frame_pfn> (l.fn) ();
   });
+}
+
+void
+SK_PlugInAPI_DisplayChange (void) noexcept
+{
+  display_message.store (GetTickCount64 ());
+}
+
+bool
+SK_PlugInAPI_WantsCursorConfined (void) noexcept
+{
+  return
+    registry ().cursor_confined.load ();
 }
 
 void

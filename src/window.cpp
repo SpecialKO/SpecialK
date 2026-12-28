@@ -32,6 +32,7 @@
 // For SK_D3D9_TriggerReset .... (should probably be in SK_RenderBackend_v{2|3+})
 #include <SpecialK/render/d3d9/d3d9_backend.h>
 #include <SpecialK/render/dxgi/dxgi_util.h>
+#include <SpecialK/plugin/plugin_api.h>
 
 static constexpr int SK_MAX_WINDOW_DIM = 16384;
 
@@ -6057,6 +6058,8 @@ SK_DetourWindowProc ( _In_  HWND   hWnd,
 
       rb.stale_display_info = true;
       rb.queueUpdateOutputs ();
+
+      SK_PlugInAPI_DisplayChange ();
     }
 
     ////if (! SK_IsGameWindowActive ())
@@ -9006,6 +9009,53 @@ SK_ClipCursor (const RECT *lpRect)
   }
 
   return bRet;
+}
+
+bool
+SK_Window_GetPlugInClipRect (RECT* lpRect)
+{
+  if (! SK_PlugInAPI_WantsCursorConfined ())
+    return false;
+
+  if ( config.window.confine_cursor || config.window.unconfine_cursor ||
+       game_window.size_move        || (! game_window.active) )
+    return false;
+
+  // The user keeps the mouse from the game: there is nothing to aim with
+  if (config.input.mouse.disabled_to_game == SK_InputEnablement::Disabled)
+    return false;
+
+  RECT client = { };
+
+  if ((! SK_GetClientRect (game_window.hWnd, &client)) || IsRectEmpty (&client))
+    return false;
+
+  MapWindowPoints (
+    game_window.hWnd, HWND_DESKTOP, reinterpret_cast <POINT *> (&client), 2
+  );
+
+  // The part of it that is on the desktop: Windows clips to no more than that, and tells so
+  const RECT desktop = {
+    GetSystemMetrics (SM_XVIRTUALSCREEN),
+    GetSystemMetrics (SM_YVIRTUALSCREEN),
+    GetSystemMetrics (SM_XVIRTUALSCREEN) + GetSystemMetrics (SM_CXVIRTUALSCREEN),
+    GetSystemMetrics (SM_YVIRTUALSCREEN) + GetSystemMetrics (SM_CYVIRTUALSCREEN)
+  };
+
+  if (! IntersectRect (lpRect, &client, &desktop))
+    return false;
+
+  // SK_ClipCursor (...) leaves out a rectangle that it has set before; if another program has
+  //   set another one since, it has to forget its own first
+  static RECT  last = { };
+         RECT  now  = { };
+
+  if ( EqualRect (&last, lpRect) && GetClipCursor (&now) && (! EqualRect (&now, lpRect)) )
+    SK_ClipCursor (nullptr);
+
+  last = *lpRect;
+
+  return true;
 }
 
 BOOL

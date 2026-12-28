@@ -66,7 +66,7 @@
 struct _XINPUT_STATE;
 
 #define SK_PLUGIN_API_MAJOR 1 // breaking change
-#define SK_PLUGIN_API_MINOR 1 // fields appended
+#define SK_PLUGIN_API_MINOR 2 // fields appended
 
 #define SK_PLUGIN_CALL __cdecl
 
@@ -101,7 +101,12 @@ typedef enum SK_PlugIn_CallbackType {
   // 1.1
   SK_PLUGIN_CB_CONTROLLERS_CHANGED = 11, // SK_PlugInCB_Frame_pfn; see get_controllers
 
-  SK_PLUGIN_CB_COUNT_V1_1
+  SK_PLUGIN_CB_COUNT_V1_1,
+
+  // 1.2
+  SK_PLUGIN_CB_DISPLAYS_CHANGED    = 12, // SK_PlugInCB_Frame_pfn; see get_displays
+
+  SK_PLUGIN_CB_COUNT_V1_2
 } SK_PlugIn_CallbackType;
 
 // The first frame the game presents (swap chain, sync interval, flags)
@@ -312,6 +317,10 @@ typedef struct SK_KeybindPOD {
   wchar_t     human_readable [64];  // filled in by Special K
 } SK_KeybindPOD;
 
+// For keybind_prompt (1.2)
+#define SK_KEYBIND_MODIFIERS 0x1u // Shift, Ctrl and Alt can be bound on their own, as the left or right key
+#define SK_KEYBIND_MOUSE     0x2u // Mouse 3 to 5 can be bound (VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2)
+
 typedef enum SK_LogLevel {
   SK_LOG_INFO    = 0,
   SK_LOG_WARNING = 1,
@@ -378,6 +387,26 @@ typedef struct SK_AudioDevice {
   uint32_t muted;
   uint32_t is_default;   // 1: what programs play on unless told otherwise
 } SK_AudioDevice;
+
+//////////////////////////////////////////////////////////////////////////////
+// Displays (1.2)
+//////////////////////////////////////////////////////////////////////////////
+
+typedef struct SK_DisplayInfo {
+  HMONITOR monitor;
+  RECT     rect;             // on the desktop
+  uint32_t primary;          // 1: Windows' main display
+  uint32_t active;           // 1: the one the game's window is on
+  uint32_t hdr_supported;    // 1: it can show HDR, whether or not HDR is on in Windows
+  uint32_t hdr_enabled;      // 1: HDR is on in Windows, also while Special K hides that from the game
+  uint32_t bits_per_color;
+  uint32_t native_width, native_height;
+  float    refresh_rate;     // Hz, as it runs now (0: unknown)
+  float    max_luminance;    // nits, as the display tells (0: it does not)
+  float    sdr_white;        // nits: how bright Windows shows SDR white while HDR is on
+  wchar_t  device [32];      // Windows' name for it: \\.\DISPLAY1
+  wchar_t  name   [64];      // its own name
+} SK_DisplayInfo;
 
 typedef enum SK_ImGuiStructGroup {
   SK_IMGUI_STRUCTS_PUBLIC   = 0, // ImGuiIO, ImGuiStyle, ImDrawList and the other imgui.h structs
@@ -476,6 +505,29 @@ typedef struct SK_PlugInAPI {
   bool     (SK_PLUGIN_CALL *get_audio_device)    (const wchar_t* id, SK_AudioDevice* out, uint32_t cb);
   // The device's own volume, 0 to 1, as in Windows' settings; it stays that way after the game
   bool     (SK_PLUGIN_CALL *set_audio_volume)    (const wchar_t* id, float volume, bool muted);
+
+  // 1.2: shaders, key bindings, displays and the cursor
+
+  // The number Special K names a shader by (the CRC32C of its bytecode, as in its shader tools and in
+  //   SK_CBufferOverride); 0 for one it does not know
+  uint32_t (SK_PLUGIN_CALL *d3d11_shader_crc32c)  (ID3D11DeviceChild* shader);
+  // A shader's bytecode as the game created it: returns its size in bytes, and copies it to out if
+  //   it fits in cb.  0 when Special K did not keep it.  Not meant for every draw
+  uint32_t (SK_PLUGIN_CALL *d3d11_shader_bytecode)(ID3D11DeviceChild* shader, void* out, uint32_t cb);
+  // Like keybind_dialog, for bindings a plug-in reads by the state of their key: flags are
+  //   SK_KEYBIND_*.  keybind_parse and keybind_update know what it binds.
+  //   Open it with ImGui::OpenPopup (kb->bind_name).  True when the binding has changed
+  bool     (SK_PLUGIN_CALL *keybind_prompt)       (SK_KeybindPOD* kb, uint32_t flags);
+  // The displays of the graphics card the game runs on, up to count of them, each cb bytes apart
+  //   (sizeof (SK_DisplayInfo)); returns how many there are.  SK_PLUGIN_CB_DISPLAYS_CHANGED comes when
+  //   one of them or the game's display is another one or has changed, and half a second after Windows
+  //   last told of a change, even if none of this is different (its list of modes may be)
+  uint32_t (SK_PLUGIN_CALL *get_displays)         (SK_DisplayInfo* out, uint32_t count, uint32_t cb);
+  // Keeps the cursor inside the game's picture (true) until owner lets it go again (false), or unloads.
+  //   Not while Special K's control panel is open, the window is moved or not in front, or the user has
+  //   set the cursor to be confined or not, or the mouse to stay out of the game; then the game's own
+  //   choice is back.  Cheap to repeat
+  void     (SK_PLUGIN_CALL *confine_cursor)       (HMODULE owner, bool confine);
 } SK_PlugInAPI;
 
 // Exported by SpecialK64.dll / SpecialK32.dll; NULL when major differs or min_minor is too new
