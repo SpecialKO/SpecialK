@@ -1,4 +1,11 @@
-﻿26.12.28.1
+﻿26.12.28.2
+==========
+ + Added Unreal Engine Crash Reporter bypass to allow SK to handle crashes even
+     if they happen on threads that Unreal created.
+ + Fixed invalid noexcept on SK_SleepEx and SK_DelayExecution, since both can
+     run APC callbacks containing game code which may throw exceptions.
+
+26.12.28.1
 ==========
  + Prevent ReShade from deadlocking on SK's Input Latency Marker submission
      while it holds _input_mutex and SK is trying to submit a marker to Reflex
