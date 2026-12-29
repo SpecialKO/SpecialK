@@ -1,4 +1,9 @@
-﻿26.12.29.1
+﻿26.12.29.2
+==========
+ + Trimmed about 10 KiB from each instance of SK_HID_DeviceFile that was
+     unnecessarily allocated for DeviceIoControl strings longer than HID spec.
+
+26.12.29.1
 ==========
  + Ensure that SendMessageTimeout (...) is called rather than invoking a game's
      window procedure directly when sending WM_SETCURSOR if the calling thread
