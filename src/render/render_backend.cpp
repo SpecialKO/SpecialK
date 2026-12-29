@@ -1992,9 +1992,10 @@ SK_VK_CreateInstance (
 
         if (! SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
         {
-          config.utility.save_async   (    );
-          SK_NvAPI_EnableVulkanBridge (TRUE);
-          SK_RestartGame              (    );
+          config.utility.save_async ();
+
+          if (SK_NvAPI_EnableVulkanBridge (TRUE))
+              SK_RestartGame              (    );
         }
       }
 
