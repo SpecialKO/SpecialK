@@ -19,7 +19,7 @@ This folder holds what a plug-in is built with. Special K's side lives in
 | `tools/skplugin.ps1` | Signing keys, signed `.skplugin` packages, `version.ini` lines |
 | `tools/imgui_gen.ps1` | Regenerates the ImGui files above from Special K's ImGui headers |
 
-Plug-in API version: **1.2** (`SK_PLUGIN_API_MAJOR` / `SK_PLUGIN_API_MINOR`).
+Plug-in API version: **1.3** (`SK_PLUGIN_API_MAJOR` / `SK_PLUGIN_API_MINOR`).
 
 
 ## Quick start: the sample
@@ -193,8 +193,17 @@ vtable and on Special K's wrapped device context.
   rate, brightness, names.
 - **Cursor (1.2):** `confine_cursor` keeps the cursor in the game's picture for as
   long as the plug-in needs it, and leaves the game's own setting in place otherwise.
+- **Notifications (1.3):** `notify` and `dismiss_notification`: Special K's own, from
+  any thread. The user can set for each how long it shows, or turn it off.
+- **Code search (1.3):** `find_code` finds byte patterns in the game's exe or any other
+  module, and tells how many places match. The places are kept in `CodeSearch.txt` in
+  the game's profile, for one build of the module, so later starts do not search.
+- **Code patches (1.3):** `patch_code` writes over code, and Special K puts the old
+  bytes back when the plug-in unloads or reloads. `keep_code` does the same for code a
+  plug-in writes itself, `restore_code` puts it back at once. Two plug-ins can patch
+  the same place: when one goes, the other's patch stays.
 
-Fields marked 1.1 or 1.2 are missing from an older Special K. Check for them with
+Fields marked 1.1, 1.2 or 1.3 are missing from an older Special K. Check for them with
 `SK_PLUGIN_API_HAS`, or set `min_minor` when the plug-in is no use without them. Registering a callback type Special K does not know returns NULL.
 
 Register and unregister at any time. Every cookie a registration returns goes

@@ -38,8 +38,9 @@ bool SK_PlugInAPI_InitModule     (HMODULE hModule, uint32_t flags);
 // Calls SKPlugIn_ShutdownEx (or SKPlugIn_Shutdown) and removes everything the
 //   module registered
 void SK_PlugInAPI_ShutdownModule (HMODULE hModule, SK_UnloadReason reason);
-// Removes every callback, hook, listener, console command and variable owned by hModule
-void SK_PlugInAPI_ReleaseOwner   (HMODULE hModule);
+// Removes every callback, hook, listener, console command and variable owned by hModule; restore_code:
+//   what it patched goes back, too
+void SK_PlugInAPI_ReleaseOwner   (HMODULE hModule, bool restore_code);
 
 // Called from Special K at the matching points
 void SK_PlugInAPI_EndFrame         (void);

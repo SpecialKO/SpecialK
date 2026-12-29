@@ -28,6 +28,7 @@
 #include <SpecialK/stdafx.h>
 #include <SpecialK/plugin/plugin_api.h>
 #include <SpecialK/plugin/plugin_manager.h>
+#include <SpecialK/plugin/code_search.h>
 #include <SpecialK/render/screenshot.h>
 #include <SpecialK/render/d3d11/d3d11_core.h>
 #include <SpecialK/render/d3d11/d3d11_state_tracker.h>
@@ -246,6 +247,8 @@ namespace
 
   void __stdcall exit_game_adapter (void)
   {
+    SK_CodeSearch_Save ();
+
     for_each_callback (SK_PLUGIN_CB_EXIT_GAME, [](const listener_s& l) {
       reinterpret_cast <SK_PlugInCB_Frame_pfn> (l.fn) ();
     });
@@ -1288,6 +1291,360 @@ namespace
     reg.cursor_confined.store (! owners.empty ());
   }
 
+  //////////////////////////////////////////////////////////////////////////
+  // Notifications
+  //////////////////////////////////////////////////////////////////////////
+
+  // The plug-ins' names, from their init on: to ask the manager for one takes its lock, and that is held
+  //   while a plug-in shuts down, maybe waiting for a thread of its own that is in notify
+  struct owner_names_s {
+    std::mutex                      lock;
+    std::map <HMODULE, std::string> names;
+  };
+
+  owner_names_s& owner_names (void)
+  {
+    static owner_names_s* names = new owner_names_s (); // never freed, like the registry
+    return *names;
+  }
+
+  std::string module_name (HMODULE hModule)
+  {
+    const std::wstring name = SK_GetModuleName (hModule);
+
+    return
+      SK_WideCharToUTF8 (name.substr (0, name.find_last_of (L'.')));
+  }
+
+  void remember_name (HMODULE hModule)
+  {
+    std::wstring name;
+
+    const bool managed =
+      SK_PlugInManager_GetName (hModule, name);
+
+    auto& known = owner_names ();
+
+    std::scoped_lock lock (known.lock);
+
+    known.names [hModule] =
+      managed ? SK_WideCharToUTF8 (name) : module_name (hModule);
+  }
+
+  // The plug-in's name goes before its own, so two plug-ins' never clash
+  std::string notification_id (HMODULE owner, const char* id)
+  {
+    auto& known = owner_names ();
+
+    std::scoped_lock lock (known.lock);
+
+    const auto it =
+      known.names.find (owner);
+
+    return
+      "PlugIn." + (it != known.names.cend () ? it->second : module_name (owner)) + "." + id;
+  }
+
+  bool SK_PLUGIN_CALL api_notify (HMODULE owner, const SK_Notification* n)
+  {
+    if (n == nullptr || n->size < sizeof (SK_Notification) || (n->title == nullptr && n->text == nullptr))
+      return false;
+
+    const auto type =
+      n->type == SK_NOTIFY_SUCCESS ? SK_ImGui_Toast::Success :
+      n->type == SK_NOTIFY_WARNING ? SK_ImGui_Toast::Warning :
+      n->type == SK_NOTIFY_ERROR   ? SK_ImGui_Toast::Error   : SK_ImGui_Toast::Info;
+
+    const bool has_id =
+      n->id != nullptr && *n->id != '\0';
+
+    const std::string id =
+      has_id ? notification_id (owner, n->id) : std::string ();
+
+    DWORD flags =
+      SK_ImGui_Toast::UseDuration | SK_ImGui_Toast::ShowCaption | SK_ImGui_Toast::ShowTitle;
+
+    if (has_id && (n->flags & SK_NOTIFY_ONCE)   != 0) flags |= SK_ImGui_Toast::ShowOnce;
+    if (has_id && (n->flags & SK_NOTIFY_NEWEST) != 0) flags |= SK_ImGui_Toast::ShowNewest;
+
+    // (One that stays has no duration for the user to set)
+    const bool stay =
+      has_id && (n->flags & SK_NOTIFY_STAY) != 0;
+
+    if (stay)
+      flags |= SK_ImGui_Toast::DoNotSaveINI;
+
+    return
+      SK_ImGui_CreateNotification ( has_id ? id.c_str () : nullptr, type, n->text, n->title,
+                                      stay ? INFINITE : n->duration_ms, flags );
+  }
+
+  uint32_t SK_PLUGIN_CALL api_dismiss_notification (HMODULE owner, const char* id)
+  {
+    if (id == nullptr || *id == '\0')
+      return 0;
+
+    return static_cast <uint32_t> (
+      SK_ImGui_DismissNotification (notification_id (owner, id).c_str ())
+    );
+  }
+
+  //////////////////////////////////////////////////////////////////////////
+  // Code search and patches
+  //////////////////////////////////////////////////////////////////////////
+
+  // An init runs under the loader lock on this thread: no other thread may be waited for
+  thread_local bool under_loader_lock = false;
+
+  uint32_t SK_PLUGIN_CALL api_find_code (const SK_CodeSearch* search, void** out, uint32_t count)
+  {
+    return
+      SK_CodeSearch_Find (search, out, count, ! under_loader_lock);
+  }
+
+  // What was in a place before a plug-in changed it, in the order the changes were made.  Those of
+  //   different plug-ins can overlap: each has what it found there
+  struct kept_code_s {
+    HMODULE               owner = nullptr;
+    uint8_t*              addr  = nullptr;
+    std::vector <uint8_t> bytes;
+
+    uint8_t* end    (void)             const { return addr + bytes.size ();   }
+    bool     covers (const uint8_t* p) const { return p >= addr && p < end (); }
+  };
+
+  struct code_journal_s {
+    std::mutex                lock;
+    std::vector <kept_code_s> kept;
+  };
+
+  code_journal_s& code_journal (void)
+  {
+    static code_journal_s* journal = new code_journal_s (); // never freed, like the registry
+    return *journal;
+  }
+
+  bool copy_bytes (void* to, const void* from, size_t length) noexcept
+  {
+    __try {
+      memcpy (to, from, length);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+      return false;
+    }
+
+    return true;
+  }
+
+  // In one atomic store if it fits in 8 aligned bytes, or 16 on x64, so no thread runs half of it
+  bool store_bytes (uint8_t* addr, const uint8_t* bytes, size_t length) noexcept
+  {
+    const auto at = reinterpret_cast <uintptr_t> (addr);
+
+    __try
+    {
+      if ((at & 7) + length <= 8)
+      {
+        auto* whole = reinterpret_cast <volatile LONG64 *> (at & ~uintptr_t { 7 });
+
+        for (;;)
+        {
+          LONG64 was = *whole,
+                 now =  was;
+
+          memcpy (reinterpret_cast <uint8_t *> (&now) + (at & 7), bytes, length);
+
+          if (InterlockedCompareExchange64 (whole, now, was) == was)
+            return true;
+        }
+      }
+
+#ifdef _M_AMD64
+      if ((at & 15) + length <= 16)
+      {
+        auto* whole = reinterpret_cast <volatile LONG64 *> (at & ~uintptr_t { 15 });
+
+        for (;;)
+        {
+          LONG64 was [2] = { whole [0], whole [1] },
+                 now [2] = { was   [0], was   [1] };
+
+          memcpy (reinterpret_cast <uint8_t *> (now) + (at & 15), bytes, length);
+
+          if (_InterlockedCompareExchange128 (whole, now [1], now [0], was) != 0)
+            return true;
+        }
+      }
+#endif
+
+      memcpy (addr, bytes, length);
+    }
+
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+      return false;
+    }
+
+    return true;
+  }
+
+  bool write_code (uint8_t* addr, const uint8_t* bytes, size_t length)
+  {
+    DWORD dwProtect = 0;
+
+    if (! VirtualProtect (addr, length, PAGE_EXECUTE_READWRITE, &dwProtect))
+      return false;
+
+    const bool written =
+      store_bytes (addr, bytes, length);
+
+    VirtualProtect        (addr, length, dwProtect, &dwProtect);
+    FlushInstructionCache (GetCurrentProcess (), addr, length);
+
+    return written;
+  }
+
+  // Keeps the bytes of the range, except those that this owner was the last to change; call with
+  //   the lock held
+  bool keep_bytes (code_journal_s& journal, HMODULE owner, uint8_t* addr, size_t length)
+  {
+    std::vector <uint8_t> now (length);
+
+    if (! copy_bytes (now.data (), addr, length))
+      return false;
+
+    bool more = false; // the last one kept goes on
+
+    for (size_t i = 0; i < length; ++i)
+    {
+      const auto last =
+        std::find_if ( journal.kept.crbegin (), journal.kept.crend (),
+          [&](const kept_code_s& k) { return k.covers (addr + i); } );
+
+      const bool known =
+        last != journal.kept.crend () && last->owner == owner;
+
+      if (! known)
+      {
+        if (! more)
+          journal.kept.push_back ({ owner, addr + i, { } });
+
+        journal.kept.back ().bytes.push_back (now [i]);
+      }
+
+      more = ! known;
+    }
+
+    return true;
+  }
+
+  // Puts back what owner changed in [from, to); call with the lock held
+  uint32_t restore_bytes (code_journal_s& journal, HMODULE owner, const uint8_t* from, const uint8_t* to)
+  {
+    uint32_t places = 0;
+
+    for (size_t n = journal.kept.size (); n-- > 0;)
+    {
+      if ( journal.kept [n].owner != owner || journal.kept [n].end () <= from ||
+                                              journal.kept [n].addr   >= to )
+        continue;
+
+      const kept_code_s  kept  = std::move (journal.kept [n]);
+      const size_t       first = kept.addr   < from ? static_cast <size_t> (from - kept.addr) : 0,
+                         last  = kept.end () > to   ? static_cast <size_t> (to   - kept.addr)
+                                                    : kept.bytes.size ();
+      std::vector <bool> write (kept.bytes.size (), false);
+
+      // A byte that was changed again since is not ours to write: the one who did gets what was here before
+      for (size_t i = first; i < last; ++i)
+      {
+        write [i] = true;
+
+        for (size_t later = n + 1; later < journal.kept.size (); ++later)
+        {
+          auto& k = journal.kept [later];
+
+          if (k.covers (kept.addr + i))
+          {
+            k.bytes [static_cast <size_t> (kept.addr + i - k.addr)] = kept.bytes [i];
+
+            write [i] = false;
+            break;
+          }
+        }
+      }
+
+      for (size_t i = first; i < last;)
+      {
+        size_t next = i;
+
+        while (next < last && write [next] == write [i])
+               ++next;
+
+        if (write [i])
+          write_code (kept.addr + i, kept.bytes.data () + i, next - i);
+
+        i = next;
+      }
+
+      ++places;
+
+      // What is outside of the range stays kept
+      const auto at =
+        journal.kept.erase (journal.kept.begin () + static_cast <ptrdiff_t> (n));
+
+      std::vector <kept_code_s> rest;
+
+      if (first > 0)
+        rest.push_back ({ owner, kept.addr,        { kept.bytes.begin (), kept.bytes.begin () + static_cast <ptrdiff_t> (first) } });
+      if (last < kept.bytes.size ())
+        rest.push_back ({ owner, kept.addr + last, { kept.bytes.begin () + static_cast <ptrdiff_t> (last), kept.bytes.end () } });
+
+      journal.kept.insert (at, rest.begin (), rest.end ());
+    }
+
+    return places;
+  }
+
+  bool SK_PLUGIN_CALL api_keep_code (HMODULE owner, void* addr, uint32_t length)
+  {
+    if (addr == nullptr || length == 0)
+      return false;
+
+    auto& journal = code_journal ();
+
+    std::scoped_lock lock (journal.lock);
+
+    return
+      keep_bytes (journal, owner, static_cast <uint8_t *> (addr), length);
+  }
+
+  bool SK_PLUGIN_CALL api_patch_code (HMODULE owner, void* addr, const void* bytes, uint32_t length)
+  {
+    if (addr == nullptr || bytes == nullptr || length == 0)
+      return false;
+
+    auto& journal = code_journal ();
+
+    std::scoped_lock lock (journal.lock);
+
+    return
+      keep_bytes (journal, owner, static_cast <uint8_t *> (addr), length) &&
+      write_code (static_cast <uint8_t *> (addr), static_cast <const uint8_t *> (bytes), length);
+  }
+
+  uint32_t SK_PLUGIN_CALL api_restore_code (HMODULE owner, void* addr, uint32_t length)
+  {
+    auto& journal = code_journal ();
+
+    std::scoped_lock lock (journal.lock);
+
+    const auto* from = static_cast <const uint8_t *> (addr);
+
+    return
+      from == nullptr ? restore_bytes (journal, owner, nullptr, reinterpret_cast <const uint8_t *> (UINTPTR_MAX))
+                      : restore_bytes (journal, owner, from,    from + length);
+  }
+
   const SK_PlugInAPI* the_api (void)
   {
     static const SK_PlugInAPI api = []
@@ -1344,6 +1701,12 @@ namespace
       a.keybind_prompt                = api_keybind_prompt;
       a.get_displays                  = api_get_displays;
       a.confine_cursor                = api_confine_cursor;
+      a.notify                        = api_notify;
+      a.dismiss_notification          = api_dismiss_notification;
+      a.find_code                     = api_find_code;
+      a.patch_code                    = api_patch_code;
+      a.keep_code                     = api_keep_code;
+      a.restore_code                  = api_restore_code;
 
       return a;
     }();
@@ -1378,7 +1741,7 @@ SKX_GetPlugInAPI (uint32_t major, uint32_t min_minor)
 //////////////////////////////////////////////////////////////////////////////
 
 void
-SK_PlugInAPI_ReleaseOwner (HMODULE hModule)
+SK_PlugInAPI_ReleaseOwner (HMODULE hModule, bool restore_code)
 {
   if (hModule == nullptr)
     return;
@@ -1426,12 +1789,16 @@ SK_PlugInAPI_ReleaseOwner (HMODULE hModule)
     SK_RemoveHook  (h.target);
   }
 
-  if (! removed.empty () || ! hooks.empty ())
+  // After the hooks: one can be on a function that was patched before
+  const uint32_t patches =
+    restore_code ? api_restore_code (hModule, nullptr, 0) : 0;
+
+  if (! removed.empty () || ! hooks.empty () || patches != 0)
   {
     SK_LOGs0 ( __SK_SUBSYSTEM__,
-               L"Removed %zu registration(s) and %zu hook(s) left by %ws",
+               L"Removed %zu registration(s) and %zu hook(s) left by %ws, and undid %u code patch(es)",
                  removed.size (), hooks.size (),
-                   SK_GetModuleName (hModule).c_str () );
+                   SK_GetModuleName (hModule).c_str (), patches );
   }
 }
 
@@ -1470,8 +1837,21 @@ SK_PlugInAPI_InitModule (HMODULE hModule, uint32_t flags)
     }
   };
 
+  remember_name (hModule);
+
+  // The code is no longer as the game brought it: the one before, or another plug-in, patched it
+  if ((flags & (SK_PLUGIN_INIT_RELOAD | SK_PLUGIN_INIT_LATE)) != 0)
+    SK_CodeSearch_CodeHasChanged ();
+
+  under_loader_lock =
+    (flags & SK_PLUGIN_INIT_LOADER_LOCK) != 0;
+
   const BOOL ok =
     init_call::run (SKPlugIn_InitEx, SKPlugIn_Init, the_api (), flags);
+
+  under_loader_lock = false;
+
+  SK_CodeSearch_Save ();
 
   if (! ok)
   {
@@ -1529,7 +1909,7 @@ SK_PlugInAPI_ShutdownModule (HMODULE hModule, SK_UnloadReason reason)
                  SK_GetModuleName (hModule).c_str () );
   }
 
-  SK_PlugInAPI_ReleaseOwner (hModule);
+  SK_PlugInAPI_ReleaseOwner (hModule, reason != SK_UNLOAD_EXIT);
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -1559,6 +1939,25 @@ SK_PlugInAPI_EndFrame (void)
       });
     }
   };
+
+  // What plug-ins have looked for after their init
+  if (SK_CodeSearch_WantsSave ())
+  {
+    static std::atomic_flag saving = ATOMIC_FLAG_INIT;
+
+    if (! saving.test_and_set ())
+    {
+      SK_Thread_Create ([](LPVOID) -> DWORD
+      {
+        SK_CodeSearch_Save ();
+        saving.clear       ();
+
+        SK_Thread_CloseSelf ();
+
+        return 0;
+      });
+    }
+  }
 
   _Notify (SK_PLUGIN_CB_CONTROLLERS_CHANGED, controllers_changed);
   _Notify (SK_PLUGIN_CB_DISPLAYS_CHANGED,    displays_changed);

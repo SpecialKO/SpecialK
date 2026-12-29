@@ -66,7 +66,7 @@
 struct _XINPUT_STATE;
 
 #define SK_PLUGIN_API_MAJOR 1 // breaking change
-#define SK_PLUGIN_API_MINOR 2 // fields appended
+#define SK_PLUGIN_API_MINOR 3 // fields appended
 
 #define SK_PLUGIN_CALL __cdecl
 
@@ -408,6 +408,49 @@ typedef struct SK_DisplayInfo {
   wchar_t  name   [64];      // its own name
 } SK_DisplayInfo;
 
+//////////////////////////////////////////////////////////////////////////////
+// Notifications (1.3)
+//////////////////////////////////////////////////////////////////////////////
+
+typedef enum SK_NotificationType {
+  SK_NOTIFY_SUCCESS = 0,
+  SK_NOTIFY_WARNING = 1,
+  SK_NOTIFY_ERROR   = 2,
+  SK_NOTIFY_INFO    = 3
+} SK_NotificationType;
+
+#define SK_NOTIFY_ONCE   0x1u // not again in this run of the game
+#define SK_NOTIFY_NEWEST 0x2u // takes the place of an earlier one with this id
+#define SK_NOTIFY_STAY   0x4u // until dismiss_notification; duration_ms does not matter
+
+typedef struct SK_Notification {
+  uint32_t    size;         // sizeof (SK_Notification)
+  uint32_t    type;         // SK_NotificationType
+  uint32_t    flags;        // SK_NOTIFY_*
+  uint32_t    duration_ms;
+  const char* id;           // the plug-in's own name for it.  The user's settings for it (how long, not at
+                            //   all, only once) are kept under that; NULL: none, and none of the flags work
+  const char* title;        // UTF-8, as are the others; either may be NULL
+  const char* text;
+} SK_Notification;
+
+//////////////////////////////////////////////////////////////////////////////
+// Code search (1.3)
+//////////////////////////////////////////////////////////////////////////////
+
+#define SK_SEARCH_WHOLE_IMAGE 0x1u // all of the module's sections (for text and data), not only its code
+#define SK_SEARCH_KEEP_NONE   0x2u // that there is no match is also kept for the next starts: only for a
+                                   //   search made before anything patches the code
+
+typedef struct SK_CodeSearch {
+  uint32_t       size;      // sizeof (SK_CodeSearch)
+  uint32_t       flags;     // SK_SEARCH_*
+  HMODULE        module;    // NULL: the game's exe
+  const uint8_t* bytes;
+  const uint8_t* mask;      // 0: any byte matches there; NULL: all count.  The first byte has to count
+  uint32_t       length;    // of bytes, and of mask; at most 4096
+} SK_CodeSearch;
+
 typedef enum SK_ImGuiStructGroup {
   SK_IMGUI_STRUCTS_PUBLIC   = 0, // ImGuiIO, ImGuiStyle, ImDrawList and the other imgui.h structs
   SK_IMGUI_STRUCTS_INTERNAL = 1  // ImGuiContext, ImGuiWindow and the other imgui_internal.h structs
@@ -528,6 +571,29 @@ typedef struct SK_PlugInAPI {
   //   set the cursor to be confined or not, or the mouse to stay out of the game; then the game's own
   //   choice is back.  Cheap to repeat
   void     (SK_PLUGIN_CALL *confine_cursor)       (HMODULE owner, bool confine);
+
+  // 1.3: notifications, code search and code patches
+
+  // Shows one of Special K's notifications, from any thread.  False when it is not shown (one with
+  //   SK_NOTIFY_ONCE that was there already); the user can turn each of them off
+  bool     (SK_PLUGIN_CALL *notify)               (HMODULE owner, const SK_Notification* notification);
+  // Takes down those with this id; returns how many there were
+  uint32_t (SK_PLUGIN_CALL *dismiss_notification) (HMODULE owner, const char* id);
+  // Every place where a pattern matches, lowest address first: up to count of them go to out (may be
+  //   NULL); returns how many there are, so 1 means that it is unique.  Matches are kept, also for the
+  //   next starts of this build of the game, so asking again is cheap.  Search before you patch:
+  //   code that has been changed is not found
+  uint32_t (SK_PLUGIN_CALL *find_code)            (const SK_CodeSearch* search, void** out, uint32_t count);
+  // Writes over code (or read-only data).  Special K keeps the bytes that were there, and puts them back
+  //   when owner is unloaded or reloaded (not when the game exits).  At most 8 bytes within 8 aligned
+  //   ones, or 16 within 16 (x64), change at once; of anything longer, a thread that runs through it
+  //   meanwhile can see a part
+  bool     (SK_PLUGIN_CALL *patch_code)           (HMODULE owner, void* addr, const void* bytes, uint32_t length);
+  // For code a plug-in changes itself: only keeps the bytes that are there now, to be put back likewise
+  bool     (SK_PLUGIN_CALL *keep_code)            (HMODULE owner, void* addr, uint32_t length);
+  // Puts back what owner changed in this range now, or all of it (addr NULL).  Bytes that another
+  //   plug-in has changed since stay as they are until it goes.  Returns the number of places
+  uint32_t (SK_PLUGIN_CALL *restore_code)         (HMODULE owner, void* addr, uint32_t length);
 } SK_PlugInAPI;
 
 // Exported by SpecialK64.dll / SpecialK32.dll; NULL when major differs or min_minor is too new

@@ -1568,6 +1568,28 @@ SK_PlugInManager_GetFolder (HMODULE hModule, std::wstring& folder)
 }
 
 bool
+SK_PlugInManager_GetName (HMODULE hModule, std::wstring& name)
+{
+  if (hModule == nullptr)
+    return false;
+
+  auto& m = manager ();
+
+  std::scoped_lock lock (m.lock);
+
+  for (const auto& p : m.plugins)
+  {
+    if (p.hModule == hModule)
+    {
+      name = p.name;
+      return true;
+    }
+  }
+
+  return false;
+}
+
+bool
 SK_PlugInManager_ValidName (const std::wstring& name)
 {
   return valid_name (name);

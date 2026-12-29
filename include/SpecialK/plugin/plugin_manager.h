@@ -171,6 +171,8 @@ void SK_PlugInManager_SetDevFolders (const std::vector <std::wstring>& folders);
 bool SK_PlugInManager_HasDLL      (const wchar_t* wszFileName);
 // The install folder (holding plugin.json) of the loaded plug-in that is hModule
 bool SK_PlugInManager_GetFolder   (HMODULE hModule, std::wstring& folder);
+// Its name, as in plugin.json; false for one that came through an [Import.*] entry
+bool SK_PlugInManager_GetName     (HMODULE hModule, std::wstring& name);
 
 // Plug-in names become INI sections and folder names: letters, digits, _ - . only
 bool SK_PlugInManager_ValidName   (const std::wstring& name);
