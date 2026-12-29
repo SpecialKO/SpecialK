@@ -739,15 +739,8 @@ namespace
       case SK_PATH_PLUGIN:
       {
         // The calling plug-in: the module its return address is in
-        HMODULE hCaller = nullptr;
-
-        if ( GetModuleHandleExW ( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                    reinterpret_cast <LPCWSTR> (_ReturnAddress ()), &hCaller ) &&
-             SK_PlugInManager_GetFolder (hCaller, folder) )
-        {
+        if (SK_PlugInManager_GetFolder (SK_GetModuleFromAddr (_ReturnAddress ()), folder))
           path = folder.c_str ();
-        }
       } break;
       case SK_PATH_CONFIG:    path = SK_GetConfigPath   ();          break;
       case SK_PATH_HOST:      path = SK_GetHostPath     ();          break;
@@ -1198,7 +1191,7 @@ namespace
   }
 
   // When Windows last told the game's window of a change
-  std::atomic <ULONGLONG> display_message = 0;
+  std::atomic <DWORD> display_message = 0;
 
   // Called each frame, while a plug-in wants to know
   bool displays_changed (void)
@@ -1206,13 +1199,13 @@ namespace
     // Windows sends several messages while the desktop settles, and the answers it gives right
     //   after them can still be the old ones: Special K asks again at these times (ms) after the
     //     last.  Not more often, it can take a few frames' time
-    static constexpr ULONGLONG ask_after [] = { 500, 2500 };
+    static constexpr DWORD ask_after [] = { 500, 2500 };
 
-    static ULONGLONG message = 0;
-    static size_t    asked   = std::size (ask_after);
-    static bool      settled = false;
-    static uint32_t  last_state;
-    static bool      known   = false;
+    static DWORD    message = 0;
+    static size_t   asked   = std::size (ask_after);
+    static bool     settled = false;
+    static uint32_t last_state;
+    static bool     known   = false;
 
     SK_RenderBackend& rb =
       SK_GetCurrentRenderBackend ();
@@ -1221,13 +1214,13 @@ namespace
     const bool tell =
       std::exchange (settled, false);
 
-    const ULONGLONG newest =
+    const DWORD newest =
       display_message.load ();
 
     if (std::exchange (message, newest) != newest)
       asked = 0;
 
-    if (asked < std::size (ask_after) && GetTickCount64 () - message >= ask_after [asked])
+    if (asked < std::size (ask_after) && SK_timeGetTime () - message >= ask_after [asked])
     {
       rb.queueUpdateOutputs ();
 
@@ -1970,7 +1963,7 @@ SK_PlugInAPI_EndFrame (void)
 void
 SK_PlugInAPI_DisplayChange (void) noexcept
 {
-  display_message.store (GetTickCount64 ());
+  display_message.store (SK_timeGetTime ());
 }
 
 bool

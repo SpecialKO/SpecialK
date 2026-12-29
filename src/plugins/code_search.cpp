@@ -173,7 +173,7 @@ struct cache_s
   std::vector <std::unique_ptr <module_s>>
                                           unloaded;        // Kept: another thread may be searching one
   std::map <std::string, saved_s>         saved;
-  ULONGLONG                               changed  = 0;    // When something was last added
+  DWORD                                   changed  = 0;    // When something was last added
 
   // This start
   uint32_t                                hits     = 0,
@@ -187,13 +187,6 @@ Cache (void)
 {
   static cache_s* cache = new cache_s (); // Never freed: plug-ins may search during teardown
   return         *cache;
-}
-
-double
-MillisecondsSince (const LARGE_INTEGER& start)
-{
-  return 1000.0 * static_cast <double> (SK_QueryPerf ().QuadPart - start.QuadPart) /
-                  static_cast <double> (SK_PerfFreq);
 }
 
 // Runs fn; false if it raised an exception.  A protection may take a page away at any time.
@@ -218,20 +211,20 @@ Guarded (Fn&& fn) noexcept
 void
 AddReadable (ranges_t& ranges, uint8_t* begin, uint8_t* end)
 {
-  static constexpr DWORD _Unreadable =
-    PAGE_NOACCESS | PAGE_GUARD;
-
   for ( uint8_t* at = begin ; at < end ; )
   {
     MEMORY_BASIC_INFORMATION minfo = { };
 
-    if (VirtualQuery (at, &minfo, sizeof (minfo)) == 0)
+    const bool readable =
+      SK_ValidatePointer (at, true, &minfo);
+
+    if (minfo.RegionSize == 0)
       break;
 
     uint8_t* next =
       std::min (end, static_cast <uint8_t *> (minfo.BaseAddress) + minfo.RegionSize);
 
-    if (minfo.State == MEM_COMMIT && minfo.Protect != 0 && (minfo.Protect & _Unreadable) == 0)
+    if (readable)
     {
       if ((! ranges.empty ()) && ranges.back ().second == at)
            ranges.back ().second = next;
@@ -285,14 +278,13 @@ ReadModule (HMODULE hModule, module_s& module)
         AddReadable (module.code, begin, end);
     }
 
-    wchar_t wszPath [MAX_PATH + 2] = { };
-    GetModuleFileNameW (hModule, wszPath, MAX_PATH);
+    std::wstring name =
+      SK_GetModuleName (hModule);
+
+    _wcslwr_s (name.data (), name.size () + 1);
 
     module.name =
-      SK_WideCharToUTF8 (PathFindFileNameW (wszPath));
-
-    for (auto& c : module.name)
-      c = static_cast <char> (tolower (static_cast <unsigned char> (c)));
+      SK_WideCharToUTF8 (name);
   });
 }
 
@@ -403,11 +395,8 @@ ScanMany (const module_s& module, const std::vector <const key_t*>& keys, const 
     std::vector <std::pair <uint32_t, uint32_t>> hits; // Pattern, match
   };
 
-  SYSTEM_INFO          si = { };
-  GetSystemInfo      (&si);
-
   const size_t ways =
-    std::clamp <size_t> (si.dwNumberOfProcessors, 1, 8);
+    std::clamp <size_t> (config.priority.available_cpu_cores, 1, 8);
 
   std::vector <piece_s> pieces;
 
@@ -788,11 +777,12 @@ FindModule (cache_s& cache, HMODULE hModule, bool threads)
         }
       }
 
-      const double ms = MillisecondsSince (start);
+      const double ms =
+        SK_DeltaPerfMS (start.QuadPart, 1);
 
       cache.scan_ms += ms;
       cache.dirty    = true;
-      cache.changed  = GetTickCount64 ();
+      cache.changed  = SK_timeGetTime ();
 
       SK_LOGi0 ( L"%hs: another build, %zu pattern(s) looked for in one pass in %.1f ms",
                    module.name.c_str (), saved.entries.size (), ms );
@@ -890,7 +880,8 @@ SK_CodeSearch_Find (const SK_CodeSearch* search, void** out, uint32_t count, boo
     if (! Guarded ([&] { rvas = ScanOne (*module, key); }))
       rvas.clear ();
 
-    const double ms = MillisecondsSince (start);
+    const double ms =
+      SK_DeltaPerfMS (start.QuadPart, 1);
 
     AcquireSRWLockExclusive (&cache.lock);
 
@@ -906,7 +897,7 @@ SK_CodeSearch_Find (const SK_CodeSearch* search, void** out, uint32_t count, boo
       entry.checked = true;
 
       cache.dirty   = true;
-      cache.changed = GetTickCount64 ();
+      cache.changed = SK_timeGetTime ();
     }
 
     else
@@ -966,7 +957,7 @@ SK_CodeSearch_WantsSave (void)
     return false;
 
   const bool wants =
-    cache.dirty && cache.reliable && GetTickCount64 () - cache.changed > 3000;
+    cache.dirty && cache.reliable && SK_timeGetTime () - cache.changed > 3000;
 
   ReleaseSRWLockShared (&cache.lock);
 
@@ -988,7 +979,7 @@ SK_CodeSearch_Save (void)
 
   cache.dirty = false;
 
-  SK_LOGi0 ( L"%u pattern(s) kept, %u looked for, %u looked for again; %.1f ms searching so far",
+  SK_LOGi0 ( L"%u search(es) answered from the list, %u new, %u looked for again; %.1f ms searching so far",
                cache.hits, cache.misses, cache.rescans, cache.scan_ms );
 
   std::string text = file_heading;

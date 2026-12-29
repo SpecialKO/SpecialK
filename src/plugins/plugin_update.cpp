@@ -63,34 +63,6 @@ namespace
   // Strings
   ///////////////////////////////////////////////////////////////////////////
 
-  std::wstring widen (const std::string& s)
-  {
-    if (s.empty ())
-      return L"";
-
-    const int len =
-      MultiByteToWideChar (CP_UTF8, 0, s.data (), static_cast <int> (s.size ()), nullptr, 0);
-
-    std::wstring out (len, L'\0');
-    MultiByteToWideChar (CP_UTF8, 0, s.data (), static_cast <int> (s.size ()), out.data (), len);
-
-    return out;
-  }
-
-  std::string narrow (const std::wstring& s)
-  {
-    if (s.empty ())
-      return "";
-
-    const int len =
-      WideCharToMultiByte (CP_UTF8, 0, s.data (), static_cast <int> (s.size ()), nullptr, 0, nullptr, nullptr);
-
-    std::string out (len, '\0');
-    WideCharToMultiByte (CP_UTF8, 0, s.data (), static_cast <int> (s.size ()), out.data (), len, nullptr, nullptr);
-
-    return out;
-  }
-
   std::string trim (std::string s)
   {
     while (! s.empty () && isspace (static_cast <unsigned char> (s.back  ()))) s.pop_back ();
@@ -346,7 +318,7 @@ namespace
   //   API, and made against the newest SDK that is not newer than this Special K
   bool choose_build (const ini_text_s& ini, const std::string& branch, build_s& out, std::wstring& why)
   {
-    const std::string sk_version = narrow (SK_GetVersionStrW ());
+    const std::string sk_version = SK_WideCharToUTF8 (SK_GetVersionStrW ());
     const std::string prefix     = "Version." + branch;
 
     const std::map <std::string, std::string>* best     = nullptr;
@@ -662,7 +634,7 @@ namespace
     auto str = [] (const nlohmann::json& o, const char* key) -> std::wstring
     {
       const auto it = o.find (key);
-      return (it != o.end () && it->is_string ()) ? widen (it->get <std::string> ()) : L"";
+      return (it != o.end () && it->is_string ()) ? SK_UTF8ToWideChar (it->get <std::string> ()) : L"";
     };
 
     m.name       = str (j, "name");
@@ -719,7 +691,7 @@ namespace
     GetTempPathW (MAX_PATH, wszTemp);
 
     out = fs::path (wszTemp) / LR"(SK\PlugInUnpack)" /
-            SK_FormatStringW (L"%08x%08x", GetCurrentProcessId (), GetTickCount ());
+            SK_FormatStringW (L"%08x%08x", GetCurrentProcessId (), SK_timeGetTime ());
 
     std::error_code ec;
     fs::remove_all         (out, ec);
@@ -748,7 +720,7 @@ namespace
     uint8_t hash [32];
     sha256 (list.data (), list.size (), hash);
 
-    if (! verify (hash, sig, narrow (key)))
+    if (! verify (hash, sig, SK_WideCharToUTF8 (key)))
     {
       why = L"The package's signature does not match its signing key";
       return false;
@@ -777,10 +749,10 @@ namespace
 
       uint8_t file_hash [32];
 
-      if (! sha256_file (dir / widen (file), file_hash) ||
+      if (! sha256_file (dir / SK_UTF8ToWideChar (file), file_hash) ||
           _stricmp (to_hex (file_hash, 32).c_str (), line.substr (0, sp).c_str ()) != 0)
       {
-        why = L"The package's file " + widen (file) + L" does not match files.sha256";
+        why = L"The package's file " + SK_UTF8ToWideChar (file) + L" does not match files.sha256";
         return false;
       }
 
@@ -817,7 +789,7 @@ namespace
 
     if (ec)
     {
-      why = L"Cannot write to " + to.wstring () + L": " + widen (ec.message ());
+      why = L"Cannot write to " + to.wstring () + L": " + SK_UTF8ToWideChar (ec.message ());
       return false;
     }
 
@@ -833,7 +805,7 @@ namespace
                              fs::path& archive, std::wstring& why )
   {
     const http_result_s r =
-      http_get (widen (b.url), L"", L"", 60000);
+      http_get (SK_UTF8ToWideChar (b.url), L"", L"", 60000);
 
     if (r.status != 200)
     {
@@ -850,13 +822,13 @@ namespace
       return false;
     }
 
-    if (! key.empty () && ! verify (hash, b.signature, narrow (key)))
+    if (! key.empty () && ! verify (hash, b.signature, SK_WideCharToUTF8 (key)))
     {
       why = L"The download's signature does not match the plug-in's signing key";
       return false;
     }
 
-    archive = st.dir / L"staging" / widen (b.package + ".7z");
+    archive = st.dir / L"staging" / SK_UTF8ToWideChar (b.package + ".7z");
 
     if (! write_bytes (archive, r.body))
     {
@@ -1001,7 +973,7 @@ namespace
     std::wstring why;
 
     const std::string branch =
-      narrow (st.get (L"Version.Local", L"Branch", L"Latest"));
+      SK_WideCharToUTF8 (st.get (L"Version.Local", L"Branch", L"Latest"));
 
     if (! fetch_manifest (p, st, 15000, ini, why) || ! choose_build (ini, branch, b, why))
       set_status (st, why);
@@ -1023,7 +995,7 @@ namespace
       if (download_and_verify (st, b, key, archive, why))
       {
         st.set (L"Staged", L"Build",    std::to_wstring (b.build));
-        st.set (L"Staged", L"Title",    widen (b.title));
+        st.set (L"Staged", L"Title",    SK_UTF8ToWideChar (b.title));
         st.set (L"Staged", L"Archive",  archive.wstring ());
         st.set (L"Staged", L"Signed",   key.empty () ? L"0" : L"1");
         st.set (L"Staged", L"Folder",   p.folder);
@@ -1036,7 +1008,7 @@ namespace
 
         if (now)
         {
-          set_status (st, L"Downloaded " + widen (b.title) + L"; installing while the game runs");
+          set_status (st, L"Downloaded " + SK_UTF8ToWideChar (b.title) + L"; installing while the game runs");
 
           std::scoped_lock lock (live ().lock);
           live ().live_updates.push_back (p.folder);
@@ -1044,11 +1016,11 @@ namespace
 
         else
         {
-          set_status (st, L"Downloaded " + widen (b.title) + L"; installs at next start");
+          set_status (st, L"Downloaded " + SK_UTF8ToWideChar (b.title) + L"; installs at next start");
 
           SK_ImGui_CreateNotification (
             "PlugIn.Update", SK_ImGui_Toast::Info,
-              SK_FormatString ("%ws downloaded; it installs the next time the game starts", widen (b.title).c_str ()).c_str (),
+              SK_FormatString ("%ws downloaded; it installs the next time the game starts", SK_UTF8ToWideChar (b.title).c_str ()).c_str (),
                 SK_WideCharToUTF8 (p.title).c_str (),
                   8000, SK_ImGui_Toast::UseDuration | SK_ImGui_Toast::ShowCaption | SK_ImGui_Toast::ShowTitle );
         }
@@ -1180,7 +1152,7 @@ namespace
   bool already_processed (const fs::path& processed_ini, const std::string& hash)
   {
     wchar_t buf [8] = { };
-    GetPrivateProfileStringW (L"Processed", widen (hash).c_str (), L"", buf, 8, processed_ini.c_str ());
+    GetPrivateProfileStringW (L"Processed", SK_UTF8ToWideChar (hash).c_str (), L"", buf, 8, processed_ini.c_str ());
     return buf [0] != L'\0';
   }
 
@@ -1246,7 +1218,7 @@ namespace
       }
 
       fs::create_directories (processed_ini.parent_path (), ec);
-      WritePrivateProfileStringW (L"Processed", widen (hex).c_str (), file.filename ().c_str (), processed_ini.c_str ());
+      WritePrivateProfileStringW (L"Processed", SK_UTF8ToWideChar (hex).c_str (), file.filename ().c_str (), processed_ini.c_str ());
     };
 
     static const char sevenzip [] = { '7', 'z', '\xBC', '\xAF', '\x27', '\x1C' };
@@ -1611,7 +1583,7 @@ SK_PlugInUpdate_RecoveryCheck (std::vector <SK_ManagedPlugIn>& plugins)
     auto work = std::make_shared <std::vector <std::shared_ptr <flagged_s>>> (flagged);
     auto done = std::make_shared <std::atomic <bool>> (false);
 
-    const DWORD start = GetTickCount ();
+    const DWORD start = SK_timeGetTime ();
 
     std::thread ( [work, done, start, fingerprint]
     {
@@ -1625,7 +1597,7 @@ SK_PlugInUpdate_RecoveryCheck (std::vector <SK_ManagedPlugIn>& plugins)
           continue;
         }
 
-        const DWORD spent = GetTickCount () - start;
+        const DWORD spent = SK_timeGetTime () - start;
 
         if (spent >= recovery_budget_ms)
           continue;
@@ -1633,12 +1605,12 @@ SK_PlugInUpdate_RecoveryCheck (std::vector <SK_ManagedPlugIn>& plugins)
         ini_text_s ini;
 
         const std::string branch =
-          narrow (f->st.get (L"Version.Local", L"Branch", L"Latest"));
+          SK_WideCharToUTF8 (f->st.get (L"Version.Local", L"Branch", L"Latest"));
 
         if (fetch_manifest (f->copy, f->st, recovery_budget_ms - spent, ini, f->why) &&
             choose_build   (ini, branch, f->fix, f->why))
         {
-          f->supported = f->fix.fingerprints.find (narrow (fingerprint)) != std::string::npos;
+          f->supported = f->fix.fingerprints.find (SK_WideCharToUTF8 (fingerprint)) != std::string::npos;
           f->has_fix   = f->fix.build > installed_build (f->copy, f->st);
           f->unsigned_ = f->st.get (L"Trust", L"SigningKey", f->copy.signing_key.c_str ()).empty ();
         }
@@ -1649,7 +1621,7 @@ SK_PlugInUpdate_RecoveryCheck (std::vector <SK_ManagedPlugIn>& plugins)
       done->store (true);
     } ).detach ();
 
-    while (! done->load () && GetTickCount () - start < recovery_budget_ms + 250)
+    while (! done->load () && SK_timeGetTime () - start < recovery_budget_ms + 250)
       SK_Sleep (10);
 
     if (! done->load ())
@@ -1690,9 +1662,9 @@ SK_PlugInUpdate_RecoveryCheck (std::vector <SK_ManagedPlugIn>& plugins)
     if (res.has_fix)
     {
       ++fixes;
-      with_fix += L"\n  \x2022 " + f->p->title + L" (" + reason + L"): " + widen (res.fix.title) +
+      with_fix += L"\n  \x2022 " + f->p->title + L" (" + reason + L"): " + SK_UTF8ToWideChar (res.fix.title) +
                   (res.unsigned_ ? L"  [unsigned]" : L"") +
-                  (res.fix.notes.empty () ? L"" : L"\n      " + widen (res.fix.notes));
+                  (res.fix.notes.empty () ? L"" : L"\n      " + SK_UTF8ToWideChar (res.fix.notes));
     }
 
     else
@@ -1869,7 +1841,7 @@ SK_PlugInUpdate_InstallInto (const SK_ManagedPlugIn& p, const std::wstring& fold
     st.set (L"Version.Local", L"InstalledBuild", std::to_wstring (b.build));
     st.set (L"Trust",         L"SigningKey",     installed.signing_key);
 
-    status = L"Installed " + widen (b.title);
+    status = L"Installed " + SK_UTF8ToWideChar (b.title);
   }
 
   else
