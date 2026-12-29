@@ -281,6 +281,65 @@ Special K. A plug-in with its own versions defines, before including it:
   `api->frames_drawn`)
 - `SK_PLUGIN_SDK_OWN_CONFIG`: its own `config` object
 
+### Special K's everyday functions (`helpers/`)
+
+Optional, for C++. Code inside Special K logs, reads settings, starts threads and hooks
+functions with one line each. `helpers/` gives a plug-in the same names on top of the
+API, for new plug-ins and for moving one out of Special K with few changes:
+
+```cpp
+#include <SpecialK/stdafx.h>
+
+SK_PLUGIN_MAIN (MyPlugIn_Init)
+
+bool               skip_intro     = true;
+sk::ParameterBool* skip_intro_cfg = nullptr;
+
+void MyPlugIn_Init (void)
+{
+  skip_intro_cfg =
+    _CreateConfigParameterBool (L"MyGame.PlugIn", L"SkipIntro", skip_intro);
+
+  plugin_mgr->config_fns.emplace ([]
+  {
+    if (ImGui::Checkbox ("Skip Intro", &skip_intro))
+      skip_intro_cfg->store (skip_intro);
+
+    return true;
+  });
+
+  SK_LOGi0 (L"Ready, skip_intro=%d", skip_intro);
+}
+```
+
+| Part | Names |
+|---|---|
+| Start and end | `SK_PLUGIN_MAIN`: both entry points, ImGui, hooks applied after init, own threads waited for |
+| Callbacks | `plugin_mgr->config_fns`, `begin_frame_fns`, `end_frame_fns`, `first_frame_fns`, `exit_game_fns`; also `window_fns`, `key_press_fns` |
+| Log | `SK_LOG0` to `SK_LOG4`, `SK_LOGi0`, `SK_LOGs0`, `SK_ReleaseAssert` |
+| Own settings | `_CreateConfigParameterBool`, `Int`, `Int64`, `Float`, `StringW` |
+| Special K's settings | `SK_PlugIn_Setting <bool> x { "Render.FrameRate", "SleeplessRenderThread" }` in place of `config.<...>`; `__target_fps` |
+| Hooks | `SK_CreateFuncHook`, `SK_CreateDLLHook2`, `SK_ApplyQueuedHooks`, `MH_QueueEnableHook` |
+| D3D11 | `SK_ComPtr`, `SK_ComQIPtr`, `SK_PlugIn_OnDraw`, `SK_PlugIn_CurrentShader`, `SK_D3D11_DeclHUDShader_Vtx` / `_Pix` |
+| Code | `SK_ScanAligned`, `SK_InjectMemory`, `SK_Debug_GetImageBaseAddr` |
+| The rest | text, modules, time, threads, folders, notifications: see `sk_helpers.h` |
+
+It compiles Special K's own `ini.cpp`, `parameter.cpp` and `com_util.h`, so it needs a
+Special K checkout, as `ini/` does. `sk_helpers.h` says which files to compile and which
+folders go on the include path, in which order. It needs API 1.4 (`min_minor`: 4).
+
+Differences to the code inside Special K:
+
+- Special K's own functions and variables are not there: hook the function that Special K
+  hooks (`SleepEx`), not Special K's name for it (`SleepEx_Detour`).
+- Draw handlers are not named in `d3d11.cpp`; a plug-in registers its own with
+  `SK_PlugIn_OnDraw`.
+- A plug-in's settings are in `[PlugIn.<name>]`, by key. What a user has in the old
+  section is taken over at the first start.
+- A thread of a plug-in must end when it unloads: have it wait for
+  `__SK_DLL_TeardownEvent`.
+- `first_frame_fns` are not called after a live reload: `SK_PlugIn_FirstFramePassed` tells.
+
 ### Building
 
 The sample's `build.bat` is the reference: `/std:c++20 /EHsc /MT`, the shim and
