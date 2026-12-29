@@ -198,6 +198,7 @@ const wchar_t* __stdcall
                SK_GetRootPath               (void);
 const wchar_t* SK_GetHostApp                (void);
 const wchar_t* SK_GetHostPath               (void);
+const wchar_t* SK_GetParentProcessPath      (void); // Empty string if unknown
 const wchar_t* SK_GetBlacklistFilename      (void);
 
 bool           SK_GetDocumentsDir           (_Out_opt_ wchar_t* buf, _Inout_ uint32_t* pdwLen);

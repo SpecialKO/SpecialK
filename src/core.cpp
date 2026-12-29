@@ -5180,6 +5180,86 @@ DWORD SK_GetParentProcessId (void) // By Napalm @ NetCore2K
     (DWORD)-1;
 }
 
+// Path of a process that is still running, or an empty string if it has exited,
+//   cannot be opened, or was created after ullCreatedBefore (FILETIME).
+static std::wstring
+SK_GetLiveProcessPath (DWORD dwPid, ULONGLONG ullCreatedBefore)
+{
+  SK_AutoHandle hProcess (
+    OpenProcess ( PROCESS_QUERY_LIMITED_INFORMATION,
+                    FALSE, dwPid )
+  );
+
+  if (! hProcess.isValid ())
+    return { };
+
+  FILETIME ftCreate = { }, ftExit = { },
+           ftKernel = { }, ftUser = { };
+
+  if (! GetProcessTimes (hProcess, &ftCreate, &ftExit, &ftKernel, &ftUser))
+    return { };
+
+  // PID was recycled, this is an unrelated process
+  if (ULARGE_INTEGER { ftCreate.dwLowDateTime, ftCreate.dwHighDateTime }.QuadPart > ullCreatedBefore)
+    return { };
+
+  // Not limited to MAX_PATH, launchers may be installed to a long path
+  std::wstring path (32768, L'\0');
+  DWORD        dwLen =
+    static_cast <DWORD> (path.size ());
+
+  if (! QueryFullProcessImageNameW (hProcess, 0, path.data (), &dwLen))
+    return { };
+
+  path.resize        (dwLen);
+  path.shrink_to_fit ();
+
+  return path;
+}
+
+// Fully qualified path to the executable that launched this process, or an
+//   empty string if it cannot be determined.
+//
+//  * Some launchers (i.e. Genshin Impact's HYP.exe) exit before Special K is
+//      loaded into the game. Windows remembers nothing but the PID at that
+//        point, so use the path the launcher recorded when the global hook
+//          was loaded into it.
+//
+//  * The result is cached on first call.
+const wchar_t*
+SK_GetParentProcessPath (void)
+{
+  static const std::wstring parent_path = []()->std::wstring
+  {
+    const DWORD dwParentPid =
+      SK_GetParentProcessId ();
+
+    if (dwParentPid == 0 || dwParentPid == (DWORD)-1)
+      return { };
+
+    FILETIME ftCreate = { }, ftExit = { },
+             ftKernel = { }, ftUser = { };
+
+    if (! GetProcessTimes (SK_GetCurrentProcess (), &ftCreate, &ftExit, &ftKernel, &ftUser))
+      return { };
+
+    // A parent cannot be newer than its child
+    const ULONGLONG ullCreated =
+      ULARGE_INTEGER { ftCreate.dwLowDateTime, ftCreate.dwHighDateTime }.QuadPart;
+
+    std::wstring path =
+      SK_GetLiveProcessPath (dwParentPid, ullCreated);
+
+    if (path.empty ())
+        path = SK_Inject_GetSeenProcessPath (dwParentPid, ullCreated);
+
+    return path;
+  } ();
+
+  return
+    parent_path.c_str ();
+}
+
 // Timeout after 500 ms
 void
 SK_WaitForParentToExit (void)

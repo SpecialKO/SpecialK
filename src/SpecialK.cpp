@@ -361,9 +361,11 @@ SK_KeepAway (void)
         const auto full_app =
           SK_GetFullyQualifiedApp ();
 
-        // Potential second-chance for explicitly whitelisted apps
-        if ( SK_Inject_TestWhitelists (full_app) &&
-          (! SK_Inject_TestBlacklists (full_app)))
+        // Potential second-chance for explicitly whitelisted apps,
+        //   or apps launched by one
+        if ( ( SK_Inject_TestWhitelists       (full_app) ||
+               SK_Inject_TestParentWhitelists (        ) ) &&
+            (! SK_Inject_TestBlacklists       (full_app)) )
         {
           status = Unlisted;
         }
@@ -530,6 +532,10 @@ DllMain ( HMODULE hModule,
       // Stay out of web browsers and such, SK gets stuck in them a lot
       if (process_protection == ProcessUserShadowStackPolicy)
         return FALSE;
+
+      // Must come before any blacklist test; launchers are often blacklisted,
+      //   but the games they start need to be able to identify them.
+      SK_Inject_RecordSeenProcess ();
 
       AuxUlibInitialize ();
 
@@ -1395,7 +1401,8 @@ SK_EstablishDllRole (skWin32Module&& _sk_module)
       //
       if ( ( is_steamworks_game || is_epic_game    || is_origin_game ||
             /*is_microsoft_game || */ is_ubisoft_game || is_gog_game ||
-             SK_Inject_TestWhitelists (SK_GetFullyQualifiedApp ()) ) &&
+             SK_Inject_TestWhitelists (SK_GetFullyQualifiedApp ()) ||
+             SK_Inject_TestParentWhitelists () ) &&
           (! SK_Inject_TestBlacklists (SK_GetFullyQualifiedApp ()) )  )
       {
         SK_InitCentralConfig ();

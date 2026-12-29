@@ -118,6 +118,14 @@ extern "C"
 
   DWORD dwPidShell     = 0x0;
   HWND  hWndTaskSwitch = 0;
+
+  // Every process the DLL is loaded into, including blacklisted launchers.
+  //
+  //   Allows a game to identify its launcher after the launcher has exited.
+  volatile LONG  num_seen_procs                              =  0;
+  volatile DWORD seen_proc_ids     [MAX_SEEN_PROCS]            = { };
+  ULONGLONG      seen_proc_created [MAX_SEEN_PROCS]            = { };
+  wchar_t        seen_proc_paths   [MAX_SEEN_PROCS * MAX_PATH] = { };
 };
 #pragma data_seg ()
 #pragma comment  (linker, "/SECTION:.SK_Hooks,RWS")
@@ -453,6 +461,86 @@ SK_Inject_ValidateProcesses (void)
       }
     }
   }
+}
+
+// Called from DllMain in _every_ process; only use kernel32 here
+void
+SK_Inject_RecordSeenProcess (void)
+{
+  const DWORD dwPid =
+    GetCurrentProcessId ();
+
+  FILETIME ftCreate = { }, ftExit = { },
+           ftKernel = { }, ftUser = { };
+
+  if (! GetProcessTimes (GetCurrentProcess (), &ftCreate, &ftExit, &ftKernel, &ftUser))
+    return;
+
+  const ULONGLONG ullCreated =
+    ULARGE_INTEGER { ftCreate.dwLowDateTime, ftCreate.dwHighDateTime }.QuadPart;
+
+  // The DLL may be loaded into the same process multiple times
+  for (int i = 0; i < MAX_SEEN_PROCS; ++i)
+  {
+    if (ReadULongAcquire (&seen_proc_ids [i]) == dwPid && seen_proc_created [i] == ullCreated)
+      return;
+  }
+
+  wchar_t     wszPath [MAX_PATH] = { };
+  const DWORD dwLen =
+    GetModuleFileNameW (nullptr, wszPath, MAX_PATH);
+
+  // A truncated path is worse than no path
+  if (dwLen == 0 || dwLen >= MAX_PATH)
+    return;
+
+  // Overwrites the oldest record once full
+  const ULONG idx =
+    (static_cast <ULONG> (InterlockedIncrement (&num_seen_procs)) - 1) % MAX_SEEN_PROCS;
+
+  // PID is cleared first and written last, readers ignore incomplete records
+  InterlockedExchange ((volatile LONG *)&seen_proc_ids [idx], 0);
+
+  memcpy (&seen_proc_paths   [idx * MAX_PATH], wszPath, sizeof (wszPath));
+           seen_proc_created [idx] = ullCreated;
+
+  InterlockedExchange ((volatile LONG *)&seen_proc_ids [idx], static_cast <LONG> (dwPid));
+}
+
+std::wstring
+SK_Inject_GetSeenProcessPath (DWORD dwPid, ULONGLONG ullCreatedBefore)
+{
+  std::wstring path;
+  ULONGLONG    ullNewest = 0;
+
+  if (dwPid == 0)
+    return path;
+
+  // PIDs are recycled; the correct process is the newest eligible one
+  for (int i = 0; i < MAX_SEEN_PROCS; ++i)
+  {
+    if (ReadULongAcquire (&seen_proc_ids [i]) != dwPid)
+      continue;
+
+    const ULONGLONG ullCreated =
+      seen_proc_created [i];
+
+    wchar_t wszPath [MAX_PATH] = { };
+    memcpy (wszPath, &seen_proc_paths [i * MAX_PATH], sizeof (wszPath));
+            wszPath [MAX_PATH - 1] = L'\0';
+
+    // Record was replaced while reading it
+    if (ReadULongAcquire (&seen_proc_ids [i]) != dwPid)
+      continue;
+
+    if (ullCreated <= ullCreatedBefore && ullCreated > ullNewest)
+    {
+      ullNewest = ullCreated;
+      path      = wszPath;
+    }
+  }
+
+  return path;
 }
 
 HANDLE SK_Inject_PidSignature = INVALID_HANDLE_VALUE;
@@ -2643,6 +2731,24 @@ SK_Inject_TestWhitelists (const wchar_t* wszExecutable)
 
   return
     SK_Inject_TestUserWhitelist (wszExecutable);
+}
+
+// Fallback for games that are not whitelisted, but whose launcher is.
+//
+//  * Only meaningful for the current process; do not use this when testing
+//      the path of some other process (i.e. UWP injection).
+bool
+SK_Inject_TestParentWhitelists (void)
+{
+  const wchar_t* wszParent =
+    SK_GetParentProcessPath ();
+
+  // Unknown parent; user-defined patterns might match an empty string
+  if (*wszParent == L'\0')
+    return false;
+
+  return
+    SK_Inject_TestWhitelists (wszParent);
 }
 
 bool

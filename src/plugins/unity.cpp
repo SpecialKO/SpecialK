@@ -700,7 +700,11 @@ SK_Unity_EnterManaged (void)
   InterlockedIncrement (&SK_Unity_ManagedThreads);
 
   if (InterlockedCompareExchange (&SK_Unity_ManagedShutdown, FALSE, FALSE) == FALSE)
-    return true;
+  {
+    // Don't go into the runtime during shutdown, just abort whatever is going on.
+    if (! ReadAcquire (&__SK_DLL_Ending))
+      return true;
+  }
 
   SK_Unity_LeaveManaged ();
 
@@ -1063,6 +1067,14 @@ SK_Unity_Hookil2cppInit (void)
       static_cast_p2p <void> (&il2cpp_init_utf16_Original),
                            &pfnil2cpp_init_utf16 );
     SK_QueueEnableHook (    pfnil2cpp_init_utf16 );
+
+    void*                   pfnil2cpp_shutdown = nullptr;
+    SK_CreateDLLHook (       L"GameAssembly.dll",
+                              "il2cpp_shutdown",
+                               il2cpp_shutdown_Detour,
+      static_cast_p2p <void> (&il2cpp_shutdown_Original),
+                           &pfnil2cpp_shutdown );
+    SK_QueueEnableHook (    pfnil2cpp_shutdown );
 
     SK_ApplyQueuedHooks ();
 

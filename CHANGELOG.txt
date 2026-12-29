@@ -1,4 +1,14 @@
-﻿26.12.28.6
+﻿26.12.29
+========
+ + Use parent process paths (i.e. game launcher) as fallbacks when determining
+     the game profile name and whitelist executable to test if no exact match
+       exists.
+
+    * This fixes games like Genshin Impact on Epic Games Store whose launcher
+        is in a completely different location from the game, and DOOM Eternal's
+          new launcher that's one subdirectory deeper than the game.
+
+26.12.28.6
 ==========
  + Fixed incorrect calling convention on 32-bit il2cpp functions (use __cdecl).
  + Fixed Unity Mono/il2cpp games aborting with 0xc0000409 at process exit. #465

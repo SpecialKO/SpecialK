@@ -9166,6 +9166,17 @@ SK_AppCache_Manager::getConfigPathFromAppPath (const wchar_t* wszPath) const
       return ret;
   }
 
+  // Try the parent process as a last resort, if it has a profile, use that.
+  if (std::wstring shared  = SK_AppCache_GetSharedProfileName (SK_GetParentProcessPath ());
+                 ! shared.empty ())
+  {
+    auto ret =
+      getConfigPathForGenericApp (shared.c_str ());
+
+    if (! ret.empty ())
+      return ret;
+  }
+
   return
     SK_GetNaiveConfigPath ();
 }
