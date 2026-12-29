@@ -3781,7 +3781,7 @@ BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
   return bRet;
 }
 
-BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
+BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable, BOOL bRequireDXVK)
 {
   // This is completely undefined on Linux, there is no real DXGI to interop with :)
   if (config.compatibility.using_wine)
@@ -3943,7 +3943,7 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
       NVAPI_CALL (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_PRESENT_DEBUG_ID, &ogl_dx_present_debug_val));
 
       // The API call to set this did not work, so we have to invoke the nuclear option (run command as admin)
-      if (ogl_dx_present_debug_val.u32CurrentValue != new_val)
+      if (ogl_dx_present_debug_val.u32CurrentValue != new_val && bRequireDXVK)
       {
         std::wstring wszCommand =
           SK_FormatStringW (

@@ -1,4 +1,11 @@
-﻿26.12.29.2
+﻿26.12.29.3
+==========
+ + Extend the Vulkan Present Debug Flags skip for non-DXVK use cases to extend
+     to both the check for VulkanBridge enablement and the admin command line
+        required to set the driver setting; if DXVK is not being used, no
+          attempt to set this in the driver will be made.
+
+26.12.29.2
 ==========
  + Trimmed about 10 KiB from each instance of SK_HID_DeviceFile that was
      unnecessarily allocated for DeviceIoControl strings longer than HID spec.

@@ -1977,7 +1977,7 @@ SK_VK_CreateInstance (
 {
   if (sk::NVAPI::nv_hardware)
   {
-    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
+    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState ())
     {
       const auto ret = config.apis.d3d9.native_dxvk == SK_Enabled
       ? IDYES
@@ -1990,7 +1990,7 @@ SK_VK_CreateInstance (
       {
         config.apis.NvAPI.vulkan_bridge = SK_Enabled;
 
-        if (! SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
+        if (! SK_NvAPI_GetVulkanBridgeState ())
         {
           config.utility.save_async   (    );
           SK_NvAPI_EnableVulkanBridge (TRUE);
@@ -2003,7 +2003,7 @@ SK_VK_CreateInstance (
         config.apis.NvAPI.vulkan_bridge = SK_Disabled;
         config.utility.save_async ();
 
-        if (SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
+        if (SK_NvAPI_GetVulkanBridgeState ())
         {
           SK_RestartGame ();
         }
