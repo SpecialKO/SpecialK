@@ -579,6 +579,19 @@ sk_imgui_cursor_s::activateWindow (bool active)
 static constexpr const DWORD REASON_DISABLED = 0x4;
 
 bool
+sk_window_s::isOwnedByCaller (void) const
+{
+  if (hWnd == 0)
+    return false;
+
+  const DWORD dwWindowTid =
+    GetWindowThreadProcessId (hWnd, nullptr);
+
+  return dwWindowTid != 0 &&
+         dwWindowTid == SK_GetCurrentThreadId ();
+}
+
+bool
 sk_window_s::isCursorHovering (void) const
 {
   if (! SK_GImDefaultContext ())
@@ -953,9 +966,19 @@ ImGui_ToggleCursor (void)
       if (! config.input.ui.allow_set_cursor)
         return;
 
-      SK_COMPAT_SafeCallProc (&game_window,
-              game_window.hWnd,                       WM_SETCURSOR,
-      (WPARAM)game_window.hWnd, MAKELPARAM (HTCLIENT, WM_MOUSEMOVE));
+      if (game_window.isOwnedByCaller ())
+      {
+        SK_COMPAT_SafeCallProc (&game_window,
+                game_window.hWnd,                       WM_SETCURSOR,
+        (WPARAM)game_window.hWnd, MAKELPARAM (HTCLIENT, WM_MOUSEMOVE));
+      }
+
+      else
+      {
+        SendMessageTimeout (game_window.hWnd,                       WM_SETCURSOR,
+                    (WPARAM)game_window.hWnd, MAKELPARAM (HTCLIENT, WM_MOUSEMOVE),
+                            SMTO_ABORTIFHUNG | SMTO_BLOCK, 100UL, nullptr);
+      }
     };
 
     Send_WM_SETCURSOR ();

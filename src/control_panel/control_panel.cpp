@@ -9813,9 +9813,19 @@ SK_ImGui_Toggle (void)
     if (! config.input.ui.allow_set_cursor)
       return;
 
-    SK_COMPAT_SafeCallProc (&game_window,
-            game_window.hWnd,                       WM_SETCURSOR,
-    (WPARAM)game_window.hWnd, MAKELPARAM (HTCLIENT, WM_MOUSEMOVE));
+    if (game_window.isOwnedByCaller ())
+    {
+      SK_COMPAT_SafeCallProc (&game_window,
+              game_window.hWnd,                       WM_SETCURSOR,
+      (WPARAM)game_window.hWnd, MAKELPARAM (HTCLIENT, WM_MOUSEMOVE));
+    }
+
+    else
+    {
+      SendMessageTimeout (game_window.hWnd,                       WM_SETCURSOR,
+                  (WPARAM)game_window.hWnd, MAKELPARAM (HTCLIENT, WM_MOUSEMOVE),
+                          SMTO_ABORTIFHUNG | SMTO_BLOCK, 100UL, nullptr);
+    }
   };
 
   Send_WM_SETCURSOR ();

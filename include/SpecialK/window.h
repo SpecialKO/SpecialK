@@ -513,6 +513,7 @@ struct sk_window_s {
   void    updateDims           (void);
   bool    isCursorHovering     (void) const;
   bool    wantBackgroundRender (void) const;
+  bool    isOwnedByCaller      (void) const;
 
   SetWindowLongPtr_pfn SetWindowLongPtr = SK_SetWindowLongPtrW;
   GetWindowLongPtr_pfn GetWindowLongPtr = SK_GetWindowLongPtrW;
