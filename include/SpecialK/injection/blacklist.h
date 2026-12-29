@@ -185,6 +185,8 @@ static constexpr constexpr_module_s::list_type __blacklist = {
   // Presumably there's a unitycrashhandler64.exe as well
   L"unitycrashhandler64.exe",
 
+  L"Waylith.CrashHandler.exe", // Rimworld
+
   L"crash_handler.exe", // Metaphor ReFantazio
   L"postcrashdump.exe",
 
