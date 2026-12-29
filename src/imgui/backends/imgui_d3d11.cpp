@@ -14,6 +14,7 @@
 
 #include <imgui/imgui.h>
 #include <imgui/backends/imgui_d3d11.h>
+#include <ReShade/reshade.hpp>
 #include <SpecialK/render/dxgi/dxgi_backend.h>
 #include <SpecialK/render/dxgi/dxgi_swapchain.h>
 #include <SpecialK/render/dxgi/dxgi_util.h>
@@ -323,24 +324,32 @@ ImGui_ImplDX11_RenderDrawData (ImDrawData* draw_data)
 
   if (pSwapDev.p != pDevice)
   {
-    device_swap_mismatch = true;
+    // Swapping between unrecognized D3D11 devices would generally crash the game,
+    //   allow it when using OpenGL-IK + ReShade.
+    static const bool expect_transience =
+      (SK_GL_OnD3D11 && reshade::internal::get_reshade_module_handle ());
 
-    SK_RunOnce (
-      SK_ImGui_Warning (
-        L"Unexpected D3D11 Device encountered during ImGui Draw"
-      )
-    );
+    if (! expect_transience)
+    {
+      device_swap_mismatch = true;
 
-    SK_ComPtr <ID3D11DeviceContext>   pDevCtx_;
-    pSwapDev.p->GetImmediateContext (&pDevCtx_.p);
+      SK_RunOnce (
+        SK_ImGui_Warning (
+          L"Unexpected D3D11 Device encountered during ImGui Draw"
+        )
+      );
 
-    ImGui_ImplDX11_CreateDeviceObjects (pSwapChain, pSwapDev, pDevCtx_);
+      SK_ComPtr <ID3D11DeviceContext>   pDevCtx_;
+      pSwapDev.p->GetImmediateContext (&pDevCtx_.p);
 
-    pDevice = pSwapDev;
-    pDevCtx = pDevCtx_;
+      ImGui_ImplDX11_CreateDeviceObjects (pSwapChain, pSwapDev, pDevCtx_);
 
-    if (! _P->pBackBuffer.p)
-      return;
+      pDevice = pSwapDev;
+      pDevCtx = pDevCtx_;
+
+      if (! _P->pBackBuffer.p)
+        return;
+    }
   }
 
   // This thread and all commands coming from it are currently related to the

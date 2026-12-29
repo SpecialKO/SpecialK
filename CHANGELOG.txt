@@ -3,6 +3,8 @@
  + Ensure that SendMessageTimeout (...) is called rather than invoking a game's
      window procedure directory when sending WM_SETCURSOR; fixes RimWorld.
  + Added RimWorld's crash handler to injection blacklist.
+ + Allow OpenGL-IK to render ImGui on the wrong D3D11 device if necessary when
+     ReShade is loaded.
 
 26.12.29
 ========
