@@ -973,12 +973,25 @@ public:
     );
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE DrawIndexedInstanced (
     _In_ UINT IndexCountPerInstance,
     _In_ UINT InstanceCount,
     _In_ UINT StartIndexLocation,
     _In_ INT  BaseVertexLocation,
     _In_ UINT StartInstanceLocation ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_INDEXED_INSTANCED,
+      SK_D3D11_DrawIndexedInstancedArgs { { sizeof (SK_D3D11_DrawIndexedInstancedArgs) }, this, IndexCountPerInstance, InstanceCount, StartIndexLocation, BaseVertexLocation, StartInstanceLocation },
+      [this](auto& a) { SK_PlugInBody_DrawIndexedInstanced (a.IndexCountPerInstance, a.InstanceCount, a.StartIndexLocation, a.BaseVertexLocation, a.StartInstanceLocation); } );
+  }
+
+  void SK_PlugInBody_DrawIndexedInstanced (
+    _In_ UINT IndexCountPerInstance,
+    _In_ UINT InstanceCount,
+    _In_ UINT StartIndexLocation,
+    _In_ INT  BaseVertexLocation,
+    _In_ UINT StartInstanceLocation )
   {
     TraceAPI
 
@@ -993,11 +1006,23 @@ public:
       pReal->DrawIndexedInstanced (IndexCountPerInstance, InstanceCount, StartIndexLocation, BaseVertexLocation, StartInstanceLocation);
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE DrawInstanced (
     _In_ UINT VertexCountPerInstance,
     _In_ UINT InstanceCount,
     _In_ UINT StartVertexLocation,
     _In_ UINT StartInstanceLocation ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_INSTANCED,
+      SK_D3D11_DrawInstancedArgs { { sizeof (SK_D3D11_DrawInstancedArgs) }, this, VertexCountPerInstance, InstanceCount, StartVertexLocation, StartInstanceLocation },
+      [this](auto& a) { SK_PlugInBody_DrawInstanced (a.VertexCountPerInstance, a.InstanceCount, a.StartVertexLocation, a.StartInstanceLocation); } );
+  }
+
+  void SK_PlugInBody_DrawInstanced (
+    _In_ UINT VertexCountPerInstance,
+    _In_ UINT InstanceCount,
+    _In_ UINT StartVertexLocation,
+    _In_ UINT StartInstanceLocation )
   {
     TraceAPI
 
@@ -1283,7 +1308,15 @@ public:
     );
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE DrawAuto (void) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_AUTO,
+      SK_D3D11_DrawAutoArgs { { sizeof (SK_D3D11_DrawAutoArgs) }, this },
+      [this](auto&) { SK_PlugInBody_DrawAuto (); } );
+  }
+
+  void SK_PlugInBody_DrawAuto (void)
   {
     TraceAPI
 
@@ -1295,9 +1328,19 @@ public:
       pReal->DrawAuto ();
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE DrawIndexedInstancedIndirect (
     _In_ ID3D11Buffer           *pBufferForArgs,
     _In_ UINT          AlignedByteOffsetForArgs ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_INDEXED_INSTANCED_INDIRECT,
+      SK_D3D11_DrawIndexedInstancedIndirectArgs { { sizeof (SK_D3D11_DrawIndexedInstancedIndirectArgs) }, this, pBufferForArgs, AlignedByteOffsetForArgs },
+      [this](auto& a) { SK_PlugInBody_DrawIndexedInstancedIndirect (a.pBufferForArgs, a.AlignedByteOffsetForArgs); } );
+  }
+
+  void SK_PlugInBody_DrawIndexedInstancedIndirect (
+    _In_ ID3D11Buffer           *pBufferForArgs,
+    _In_ UINT          AlignedByteOffsetForArgs )
   {
     TraceAPI
 
@@ -1316,9 +1359,19 @@ public:
       );
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE DrawInstancedIndirect (
     _In_ ID3D11Buffer *pBufferForArgs,
     _In_ UINT          AlignedByteOffsetForArgs ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_INSTANCED_INDIRECT,
+      SK_D3D11_DrawInstancedIndirectArgs { { sizeof (SK_D3D11_DrawInstancedIndirectArgs) }, this, pBufferForArgs, AlignedByteOffsetForArgs },
+      [this](auto& a) { SK_PlugInBody_DrawInstancedIndirect (a.pBufferForArgs, a.AlignedByteOffsetForArgs); } );
+  }
+
+  void SK_PlugInBody_DrawInstancedIndirect (
+    _In_ ID3D11Buffer *pBufferForArgs,
+    _In_ UINT          AlignedByteOffsetForArgs )
   {
     TraceAPI
 
@@ -1371,9 +1424,19 @@ public:
                             ThreadGroupCountZ );
   }
 
+  // Plug-in API: before / after events around the wrapped call
   void STDMETHODCALLTYPE DispatchIndirect (
     _In_ ID3D11Buffer           *pBufferForArgs,
     _In_ UINT          AlignedByteOffsetForArgs ) override
+  {
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DISPATCH_INDIRECT,
+      SK_D3D11_DispatchIndirectArgs { { sizeof (SK_D3D11_DispatchIndirectArgs) }, this, pBufferForArgs, AlignedByteOffsetForArgs },
+      [this](auto& a) { SK_PlugInBody_DispatchIndirect (a.pBufferForArgs, a.AlignedByteOffsetForArgs); } );
+  }
+
+  void SK_PlugInBody_DispatchIndirect (
+    _In_ ID3D11Buffer           *pBufferForArgs,
+    _In_ UINT          AlignedByteOffsetForArgs )
   {
     TraceAPI
 

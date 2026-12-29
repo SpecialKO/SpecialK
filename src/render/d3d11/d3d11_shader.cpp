@@ -1075,6 +1075,72 @@ SK_D3D11_ClearShaderState (void)
   }
 };
 
+bool
+SK_D3D11_MarkShader (SK_D3D11_ShaderType type, uint32_t crc32c, SK_D3D11_ShaderMark mark, bool set)
+{
+  using _Registry =
+    SK_D3D11_KnownShaders::ShaderRegistry <IUnknown>*;
+
+  auto& shaders =
+    SK_D3D11_Shaders;
+
+  _Registry record = nullptr;
+
+  switch (type)
+  {
+    case SK_D3D11_ShaderType::Vertex:   record = (_Registry)&shaders->vertex;   break;
+    case SK_D3D11_ShaderType::Pixel:    record = (_Registry)&shaders->pixel;    break;
+    case SK_D3D11_ShaderType::Geometry: record = (_Registry)&shaders->geometry; break;
+    case SK_D3D11_ShaderType::Hull:     record = (_Registry)&shaders->hull;     break;
+    case SK_D3D11_ShaderType::Domain:   record = (_Registry)&shaders->domain;   break;
+    case SK_D3D11_ShaderType::Compute:  record = (_Registry)&shaders->compute;  break;
+    default:                            return false;
+  }
+
+  // Dispatches can only be skipped
+  if (type == SK_D3D11_ShaderType::Compute && mark != SK_D3D11_ShaderMark::Hide)
+    return false;
+
+  auto& state =
+    mark == SK_D3D11_ShaderMark::HUD   ? record->hud       :
+    mark == SK_D3D11_ShaderMark::Hide  ? record->blacklist :
+    mark == SK_D3D11_ShaderMark::OnTop ? record->on_top    : record->wireframe;
+
+  {
+    // None until D3D11 is set up, and then nothing draws either
+    std::unique_lock <SK_Thread_HybridSpinlock> lock;
+
+    if (cs_render_view != nullptr)
+      lock = std::unique_lock <SK_Thread_HybridSpinlock> (*cs_render_view);
+
+    if (set)
+      record->addTrackingRef     (state, crc32c);
+
+    // Somebody may have cleared the shader state meanwhile
+    else if (state.count (crc32c) != 0)
+      record->releaseTrackingRef (state, crc32c);
+
+    else
+      return false;
+  }
+
+  const LONG change = set ? 1 : -1;
+
+  // HUD shaders cost nothing until the HUD is hidden
+  if (mark == SK_D3D11_ShaderMark::HUD)
+  {
+    InterlockedAdd (&SK_D3D11_TrackingCount->Conditional, change);
+  }
+
+  else
+  {
+    InterlockedAdd (&SK_D3D11_DrawTrackingReqs,           change);
+    InterlockedAdd (&SK_D3D11_TrackingCount->Always,      change);
+  }
+
+  return true;
+}
+
 std::unordered_map <std::wstring, bool>&
 _SK_D3D11_LoadedShaderConfigs (void)
 {

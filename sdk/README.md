@@ -19,7 +19,7 @@ This folder holds what a plug-in is built with. Special K's side lives in
 | `tools/skplugin.ps1` | Signing keys, signed `.skplugin` packages, `version.ini` lines |
 | `tools/imgui_gen.ps1` | Regenerates the ImGui files above from Special K's ImGui headers |
 
-Plug-in API version: **1.3** (`SK_PLUGIN_API_MAJOR` / `SK_PLUGIN_API_MINOR`).
+Plug-in API version: **1.4** (`SK_PLUGIN_API_MAJOR` / `SK_PLUGIN_API_MINOR`).
 
 
 ## Quick start: the sample
@@ -72,8 +72,8 @@ The rules that keep Special K and plug-ins built apart compatible:
 - **A new major version is a breaking change.** Special K refuses a plug-in built
   for another major version, or for a newer minor one.
 - **Everything is owned.** Each callback, hook, D3D11 listener, constant buffer
-  override, console command and variable is registered with the plug-in's
-  `HMODULE`. Special K removes whatever a plug-in leaves behind when it unloads,
+  override, shader mark, changed setting, console command and variable is registered
+  with the plug-in's `HMODULE`. Special K removes whatever a plug-in leaves behind when it unloads,
   reloads or fails its init.
 - **One calling convention.** Every function pointer and callback is
   `SK_PLUGIN_CALL` (`__cdecl`), so 32-bit builds agree whatever default either
@@ -133,33 +133,61 @@ All of it is in `plugin_api.h`, with a comment on every function. In short:
 | `DI8_MOUSE_FILTER` | DirectInput 8 mouse state; may be changed or made up |
 | `XINPUT_VIRTUAL_PAD` | A virtual gamepad on XInput slot 0 |
 | `EXIT_GAME` | The game is closing |
-| `CONTROLLERS_CHANGED` (1.1) | A PlayStation controller was connected or disconnected, its headphone jack is or is no longer in use, or its audio device came or went. Called on the render thread, before `END_FRAME`; `get_controllers` has the new state. |
+| `CONTROLLERS_CHANGED` (1.4) | A controller was connected or disconnected, another one is used than before, its headphone jack is or is no longer in use, or its audio device came or went. Called on the render thread, before `END_FRAME`; `get_controllers` has the new state. |
 | `DISPLAYS_CHANGED` (1.2) | A display was connected or disconnected or has changed (its mode, HDR in Windows ...), or the game's window is on another one. Also half a second after Windows last told of a change, even when none of that is different. Called like `CONTROLLERS_CHANGED`; `get_displays` has the new state. |
 
 **D3D11 events** (`register_d3d11_cb`): before and after `CreateBuffer`,
 `CreateTexture2D`, `CreateShaderResourceView`, `Draw`, `DrawIndexed`, `Dispatch`,
 `RSSetViewports`, `OMSetRenderTargets` and `ResolveSubresource`, on the hooked
-vtable and on Special K's wrapped device context.
+vtable and on Special K's wrapped device context. Since 1.4 also the other draws and
+dispatches: `DrawInstanced`, `DrawIndexedInstanced`, `DrawAuto`, the indirect ones and
+`DispatchIndirect`.
 
 - Each listener gets an args struct that starts with `SK_D3D11_EventHeader`.
-- Before the call, the arguments are writable. Setting `skip` skips the call and
-  the after step; calls that return an HRESULT then return `hr` to the game.
+- Before the call, the arguments are writable. Setting `skip` skips the call, the
+  listeners after this one and this one's after step; calls that return an HRESULT then
+  return `hr` to the game. The listeners before it get their after step, with `skip` set
+  (since 1.4), so that they can put back what they changed.
 - After the call, `hr` holds the result and created objects are in their out
   pointers.
 - Listeners run on whatever thread makes the call, for any context: check
   `pDevCtx` if only the immediate context matters.
 - A call a listener makes from inside its own event, on the same thread, does
-  not raise that event again.
+  not raise that event for it again. Since 1.4 the listeners after it do get the event: a
+  plug-in can make the call itself (twice, or with other arguments) and set `skip`, and
+  the plug-ins after it see the calls that are really made.
 
 **Everything else:**
 
 - **Hooks:** `create_hook` (queued, takes effect at `apply_queued_hooks`), removed
-  on unload.
+  on unload. Since 1.4 several plug-ins can hook the same function, also one that Special
+  K hooks itself (`SleepEx`, the methods of a D3D11 device context...): the plug-in that
+  came last is called first, and its `original` leads to the next one, then to Special
+  K's, then to the function. An older Special K loses its own hook on such a function.
 - **Pixel shader constant buffer overrides:** `d3d11_add_ps_cbuffer_override` /
   `_set_`, Special K's existing mechanism, by shader hash.
 - **Console:** `add_command`, `add_variable`, and `console_exec` to run any
   console command line.
-- **Settings:** `get_cfg` / `set_cfg` with an `SK_CfgKey`. These cover the frame
+- **Special K's settings (1.4):** `get_setting` / `set_setting` with the section and
+  name a setting has in Special K's INI files, such as `Render.FrameRate`,
+  `SleeplessRenderThread`. What a plug-in changes is only so while it is loaded: the
+  INI file keeps the user's value, which is back when the plug-in goes. If the user
+  changes the setting meanwhile, theirs counts. `SK_SETTING_SAVE` changes it for good.
+- **A plug-in's own settings (1.4):** the same two functions without a section. Special
+  K keeps them in `[PlugIn.<name>]` of the game's INI file:
+
+  ```c
+  bool skip_intro = true; // unless the user has another value
+  api->get_setting (self, NULL, "SkipIntro", SK_SETTING_BOOL, &skip_intro, sizeof (skip_intro));
+
+  if (ImGui::Checkbox ("Skip Intro", &skip_intro))
+    api->set_setting (self, NULL, "SkipIntro", SK_SETTING_BOOL, &skip_intro, 0);
+  ```
+
+  `get_setting` with a section also reads what else is in that INI file, so a plug-in that
+  was a part of Special K before can take over what its users have there.
+
+- **Settings by key:** `get_cfg` / `set_cfg` with an `SK_CfgKey`. These cover the frame
   rate limit (as set, and as applied now), sleepless window and render thread,
   log level, EULA, OSD, the display's peak brightness, HDR support and state, and
   hiding HDR from the game. A key this Special K does not know returns false:
@@ -172,20 +200,29 @@ vtable and on Special K's wrapped device context.
   window, whether it is active, render monitor.
 - **UI and input:** OSD text, frame limiter suspend, keybind dialog / parse /
   update, async key state, XInput poll, cursor position, what Special K's UI is
-  using (`imgui_wants_input`), screenshots, logging to Special K's log, and the
+  using (`imgui_wants_input`, since 1.4 also the gamepad), screenshots, logging to Special K's log, and the
   HDR brightness draw callback for ImGui.
-- **Controllers (1.1):** `get_controllers` lists the PlayStation controllers that
-  are connected: model, USB / Bluetooth / SONY's wireless adaptor, headphone jack,
-  when each was last used, and the ID of its audio device in Windows.
-  `controller_speaker` has a controller play that audio device on its speaker.
-  Special K reads the controllers anyway, so a plug-in needs no HID code and no
-  search of its own.
-- **Audio devices (1.1):** `get_audio_device` / `set_audio_volume`: name, volume and
-  mute of a playback device. Playing sound on it is up to the plug-in (WASAPI, with
-  the ID).
+- **Controllers (1.4):** `get_controllers` lists the controllers that are connected:
+  whose buttons they have (PlayStation, Xbox, Nintendo), how they are connected, when
+  each was last used, which one is in use, and whether headphones are in its jack.
+  These are PlayStation controllers, everything that XInput knows, and through Steam
+  Input others such as a Switch Pro Controller. One that is shown to the game as an
+  Xbox controller is not listed twice. Special K reads them anyway, so a plug-in needs
+  no HID code and no search of its own.
+- **Sound on a controller (1.4):** `controller_audio_endpoint` is the audio device of a
+  DualSense or DualShock 4, which Special K keeps for it; `controller_speaker` has the
+  controller play it on its speaker. The sound itself is up to the plug-in (WASAPI).
 - **Shaders (1.2):** `d3d11_shader_crc32c` has the number Special K names a shader
   by, `d3d11_shader_bytecode` the shader as the game created it, to make a changed
   copy of it.
+- **Shader marks (1.4):** `d3d11_mark_shader` does what Special K's shader tools do, by
+  a shader's number: hide what is drawn with it, count it as part of the game's HUD
+  (then Special K's key hides it, and screenshots without HUD work), draw it on top of
+  everything, or as a wireframe.
+- **Frame generation (1.4):** `get_frame_generation` tells whether Special K knows of
+  frame generation in the game. A plug-in that finds it out in its own way (the game's
+  DLSS-G state, say) tells Special K with `set_frame_generation`, so that its limiter
+  and statistics count right.
 - **Key bindings (1.2):** `keybind_prompt` is `keybind_dialog` for bindings that are
   read by the state of their key: Shift, Ctrl and Alt can be bound on their own, and
   Mouse 3 to 5.
@@ -203,8 +240,8 @@ vtable and on Special K's wrapped device context.
   plug-in writes itself, `restore_code` puts it back at once. Two plug-ins can patch
   the same place: when one goes, the other's patch stays.
 
-Fields marked 1.1, 1.2 or 1.3 are missing from an older Special K. Check for them with
-`SK_PLUGIN_API_HAS`, or set `min_minor` when the plug-in is no use without them. Registering a callback type Special K does not know returns NULL.
+Fields marked 1.2 to 1.4 are missing from an older Special K. Check for them with
+`SK_PLUGIN_API_HAS` (for the controllers: that `minor` is at least 4), or set `min_minor` when the plug-in is no use without them. Registering a callback type Special K does not know returns NULL.
 
 Register and unregister at any time. Every cookie a registration returns goes
 back through `unregister_cb`. A hook has no unregister: it goes when the plug-in

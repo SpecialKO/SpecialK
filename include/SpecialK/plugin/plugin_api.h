@@ -54,9 +54,10 @@ bool SK_PlugInAPI_DI8MouseFilter (DWORD cbData, void* state);
 bool SK_PlugInAPI_XInputVirtualPad (XINPUT_STATE* pState);
 
 // D3D11 events: Listening is a cheap check that is false when no plug-in listens to
-//   the event, or when this thread is already inside a listener for it
+//   the event, or when this thread is inside the call the event is about, or inside the
+//   last listener for it (a call made there raises the event for the ones after it)
 bool SK_PlugInAPI_D3D11_Listening (SK_D3D11_Event ev) noexcept;
-// Returns true when a listener asked to skip the call
+// Returns true when a listener asked to skip the call; the after step has then been run
 bool SK_PlugInAPI_D3D11_Before    (SK_D3D11_Event ev, SK_D3D11_EventHeader* args) noexcept;
 void SK_PlugInAPI_D3D11_After     (SK_D3D11_Event ev, SK_D3D11_EventHeader* args) noexcept;
 
@@ -64,9 +65,8 @@ void SK_PlugInAPI_D3D11_After     (SK_D3D11_Event ev, SK_D3D11_EventHeader* args
 void* SK_PLUGIN_CALL SK_PlugInAPI_ImGuiResolve  (const char* name, uint64_t sig_hash);
 bool  SK_PLUGIN_CALL SK_PlugInAPI_ImGuiStructOK (uint32_t group, uint64_t layout_hash);
 
-// Events this thread is inside of: their listeners, or the call they wrap.  A
-//   nested call of the same kind (Special K's wrapped context calling the hooked
-//   vtable, or a listener calling the device) raises no second event.
+// Events whose call this thread is making.  A nested call of the same kind (Special
+//   K's wrapped context calling the hooked vtable) raises no second event.
 extern thread_local uint32_t SK_PlugInAPI_D3D11_Busy;
 
 struct SK_PlugInAPI_D3D11_BusyScope

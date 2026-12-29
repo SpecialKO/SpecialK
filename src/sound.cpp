@@ -2626,10 +2626,13 @@ public:
   SK_IVirtualAudioClient2 (void) : refs_ (1) {
     for (auto& ps_controller : SK_HID_PlayStationControllers)
     {
-      if (ps_controller.bConnected && ps_controller.bDualSense && ps_controller.audio_endpoint.p)
+      const auto audio_endpoint =
+        ps_controller.getAudioEndpoint ();
+
+      if (ps_controller.bConnected && ps_controller.bDualSense && audio_endpoint.p != nullptr)
       {
         // This will leak, we're only querying it to get the appropriate buffer size, etc. for a real DualSense controller.
-        ps_controller.audio_endpoint.p->QueryInterface (__uuidof (IAudioClient2), reinterpret_cast<void**> (&pReal.p));
+        audio_endpoint.p->QueryInterface (__uuidof (IAudioClient2), reinterpret_cast<void**> (&pReal.p));
         break;
       }
     }

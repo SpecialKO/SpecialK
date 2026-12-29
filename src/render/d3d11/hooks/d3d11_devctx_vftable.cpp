@@ -1523,7 +1523,7 @@ SK_PlugInBody_D3D11_ResolveSubresource_Override (
 __declspec (noinline)
 void
 STDMETHODCALLTYPE
-D3D11_DrawAuto_Override (_In_ ID3D11DeviceContext *This) noexcept
+SK_PlugInBody_D3D11_DrawAuto_Override (_In_ ID3D11DeviceContext *This) noexcept
 {
   SK_LOG_FIRST_CALL
 
@@ -1596,7 +1596,7 @@ SK_PlugInBody_D3D11_Draw_Override (
 __declspec (noinline)
 void
 STDMETHODCALLTYPE
-D3D11_DrawIndexedInstanced_Override (
+SK_PlugInBody_D3D11_DrawIndexedInstanced_Override (
   _In_ ID3D11DeviceContext *This,
   _In_ UINT                 IndexCountPerInstance,
   _In_ UINT                 InstanceCount,
@@ -1630,7 +1630,7 @@ D3D11_DrawIndexedInstanced_Override (
 __declspec (noinline)
 void
 STDMETHODCALLTYPE
-D3D11_DrawIndexedInstancedIndirect_Override (
+SK_PlugInBody_D3D11_DrawIndexedInstancedIndirect_Override (
   _In_ ID3D11DeviceContext *This,
   _In_ ID3D11Buffer        *pBufferForArgs,
   _In_ UINT                 AlignedByteOffsetForArgs ) noexcept
@@ -1655,7 +1655,7 @@ D3D11_DrawIndexedInstancedIndirect_Override (
 __declspec (noinline)
 void
 STDMETHODCALLTYPE
-D3D11_DrawInstanced_Override (
+SK_PlugInBody_D3D11_DrawInstanced_Override (
   _In_ ID3D11DeviceContext *This,
   _In_ UINT                 VertexCountPerInstance,
   _In_ UINT                 InstanceCount,
@@ -1688,7 +1688,7 @@ D3D11_DrawInstanced_Override (
 __declspec (noinline)
 void
 STDMETHODCALLTYPE
-D3D11_DrawInstancedIndirect_Override (
+SK_PlugInBody_D3D11_DrawInstancedIndirect_Override (
   _In_ ID3D11DeviceContext *This,
   _In_ ID3D11Buffer        *pBufferForArgs,
   _In_ UINT                 AlignedByteOffsetForArgs ) noexcept
@@ -1748,7 +1748,7 @@ SK_PlugInBody_D3D11_Dispatch_Override ( _In_ ID3D11DeviceContext *This,
 __declspec (noinline)
 void
 STDMETHODCALLTYPE
-D3D11_DispatchIndirect_Override (
+SK_PlugInBody_D3D11_DispatchIndirect_Override (
   _In_ ID3D11DeviceContext *This,
   _In_ ID3D11Buffer        *pBufferForArgs,
   _In_ UINT                 AlignedByteOffsetForArgs ) noexcept
@@ -2421,4 +2421,97 @@ D3D11_ResolveSubresource_Override (
     SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_RESOLVE_SUBRESOURCE,
       SK_D3D11_ResolveSubresourceArgs { { sizeof (SK_D3D11_ResolveSubresourceArgs) }, This, pDstResource, DstSubresource, pSrcResource, SrcSubresource, Format },
       [](auto& a) { return SK_PlugInBody_D3D11_ResolveSubresource_Override (a.pDevCtx, a.pDstResource, a.DstSubresource, a.pSrcResource, a.SrcSubresource, a.Format); } );
+}
+
+// Plug-in API: before / after events around Special K's own override
+__declspec (noinline)
+void
+STDMETHODCALLTYPE
+D3D11_DrawInstanced_Override (
+  _In_ ID3D11DeviceContext* This,
+  _In_ UINT                 VertexCountPerInstance,
+  _In_ UINT                 InstanceCount,
+  _In_ UINT                 StartVertexLocation,
+  _In_ UINT                 StartInstanceLocation ) noexcept
+{
+  return
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_INSTANCED,
+      SK_D3D11_DrawInstancedArgs { { sizeof (SK_D3D11_DrawInstancedArgs) }, This, VertexCountPerInstance, InstanceCount, StartVertexLocation, StartInstanceLocation },
+      [](auto& a) { return SK_PlugInBody_D3D11_DrawInstanced_Override (a.pDevCtx, a.VertexCountPerInstance, a.InstanceCount, a.StartVertexLocation, a.StartInstanceLocation); } );
+}
+
+// Plug-in API: before / after events around Special K's own override
+__declspec (noinline)
+void
+STDMETHODCALLTYPE
+D3D11_DrawIndexedInstanced_Override (
+  _In_ ID3D11DeviceContext* This,
+  _In_ UINT                 IndexCountPerInstance,
+  _In_ UINT                 InstanceCount,
+  _In_ UINT                 StartIndexLocation,
+  _In_ INT                  BaseVertexLocation,
+  _In_ UINT                 StartInstanceLocation ) noexcept
+{
+  return
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_INDEXED_INSTANCED,
+      SK_D3D11_DrawIndexedInstancedArgs { { sizeof (SK_D3D11_DrawIndexedInstancedArgs) }, This, IndexCountPerInstance, InstanceCount, StartIndexLocation, BaseVertexLocation, StartInstanceLocation },
+      [](auto& a) { return SK_PlugInBody_D3D11_DrawIndexedInstanced_Override (a.pDevCtx, a.IndexCountPerInstance, a.InstanceCount, a.StartIndexLocation, a.BaseVertexLocation, a.StartInstanceLocation); } );
+}
+
+// Plug-in API: before / after events around Special K's own override
+__declspec (noinline)
+void
+STDMETHODCALLTYPE
+D3D11_DrawAuto_Override (
+  _In_ ID3D11DeviceContext* This ) noexcept
+{
+  return
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_AUTO,
+      SK_D3D11_DrawAutoArgs { { sizeof (SK_D3D11_DrawAutoArgs) }, This },
+      [](auto& a) { return SK_PlugInBody_D3D11_DrawAuto_Override (a.pDevCtx); } );
+}
+
+// Plug-in API: before / after events around Special K's own override
+__declspec (noinline)
+void
+STDMETHODCALLTYPE
+D3D11_DrawInstancedIndirect_Override (
+  _In_ ID3D11DeviceContext* This,
+  _In_ ID3D11Buffer*        pBufferForArgs,
+  _In_ UINT                 AlignedByteOffsetForArgs ) noexcept
+{
+  return
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_INSTANCED_INDIRECT,
+      SK_D3D11_DrawInstancedIndirectArgs { { sizeof (SK_D3D11_DrawInstancedIndirectArgs) }, This, pBufferForArgs, AlignedByteOffsetForArgs },
+      [](auto& a) { return SK_PlugInBody_D3D11_DrawInstancedIndirect_Override (a.pDevCtx, a.pBufferForArgs, a.AlignedByteOffsetForArgs); } );
+}
+
+// Plug-in API: before / after events around Special K's own override
+__declspec (noinline)
+void
+STDMETHODCALLTYPE
+D3D11_DrawIndexedInstancedIndirect_Override (
+  _In_ ID3D11DeviceContext* This,
+  _In_ ID3D11Buffer*        pBufferForArgs,
+  _In_ UINT                 AlignedByteOffsetForArgs ) noexcept
+{
+  return
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DRAW_INDEXED_INSTANCED_INDIRECT,
+      SK_D3D11_DrawIndexedInstancedIndirectArgs { { sizeof (SK_D3D11_DrawIndexedInstancedIndirectArgs) }, This, pBufferForArgs, AlignedByteOffsetForArgs },
+      [](auto& a) { return SK_PlugInBody_D3D11_DrawIndexedInstancedIndirect_Override (a.pDevCtx, a.pBufferForArgs, a.AlignedByteOffsetForArgs); } );
+}
+
+// Plug-in API: before / after events around Special K's own override
+__declspec (noinline)
+void
+STDMETHODCALLTYPE
+D3D11_DispatchIndirect_Override (
+  _In_ ID3D11DeviceContext* This,
+  _In_ ID3D11Buffer*        pBufferForArgs,
+  _In_ UINT                 AlignedByteOffsetForArgs ) noexcept
+{
+  return
+    SK_PlugInAPI_D3D11_Void (SK_D3D11_EVENT_DISPATCH_INDIRECT,
+      SK_D3D11_DispatchIndirectArgs { { sizeof (SK_D3D11_DispatchIndirectArgs) }, This, pBufferForArgs, AlignedByteOffsetForArgs },
+      [](auto& a) { return SK_PlugInBody_D3D11_DispatchIndirect_Override (a.pDevCtx, a.pBufferForArgs, a.AlignedByteOffsetForArgs); } );
 }

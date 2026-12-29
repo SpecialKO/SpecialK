@@ -266,5 +266,26 @@ SK_XInput_ApplyDeadzone (XINPUT_STATE* state, float deadzone_percent);
 void
 SK_XInput_ApplyRemapping (XINPUT_STATE* state);
 
+// The controller in one of XInput's slots
+struct SK_XInput_Controller
+{
+  bool   connected    = false;
+  bool   steam_input  = false;                     // Made by Steam Input; vid and pid are the real one's then
+  WORD   vid          = 0,                         // 0: unknown
+         pid          = 0;
+  BYTE   battery_type = BATTERY_TYPE_DISCONNECTED; // Tells wired from wireless; DISCONNECTED: unknown
+  UINT64 last_active  = 0;                         // SK_QueryPerf, with a deadzone; 0: not since it is connected
+};
+
+struct SK_XInput_ControllerList
+{
+  SK_XInput_Controller real  [XUSER_MAX_COUNT], // By slot, as the hardware has them: without Special K's emulation
+                       steam [XUSER_MAX_COUNT]; // By slot, those that Steam Input makes
+};
+
+// Also reads them, at most every 8 ms: last_active needs this to be called each frame.  From any thread
+SK_XInput_ControllerList
+SK_XInput_GetControllers (void);
+
 
 #endif /* __SK__XINPUT_H__ */

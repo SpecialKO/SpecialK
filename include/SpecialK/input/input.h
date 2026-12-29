@@ -997,7 +997,6 @@ struct SK_HID_PlayStationDevice
   bool                 bTerminating             =   false;
   bool                 bAudioInit               =   false;
   bool                 bHeadphones              =   false;
-  bool                 bReported                =   false; // Has sent an input report since it connected
   bool                 bHeadphonesPlugged       =   false; // Its headphone jack is in use (bHeadphones is where audio is routed)
   bool                 bAdaptorEmpty            =   false; // SONY's wireless adaptor, without a controller connected to it
   volatile LONG        bUseSpeaker              =   FALSE; // A plug-in plays audio on the speaker, see setSpeaker (...)
@@ -1091,8 +1090,6 @@ struct SK_HID_PlayStationDevice
   std::vector <BYTE>            feature_report;
   HIDP_CAPS                     hid_caps;
   SK_ComPtr <IMMDevice>         audio_endpoint;
-  wchar_t                       wszAudioEndpointId [128] = { }; // Empty while Windows has no active audio device
-                                                                //   for it; see getAudioEndpointId (...)
 
   struct output_s {
              uint32_t           last_crc32c      = 0; // Avoid unnecessary output reports
@@ -1219,8 +1216,9 @@ struct SK_HID_PlayStationDevice
   void reset_force_feedback (void) noexcept;
 
   void initialize_audio     (SK_HID_DualSense_SetStateData* pReport);
-  void setAudioEndpoint     (IMMDevice* pDevice);
-  bool getAudioEndpointId   (wchar_t* wszId, size_t cchId) const;
+  // audio_endpoint, for more than one thread; nullptr while Windows has no active audio device for it
+  void                  setAudioEndpoint (IMMDevice* pDevice);
+  SK_ComPtr <IMMDevice> getAudioEndpoint (void) const;
   bool setSpeaker           (bool enable);
   bool initialize_serial    (void);
   void reset_device         (void);

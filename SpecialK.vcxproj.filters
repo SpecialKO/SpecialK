@@ -555,6 +555,12 @@
     <ClInclude Include="include\SpecialK\plugin\code_search.h">
       <Filter>Header Files\Plugins</Filter>
     </ClInclude>
+    <ClInclude Include="include\SpecialK\plugin\plugin_hooks.h">
+      <Filter>Header Files\Plugins</Filter>
+    </ClInclude>
+    <ClInclude Include="include\SpecialK\plugin\plugin_settings.h">
+      <Filter>Header Files\Plugins</Filter>
+    </ClInclude>
     <ClInclude Include="include\SpecialK\plugin\plugin_api.h">
       <Filter>Header Files\Plugins</Filter>
     </ClInclude>
@@ -3417,6 +3423,12 @@
       <Filter>Source Files\Plugins</Filter>
     </ClCompile>
     <ClCompile Include="src\plugins\code_search.cpp">
+      <Filter>Source Files\Plugins</Filter>
+    </ClCompile>
+    <ClCompile Include="src\plugins\plugin_hooks.cpp">
+      <Filter>Source Files\Plugins</Filter>
+    </ClCompile>
+    <ClCompile Include="src\plugins\plugin_settings.cpp">
       <Filter>Source Files\Plugins</Filter>
     </ClCompile>
     <ClCompile Include="src\plugins\plugin_api.cpp">

@@ -26,6 +26,7 @@ struct IUnknown;
 #include <Unknwnbase.h>
 
 #include <Windows.h>
+#include <functional>
 #include <vector>
 #include <typeindex>
 #include <memory>
@@ -67,6 +68,20 @@ public:
     ini_key     = key;
   }
 
+  bool is_key (const std::wstring& section, const std::wstring& key) const
+  {
+    return
+      ini_key == key && ini_section == section;
+  }
+
+  // See Parameter::override_live
+  virtual bool restore_live (const void* owner) { UNREFERENCED_PARAMETER (owner); return false; }
+  virtual void renew_live   (void)              { }
+
+  // For what a setting is while the game runs, and for the overrides of it
+  static inline std::mutex live_lock;
+  static bool              is_in_config (const void* addr) noexcept;
+
   // Returns true if a key exists but has no value
   virtual bool empty (void);
 
@@ -96,8 +111,167 @@ public:
   virtual void         store_str     (const std::wstring& str) = 0;
   virtual bool         load          (      value_type&   ref) = 0;
 
+  // The setting as it is while the game runs, in the form that it has in the INI file.
+  //
+  //   One that is loaded straight into config is bound to that by load; one that has another form there
+  //     needs a bind of its own, after its first load
+  void bind (std::function <value_type (void)> get, // (_T (void) would be the macro)
+             std::function <void (const _T&)>  set)
+  {
+    std::scoped_lock <std::mutex> _scope_lock (live_lock);
+
+    get_live_ = std::move (get);
+    set_live_ = std::move (set);
+    own_bind  = true;
+  }
+
+  void bind (_T& ref)
+  {
+    bind ([&ref](void)          { return ref; },
+          [&ref](const _T& val) { ref = val;  });
+  }
+
+  bool is_bound (void) const
+  {
+    std::scoped_lock <std::mutex> _scope_lock (live_lock);
+
+    return
+      static_cast <bool> (get_live_);
+  }
+
+  _T get_live (void) const
+  {
+    std::scoped_lock <std::mutex> _scope_lock (live_lock);
+
+    return
+      get_live_ ? get_live_ () : _T { };
+  }
+
+  // Changes it like the user does; nobody's override is left after that.  False if it was so already
+  bool set_live (const _T& val)
+  {
+    std::scoped_lock <std::mutex> _scope_lock (live_lock);
+
+    if ( (! (get_live_ && set_live_)) ||
+         (overrides.empty () && same (get_live_ (), val)) )
+      return false;
+
+    overrides.clear ();
+    set_live_       (val);
+
+    return true;
+  }
+
+  // Another value until owner takes it back.  The INI file keeps what the user has, and once the user
+  //   changes it, that is what counts.  Of several overrides, the last one does
+  void override_live (const void* owner, const _T& val)
+  {
+    std::scoped_lock <std::mutex> _scope_lock (live_lock);
+
+    if (! (get_live_ && set_live_))
+      return;
+
+    if (! is_overridden ())
+    {
+      overrides.clear ();
+      user_value = get_live_ ();
+    }
+
+    std::erase_if (overrides, [&](const auto& it) { return it.first == owner; });
+
+    set_live_ (val);
+
+    // (What became of it: some do not keep every value exactly)
+    overrides.emplace_back (owner, get_live_ ());
+  }
+
+  bool restore_live (const void* owner) override
+  {
+    std::scoped_lock <std::mutex> _scope_lock (live_lock);
+
+    const auto it =
+      std::find_if (overrides.begin (), overrides.end (), [&](const auto& ovr) { return ovr.first == owner; });
+
+    if (it == overrides.end ())
+      return false;
+
+    const bool in_use =
+      std::next (it) == overrides.end () && is_overridden ();
+
+    overrides.erase (it);
+
+    if (in_use)
+      set_live_ (overrides.empty () ? user_value : static_cast <_T> (overrides.back ().second));
+
+    return true;
+  }
+
+  // The INI file was loaded again, which put back what the user has: the last override is still wanted
+  void renew_live (void) override
+  {
+    std::scoped_lock <std::mutex> _scope_lock (live_lock);
+
+    if (overrides.empty () || is_overridden ())
+      return;
+
+    user_value = get_live_ ();
+
+    set_live_ (overrides.back ().second);
+  }
+
 protected:
+  static bool same (const _T& a, const _T& b)
+  {
+    if constexpr (std::is_same_v <_T, ImVec2>)
+      return a.x == b.x && a.y == b.y;
+    else
+      return a == b;
+  }
+
+  // Not if the user has changed it since
+  bool is_overridden (void) const
+  {
+    return
+      (! overrides.empty ()) && same (get_live_ (), overrides.back ().second);
+  }
+
+  // What goes to the INI file for val
+  _T to_store (const _T& val)
+  {
+    std::scoped_lock <std::mutex> _scope_lock (live_lock);
+
+    if (overrides.empty ())
+      return val;
+
+    if (! is_overridden ())
+    {
+      overrides.clear ();
+      return val;
+    }
+
+    return
+      same (val, overrides.back ().second) ? user_value : val;
+  }
+
+  // For load: that is where it is while the game runs, if it is in config
+  void loaded_into (_T& ref)
+  {
+    if ((! own_bind) && is_in_config (&ref))
+    {
+      bind (ref);
+
+      own_bind = false;
+    }
+  }
+
           value_type   value = { };
+
+private:
+  std::function <value_type (void)>         get_live_;
+  std::function <void (const _T&)>          set_live_;
+  bool                                      own_bind   = false; // not by load
+  std::vector <std::pair <const void*, _T>> overrides;          // the last one is in use
+  _T                                        user_value = { };   // behind them
 };
 
 class ParameterInt : public Parameter <int>
@@ -307,6 +481,38 @@ public:
 
     return params.back ().get ();
   }
+
+  // The parameter for this key of an INI file; nullptr if there is none
+  iParameter* find_parameter (const std::wstring& section, const std::wstring& key)
+  {
+    std::scoped_lock <std::mutex> _scope_lock (lock);
+
+    for (const auto& param : params)
+    {
+      if (param->is_key (section, key))
+        return param.get ();
+    }
+
+    return nullptr;
+  }
+
+  // Ends all of owner's overrides; returns how many there were
+  size_t restore_live (const void* owner)
+  {
+    std::scoped_lock <std::mutex> _scope_lock (lock);
+
+    return
+      std::count_if (params.cbegin (), params.cend (), [&](const auto& param) { return param->restore_live (owner); });
+  }
+
+  void renew_live (void)
+  {
+    std::scoped_lock <std::mutex> _scope_lock (lock);
+
+    for (const auto& param : params)
+      param->renew_live ();
+  }
+
   //----------------------------------------------------------------------------
   //template <> iParameter* create_parameter <int>          (const wchar_t* name);
   //template <> iParameter* create_parameter <int64_t>      (const wchar_t* name);

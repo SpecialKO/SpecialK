@@ -27,6 +27,7 @@
 
 #include <SpecialK/nvapi.h>
 #include <SpecialK/render/d3d11/d3d11_core.h>
+#include <SpecialK/plugin/plugin_settings.h>
 
 #include <SpecialK/storefront/epic.h>
 #include <filesystem>
@@ -571,6 +572,12 @@ auto LoadKeybind =
           binding->human_readable = ret->get_value ();
           binding->parse ();
         }
+
+        ret->bind (
+          [=](void)                    { return binding->human_readable; },
+          [=](const std::wstring& val) { binding->human_readable = val;
+                                         binding->parse (); }
+        );
 
         return ret;
       }
@@ -4856,6 +4863,11 @@ auto DeclKeybind =
   if ((debug_level & 0xffffffff) == 0)
     config.compatibility.disable_debug_features = true;
 
+  compatibility.debug_level->bind (
+    [](void)       { return config.compatibility.disable_debug_features ? 0 : 1;  },
+    [](int level)  {        config.compatibility.disable_debug_features = level == 0; }
+  );
+
                                              config.compatibility.environment_variables = L"";
   compatibility.environment_variables->load (config.compatibility.environment_variables);
 
@@ -4948,6 +4960,13 @@ auto DeclKeybind =
                          monitoring.disk.interval->load  (config.disk.interval);
                          monitoring.disk.type->load      (config.disk.type);
 
+  // Not loaded unless the OSD's state is remembered
+  monitoring.io.show->bind       (config.io.show);
+  monitoring.memory.show->bind   (config.mem.show);
+  monitoring.cpu.show->bind      (config.cpu.show);
+  monitoring.disk.show->bind     (config.disk.show);
+  monitoring.pagefile.show->bind (config.pagefile.show);
+
   monitoring.pagefile.interval->load (config.pagefile.interval);
 
   config.cpu.interval      = std::clamp (config.cpu.interval,      0.125f, 2.5f);
@@ -4969,6 +4988,12 @@ auto DeclKeybind =
   if (nvidia.api.disable->load (config.apis.NvAPI.enable))
      config.apis.NvAPI.enable = (! nvidia.api.disable->get_value ());
 
+  // The INI file has it the other way around
+  nvidia.api.disable->bind (
+    [](void)         { return  ! config.apis.NvAPI.enable; },
+    [](bool disable) { config.apis.NvAPI.enable = ! disable; }
+  );
+
   nvidia.api.disable_hdr->load    (config.apis.NvAPI.disable_hdr);
   nvidia.api.vulkan_bridge->load  (config.apis.NvAPI.vulkan_bridge);
   nvidia.bugs.snuffed_ansel->load (config.nvidia.bugs.snuffed_ansel);
@@ -4981,8 +5006,18 @@ auto DeclKeybind =
   if (amd.adl.disable->load (config.apis.ADL.enable))
      config.apis.ADL.enable = (! amd.adl.disable->get_value ());
 
+  amd.adl.disable->bind (
+    [](void)         { return  ! config.apis.ADL.enable; },
+    [](bool disable) { config.apis.ADL.enable = ! disable; }
+  );
+
   if (microsoft.d3dkmt.disable_perfdata->load (config.apis.D3DKMT.enable_perfdata))
      config.apis.D3DKMT.enable_perfdata = (! microsoft.d3dkmt.disable_perfdata->get_value ());
+
+  microsoft.d3dkmt.disable_perfdata->bind (
+    [](void)         { return  ! config.apis.D3DKMT.enable_perfdata; },
+    [](bool disable) { config.apis.D3DKMT.enable_perfdata = ! disable; }
+  );
 
   reshade_cfg.draw_first->load              (config.reshade.draw_first);
   reshade_cfg.unsafe_addons->load           (config.reshade.allow_unsafe_addons);
@@ -5028,19 +5063,19 @@ auto DeclKeybind =
     SK_Vulkan_DisableThirdPartyLayers ();
   }
 
-  std::wstring target_fps;
-
-  if (render.framerate.target_fps->load (target_fps))
+  // Either a number, or a part of the display's refresh rate (1/2)
+  const auto _ParseFPS =
+  [&rb](const std::wstring& text, float& fps)
   {
-    if (target_fps.find (L'/') != std::wstring::npos)
+    if (text.find (L'/') != std::wstring::npos)
     {
       int numerator = 1, denominator = 1;
 
-      swscanf (target_fps.c_str (), L"%i/%i", &numerator, &denominator);
+      swscanf (text.c_str (), L"%i/%i", &numerator, &denominator);
 
       if (denominator != 0)
       {
-        config.render.framerate.target_fps = static_cast <float> (
+        fps = static_cast <float> (
           (rb.getActiveRefreshRate () * numerator) / denominator
         );
       }
@@ -5048,33 +5083,39 @@ auto DeclKeybind =
 
     else
     {
-      swscanf (target_fps.c_str (), L"%f", &config.render.framerate.target_fps);
+      swscanf (text.c_str (), L"%f", &fps);
     }
-  }
+  };
+
+  std::wstring target_fps;
+
+  if (render.framerate.target_fps->load (target_fps))
+    _ParseFPS (target_fps, config.render.framerate.target_fps);
+
+  render.framerate.target_fps->bind (
+    [ ](void) { return SK_FormatStringW (L"%f", config.render.framerate.target_fps); },
+    [=](const std::wstring& fps)
+    {
+      _ParseFPS (fps, config.render.framerate.target_fps);
+
+      __target_fps = config.render.framerate.target_fps;
+    }
+  );
 
   std::wstring target_fps_bg;
 
   if (render.framerate.target_fps_bg->load (target_fps_bg))
-  {
-    if (target_fps_bg.find (L'/') != std::wstring::npos)
+    _ParseFPS (target_fps_bg, config.render.framerate.target_fps_bg);
+
+  render.framerate.target_fps_bg->bind (
+    [ ](void) { return SK_FormatStringW (L"%f", config.render.framerate.target_fps_bg); },
+    [=](const std::wstring& fps)
     {
-      int numerator = 1, denominator = 1;
+      _ParseFPS (fps, config.render.framerate.target_fps_bg);
 
-      swscanf (target_fps_bg.c_str (), L"%i/%i", &numerator, &denominator);
-
-      if (denominator != 0)
-      {
-        config.render.framerate.target_fps_bg = static_cast <float> (
-          (rb.getActiveRefreshRate () * numerator) / denominator
-        );
-      }
+      __target_fps_bg = config.render.framerate.target_fps_bg;
     }
-
-    else
-    {
-      swscanf (target_fps_bg.c_str (), L"%f", &config.render.framerate.target_fps_bg);
-    }
-  }
+  );
 
   render.framerate.last_refresh_rate->load    (config.render.framerate.last_refresh_rate);
   render.framerate.last_monitor_path->load    (config.render.framerate.last_monitor_path);
@@ -5162,6 +5203,8 @@ auto DeclKeybind =
 
   if (render.osd.hdr_luminance->load         (config.render.osd.hdr_luminance))
     rb.ui_luminance =                         config.render.osd.hdr_luminance;
+
+  render.osd.hdr_luminance->bind (rb.ui_luminance);
 
   // D3D9/11
   //
@@ -5568,6 +5611,11 @@ auto DeclKeybind =
   input.keyboard.alt_tab_adhd_pace->load (config.input.keyboard.alt_tab_adhd_pace);
   config.input.keyboard.
                     org_disabled_to_game= config.input.keyboard.disabled_to_game;
+  input.keyboard.disabled_to_game->bind  (
+    [](void)        { return config.input.keyboard.org_disabled_to_game; },
+    [](int disable) {        config.input.keyboard.org_disabled_to_game =
+                             config.input.keyboard.    disabled_to_game = disable; }
+  );
   input.keyboard.disable_ime->load       (config.input.keyboard.disable_ime);
   input.keyboard.prevent_no_legacy->load (config.input.keyboard.prevent_no_legacy);
   input.keyboard.prevent_no_hotkeys->load(config.input.keyboard.prevent_no_hotkeys);
@@ -5576,6 +5624,11 @@ auto DeclKeybind =
   input.mouse.disabled_to_game->load     (config.input.mouse.disabled_to_game);
   config.input.mouse.
                  org_disabled_to_game =   config.input.mouse.disabled_to_game;
+  input.mouse.disabled_to_game->bind     (
+    [](void)        { return config.input.mouse.org_disabled_to_game; },
+    [](int disable) {        config.input.mouse.org_disabled_to_game =
+                             config.input.mouse.    disabled_to_game = disable; }
+  );
   input.mouse.prevent_no_legacy->load    (config.input.mouse.prevent_no_legacy);
   input.mouse.prevent_capture->load      (config.input.mouse.prevent_capture);
 
@@ -5586,6 +5639,11 @@ auto DeclKeybind =
                             float fTimeout;
   if (input.cursor.timeout->load (fTimeout))
     config.input.cursor.timeout = (int)(1000.0 * fTimeout);
+
+  input.cursor.timeout->bind (
+    [](void)          { return static_cast <float> (config.input.cursor.timeout) / 1000.0f; },
+    [](float seconds) { config.input.cursor.timeout = static_cast <int> (1000.0 * seconds); }
+  );
 
   input.cursor.ui_capture->load          (config.input.ui.capture);
   input.cursor.hw_cursor->load           (config.input.ui.use_hw_cursor);
@@ -6828,6 +6886,9 @@ auto DeclKeybind =
     }
   }
 
+  // The INI file may have other values for plug-ins now
+  SK_PlugInSettings_Reload ();
+
   return (! empty);
   }
 
@@ -8051,6 +8112,8 @@ SK_SaveConfig ( std::wstring name,
   }
 
   skif_autostop_behavior->store                (config.skif.auto_stop_behavior);
+
+  SK_PlugInSettings_Store                      (dll_ini);
 
 
   wchar_t wszFullName [ MAX_PATH + 2 ] = { };

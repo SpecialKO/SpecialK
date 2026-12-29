@@ -2213,6 +2213,18 @@ void SK_D3D11_AssociatePShaderWithHUD (uint32_t crc32, bool set = true);
 
 extern SK_LazyGlobal <SK_D3D11_KnownShaders> SK_D3D11_Shaders;
 
+// What the shader tools can do with a shader
+enum class SK_D3D11_ShaderMark {
+  HUD,      // hidden together with the game's HUD
+  Hide,
+  OnTop,
+  Wireframe
+};
+
+// Sets such a mark, or takes one back; any thread, also before the game has created the shader.  False
+//   if this type of shader has no such mark, or there was none to take back
+bool SK_D3D11_MarkShader (SK_D3D11_ShaderType type, uint32_t crc32c, SK_D3D11_ShaderMark mark, bool set);
+
 #define SK_D3D11_DeclHUDShader_Vtx(crc32c)  {                    \
     InterlockedIncrement (&SK_D3D11_TrackingCount->Conditional); \
     SK_D3D11_Shaders->vertex.addTrackingRef (                    \

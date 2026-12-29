@@ -64,9 +64,11 @@
 // XINPUT_STATE, by its struct tag: Special K has its own XInput declarations,
 //   so this header does not include <Xinput.h>; plug-ins include it themselves
 struct _XINPUT_STATE;
+// Likewise from <mmdeviceapi.h>
+struct IMMDevice;
 
 #define SK_PLUGIN_API_MAJOR 1 // breaking change
-#define SK_PLUGIN_API_MINOR 3 // fields appended
+#define SK_PLUGIN_API_MINOR 4 // fields appended
 
 #define SK_PLUGIN_CALL __cdecl
 
@@ -140,13 +142,18 @@ typedef bool (SK_PLUGIN_CALL *SK_PlugInCB_XInputVirtualPad_pfn)(struct _XINPUT_S
 //
 //  Before: the arguments are writable.  A listener may point them elsewhere (a
 //    changed texture description, other viewports) for the rest of the call.
-//    Setting skip = true skips the call (and the remaining listeners' before
-//    step); for calls that return an HRESULT, hr is then returned to the game.
+//    Setting skip = true skips the call and the remaining listeners; for calls
+//    that return an HRESULT, hr is then returned to the game.
 //
 //  After: hr holds the result, and created objects are in their out pointers.
+//    A listener that skipped the call gets no after step.  Those called before it
+//    do since 1.4, with skip = true; older versions left it out.
 //
-//  Calls a listener makes on the same device or context from inside its own
-//    event do not raise that event again.
+//  A call a listener makes from inside its own event does not raise the event for
+//    it again.  Since 1.4 it does so for the listeners after it, which would not
+//    hear of the call otherwise: a listener can make the call itself, once, several
+//    times or changed, set skip, and the others see what is really drawn.  Older
+//    versions raised no event for such a call.
 //
 
 typedef enum SK_D3D11_Event {
@@ -160,7 +167,17 @@ typedef enum SK_D3D11_Event {
   SK_D3D11_EVENT_OM_SET_RENDER_TARGETS       = 7, // SK_D3D11_OMSetRenderTargetsArgs
   SK_D3D11_EVENT_RESOLVE_SUBRESOURCE         = 8, // SK_D3D11_ResolveSubresourceArgs
 
-  SK_D3D11_EVENT_COUNT_V1_0
+  SK_D3D11_EVENT_COUNT_V1_0,
+
+  // 1.4: the other draws and dispatches
+  SK_D3D11_EVENT_DRAW_INSTANCED                    =  9, // SK_D3D11_DrawInstancedArgs
+  SK_D3D11_EVENT_DRAW_INDEXED_INSTANCED            = 10, // SK_D3D11_DrawIndexedInstancedArgs
+  SK_D3D11_EVENT_DRAW_AUTO                         = 11, // SK_D3D11_DrawAutoArgs
+  SK_D3D11_EVENT_DRAW_INSTANCED_INDIRECT           = 12, // SK_D3D11_DrawInstancedIndirectArgs
+  SK_D3D11_EVENT_DRAW_INDEXED_INSTANCED_INDIRECT   = 13, // SK_D3D11_DrawIndexedInstancedIndirectArgs
+  SK_D3D11_EVENT_DISPATCH_INDIRECT                 = 14, // SK_D3D11_DispatchIndirectArgs
+
+  SK_D3D11_EVENT_COUNT_V1_4
 } SK_D3D11_Event;
 
 typedef enum SK_D3D11_Phase {
@@ -171,7 +188,7 @@ typedef enum SK_D3D11_Phase {
 typedef struct SK_D3D11_EventHeader {
   uint32_t       size;  // sizeof the whole args struct
   SK_D3D11_Phase phase;
-  bool           skip;  // before: set to skip the call
+  bool           skip;  // before: set to skip the call; after: a later listener did (1.4)
   HRESULT        hr;    // before + skip: returned to the game; after: the result
 } SK_D3D11_EventHeader;
 
@@ -247,8 +264,71 @@ typedef struct SK_D3D11_ResolveSubresourceArgs {
   DXGI_FORMAT          Format;
 } SK_D3D11_ResolveSubresourceArgs;
 
+typedef struct SK_D3D11_DrawInstancedArgs {
+  SK_D3D11_EventHeader hdr;
+  ID3D11DeviceContext* pDevCtx;
+  UINT                 VertexCountPerInstance;
+  UINT                 InstanceCount;
+  UINT                 StartVertexLocation;
+  UINT                 StartInstanceLocation;
+} SK_D3D11_DrawInstancedArgs;
+
+typedef struct SK_D3D11_DrawIndexedInstancedArgs {
+  SK_D3D11_EventHeader hdr;
+  ID3D11DeviceContext* pDevCtx;
+  UINT                 IndexCountPerInstance;
+  UINT                 InstanceCount;
+  UINT                 StartIndexLocation;
+  INT                  BaseVertexLocation;
+  UINT                 StartInstanceLocation;
+} SK_D3D11_DrawIndexedInstancedArgs;
+
+typedef struct SK_D3D11_DrawAutoArgs {
+  SK_D3D11_EventHeader hdr;
+  ID3D11DeviceContext* pDevCtx;
+} SK_D3D11_DrawAutoArgs;
+
+typedef struct SK_D3D11_DrawInstancedIndirectArgs {
+  SK_D3D11_EventHeader hdr;
+  ID3D11DeviceContext* pDevCtx;
+  ID3D11Buffer*        pBufferForArgs;
+  UINT                 AlignedByteOffsetForArgs;
+} SK_D3D11_DrawInstancedIndirectArgs;
+
+typedef struct SK_D3D11_DrawIndexedInstancedIndirectArgs {
+  SK_D3D11_EventHeader hdr;
+  ID3D11DeviceContext* pDevCtx;
+  ID3D11Buffer*        pBufferForArgs;
+  UINT                 AlignedByteOffsetForArgs;
+} SK_D3D11_DrawIndexedInstancedIndirectArgs;
+
+typedef struct SK_D3D11_DispatchIndirectArgs {
+  SK_D3D11_EventHeader hdr;
+  ID3D11DeviceContext* pDevCtx;
+  ID3D11Buffer*        pBufferForArgs;
+  UINT                 AlignedByteOffsetForArgs;
+} SK_D3D11_DispatchIndirectArgs;
+
 // args points at the event's args struct, which starts with SK_D3D11_EventHeader
 typedef void (SK_PLUGIN_CALL *SK_D3D11_Callback)(SK_D3D11_Event ev, SK_D3D11_EventHeader* args, void* user);
+
+// For d3d11_mark_shader (1.4)
+typedef enum SK_ShaderStage {
+  SK_SHADER_VERTEX   = 0,
+  SK_SHADER_PIXEL    = 1,
+  SK_SHADER_GEOMETRY = 2,
+  SK_SHADER_HULL     = 3,
+  SK_SHADER_DOMAIN   = 4,
+  SK_SHADER_COMPUTE  = 5
+} SK_ShaderStage;
+
+typedef enum SK_ShaderMark {
+  SK_SHADER_MARK_HUD       = 0, // it draws the game's HUD: hidden by Special K's key for that, and in its
+                                //   screenshots without HUD
+  SK_SHADER_MARK_HIDE      = 1, // nothing is drawn with it (compute shaders: not run)
+  SK_SHADER_MARK_ON_TOP    = 2, // drawn over everything that is there already, whatever its depth
+  SK_SHADER_MARK_WIREFRAME = 3
+} SK_ShaderMark;
 
 // A pixel shader constant buffer override (Special K's existing mechanism):
 //   while enabled, bytes [start_addr, start_addr + size) of the constant buffer bound
@@ -291,6 +371,17 @@ typedef enum SK_CfgKey {
 
   SK_CFG_COUNT_V1_0
 } SK_CfgKey;
+
+// For get_setting and set_setting (1.4)
+typedef enum SK_SettingType {
+  SK_SETTING_BOOL  = 0, // bool
+  SK_SETTING_INT   = 1, // int32_t
+  SK_SETTING_FLOAT = 2, // float
+  SK_SETTING_INT64 = 3, // int64_t
+  SK_SETTING_TEXT  = 4  // UTF-8 with its NUL, as in the INI file: any setting can be read and set like this
+} SK_SettingType;
+
+#define SK_SETTING_SAVE 0x1u // as if the user had changed it: also for the next starts
 
 //////////////////////////////////////////////////////////////////////////////
 // Console
@@ -350,10 +441,19 @@ typedef enum SK_PathId {
 #define SK_IMGUI_WANTS_MOUSE        0x1u // Special K's UI uses the mouse
 #define SK_IMGUI_WANTS_KEYBOARD     0x2u // Special K's UI uses the keyboard
 #define SK_IMGUI_CONTROL_PANEL_OPEN 0x4u // the control panel is open
+#define SK_IMGUI_WANTS_GAMEPAD      0x8u // Special K's UI uses the gamepad (1.4; an older one never sets this)
 
 //////////////////////////////////////////////////////////////////////////////
-// Controllers and audio devices (1.1)
+// Controllers (1.4)
 //////////////////////////////////////////////////////////////////////////////
+
+// Whose buttons it has
+typedef enum SK_ControllerFamily {
+  SK_CONTROLLER_PLAYSTATION = 1,
+  SK_CONTROLLER_XBOX        = 2, // or one that works like it: everything that XInput knows
+  SK_CONTROLLER_NINTENDO    = 3, // through Steam Input only
+  SK_CONTROLLER_OTHER       = 4
+} SK_ControllerFamily;
 
 typedef enum SK_ControllerModel {
   SK_CONTROLLER_DUALSHOCK3     = 1,
@@ -365,28 +465,26 @@ typedef enum SK_ControllerModel {
 typedef enum SK_ControllerConnection {
   SK_CONTROLLER_USB       = 1,
   SK_CONTROLLER_BLUETOOTH = 2,
-  SK_CONTROLLER_ADAPTOR   = 3  // SONY's USB wireless adaptor for the DualShock 4
+  SK_CONTROLLER_ADAPTOR   = 3, // SONY's USB wireless adaptor for the DualShock 4
+  SK_CONTROLLER_WIRELESS  = 4  // XInput does not tell whether that is Bluetooth or an adaptor
 } SK_ControllerConnection;
 
 typedef struct SK_ControllerInfo {
   uint32_t id;           // the same one for as long as the game runs, also when it is connected again
-  uint32_t model;        // SK_ControllerModel; a newer Special K may know more of them
-  uint32_t connection;   // SK_ControllerConnection
-  uint16_t vid, pid;
-  uint32_t ready;        // 1: it has sent input since it was connected; headphones is not known before
-  uint32_t headphones;   // 1: its headphone jack is in use
+                         //   (one of XInput's: the same slot)
+  uint32_t family;       // SK_ControllerFamily
+  uint32_t model;        // SK_ControllerModel, 0: none of those; a newer Special K may know more of them
+  uint32_t connection;   // SK_ControllerConnection, 0: unknown
+  uint16_t vid, pid;     // 0: unknown
+  int32_t  xinput_slot;  // 0 to 3; -1: not one of XInput's.  (Special K can show a PlayStation controller
+                         //   to the game as slot 0; that is still -1)
+  uint32_t steam_input;  // 1: Special K only knows it through Steam Input
+  uint32_t active;       // 1: the one that was used last, or the first one while none has been.  Exactly
+                         //   one of them is
   uint64_t last_active;  // QueryPerformanceCounter when a button or stick last moved, 0: not so far
-  wchar_t  audio_device [128]; // the ID of its audio device in Windows; empty: none, or turned off.
-                               //   Always empty on Bluetooth, and on the first DualShock 4 (PID 05C4)
+  uint32_t headphones;   // 1: its headphone jack is in use (PlayStation controllers)
+  uint32_t audio;        // 1: Windows has an audio device for it, see controller_audio_endpoint
 } SK_ControllerInfo;
-
-typedef struct SK_AudioDevice {
-  wchar_t  id   [128];
-  wchar_t  name [128];   // as Windows shows it
-  float    volume;       // the device's own, 0 to 1
-  uint32_t muted;
-  uint32_t is_default;   // 1: what programs play on unless told otherwise
-} SK_AudioDevice;
 
 //////////////////////////////////////////////////////////////////////////////
 // Displays (1.2)
@@ -469,6 +567,9 @@ typedef struct SK_PlugInAPI {
 
   // Hooks on game code, owned and removed on unload; returns an MH_STATUS (0 = MH_OK).
   //   The hook is queued: it takes effect at the next apply_queued_hooks.
+  //   A function that Special K or another plug-in has hooked can be hooked, too: the last plug-in is called
+  //     first, then the ones before it, and Special K keeps its own.  (Before 1.4 it took the place of any
+  //     hook that was there.)  *orig can change later, so do not keep a copy of it
   int    (SK_PLUGIN_CALL *create_hook)       (HMODULE owner, const wchar_t* name, void* target, void* detour, void** orig);
   int    (SK_PLUGIN_CALL *apply_queued_hooks)(void);
 
@@ -532,22 +633,27 @@ typedef struct SK_PlugInAPI {
   //   NULL when the renderer has no such support.
   void*    (SK_PLUGIN_CALL *imgui_hdr_nits_callback)(void);
 
-  // 1.1: controllers and audio devices
+  // 1.4: controllers.  (1.1 to 1.3 had other functions in these places, and no plug-in was released for
+  //   them: look at minor)
 
-  // The PlayStation controllers that are connected, up to count of them, each cb bytes apart
-  //   (sizeof (SK_ControllerInfo)); returns how many there are.  Special K reads them anyway, so
-  //   this costs next to nothing.  SK_PLUGIN_CB_CONTROLLERS_CHANGED comes when anything but
-  //   last_active changes.  None until Special K has looked for them, soon after the first frame
+  // The controllers that are connected, up to count of them, each cb bytes apart
+  //   (sizeof (SK_ControllerInfo)); returns how many there are: PlayStation controllers, everything that
+  //   XInput knows, and what Steam Input makes of others (a Switch Pro Controller ...).  A controller is
+  //   there once, also when Special K or Steam Input shows it to the game as an Xbox one.
+  //   Special K reads them anyway, so this costs next to nothing.  SK_PLUGIN_CB_CONTROLLERS_CHANGED comes
+  //   when anything but last_active changes, so also when another one is used than before; for
+  //   last_active of those in XInput's slots, a plug-in has to listen for it.
+  //   None until Special K has looked for them, soon after the first frame
   uint32_t (SK_PLUGIN_CALL *get_controllers)     (SK_ControllerInfo* out, uint32_t count, uint32_t cb);
   // Has a controller play its audio device on its speaker (true), or as it does by itself (false).
   //   The speaker plays the right channel; a DualSense's channels 3 and 4 are its vibration motors.
   //   Takes a few milliseconds: not for the render thread
   bool     (SK_PLUGIN_CALL *controller_speaker)  (uint32_t id, bool enable);
-  // A playback device by its ID (NULL: the default one).  This and set_audio_volume need a thread
-  //   that has initialized COM, and take a few milliseconds
-  bool     (SK_PLUGIN_CALL *get_audio_device)    (const wchar_t* id, SK_AudioDevice* out, uint32_t cb);
-  // The device's own volume, 0 to 1, as in Windows' settings; it stays that way after the game
-  bool     (SK_PLUGIN_CALL *set_audio_volume)    (const wchar_t* id, float volume, bool muted);
+  // The controller's audio device, as Special K keeps it (AddRef'd, NULL when there is none): a
+  //   DualSense's or a DualShock 4's on a cable or on SONY's adaptor.  None on Bluetooth, and for the
+  //   first DualShock 4 (PID 05C4).  Once it is gone from Windows, what was made with it fails
+  struct IMMDevice* (SK_PLUGIN_CALL *controller_audio_endpoint)(uint32_t id);
+  void*    reserved; // NULL
 
   // 1.2: shaders, key bindings, displays and the cursor
 
@@ -594,6 +700,42 @@ typedef struct SK_PlugInAPI {
   // Puts back what owner changed in this range now, or all of it (addr NULL).  Bytes that another
   //   plug-in has changed since stay as they are until it goes.  Returns the number of places
   uint32_t (SK_PLUGIN_CALL *restore_code)         (HMODULE owner, void* addr, uint32_t length);
+
+  // 1.4: settings by name, and shader marks.  Settings can be read and set from any thread
+
+  // Reads a setting: one of Special K's by the section and name it has in an INI file, as it is now
+  //   ("Render.FrameRate", "SleeplessRenderThread"), or, with section NULL, one of the plug-in's own.
+  //   Also what else there is in the game's INI file, for a plug-in that was a part of Special K before: that
+  //   can only be read
+  //   Returns its size in bytes, and copies it to value if it fits in cb.  0 when there is none, it is of
+  //   another type, or (a few of Special K's, such as Window.System XOffset) it has another form while the
+  //   game runs than in the INI file
+  uint32_t (SK_PLUGIN_CALL *get_setting)          (HMODULE owner, const char* section, const char* name,
+                                                   uint32_t type, void* value, uint32_t cb);
+  // Changes a setting; value NULL takes that back.
+  //
+  //   One of Special K's (section and name as above) is only changed for as long as owner is there: the
+  //   user's own value stays in the INI file, and is used again after that.  If the user changes it in the
+  //   control panel meanwhile, theirs counts.  With SK_SETTING_SAVE it is changed for good; some are for all
+  //   of the user's games.  Special K looks at many settings only when the game starts, so set them in
+  //   init, and those that have to do with its start may even be too late then
+  //
+  //   One of the plug-in's own (section NULL) is always saved, in the section [PlugIn.<name>] of the game's
+  //   INI file.  Text is one line; an empty one is as none, a float keeps six decimals, and "Enable" is
+  //   Special K's.  The file is written a moment later, on another thread: cheap enough for a slider.
+  //
+  //   False if get_setting would not find it either, or it cannot be named or saved like this
+  bool     (SK_PLUGIN_CALL *set_setting)          (HMODULE owner, const char* section, const char* name,
+                                                   uint32_t type, const void* value, uint32_t flags);
+  // What Special K's shader tools can do with a shader: stage is SK_ShaderStage, crc32c its number (see
+  //   d3d11_shader_crc32c; the game does not have to have created it yet), mark SK_ShaderMark, for
+  //   compute shaders only SK_SHADER_MARK_HIDE.  Returns a cookie for unregister_cb, which takes it back
+  void*    (SK_PLUGIN_CALL *d3d11_mark_shader)    (HMODULE owner, uint32_t stage, uint32_t crc32c, uint32_t mark);
+  // Whether frames are generated now, as far as Special K knows: its frame rate limiter and statistics
+  //   go by that.  It notices a game's own DLSS Frame Generation; for one that it does not (added by a mod,
+  //   for example), set tells it, whenever that is turned on or off.  Off again when owner is unloaded
+  bool     (SK_PLUGIN_CALL *get_frame_generation) (void);
+  void     (SK_PLUGIN_CALL *set_frame_generation) (HMODULE owner, bool active);
 } SK_PlugInAPI;
 
 // Exported by SpecialK64.dll / SpecialK32.dll; NULL when major differs or min_minor is too new

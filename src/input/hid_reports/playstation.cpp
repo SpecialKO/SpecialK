@@ -263,44 +263,22 @@ static SRWLOCK SK_HID_AudioEndpointLock = SRWLOCK_INIT;
 void
 SK_HID_PlayStationDevice::setAudioEndpoint (IMMDevice* pDevice)
 {
-  wchar_t* wszId = nullptr;
-
-  if (pDevice != nullptr && FAILED (pDevice->GetId (&wszId)))
-    return;
+  SK_ComPtr <IMMDevice> last; // Released without the lock
 
   AcquireSRWLockExclusive (&SK_HID_AudioEndpointLock);
-
-  if (pDevice != nullptr)
-  {
-    if (0 != _wcsicmp (wszAudioEndpointId, wszId))
-    {
-      // Never released: other threads use this pointer without the lock
-      if (audio_endpoint.p != nullptr)
-          audio_endpoint.p->AddRef ();
-
-      audio_endpoint = pDevice;
-    }
-
-    wcsncpy_s (wszAudioEndpointId, wszId, _TRUNCATE);
-  }
-
-  else
-    *wszAudioEndpointId = L'\0';
-
+  last           = audio_endpoint;
+  audio_endpoint = pDevice;
   ReleaseSRWLockExclusive (&SK_HID_AudioEndpointLock);
-
-  if (wszId != nullptr)
-    CoTaskMemFree (wszId);
 }
 
-bool
-SK_HID_PlayStationDevice::getAudioEndpointId (wchar_t* wszId, size_t cchId) const
+SK_ComPtr <IMMDevice>
+SK_HID_PlayStationDevice::getAudioEndpoint (void) const
 {
   AcquireSRWLockShared    (&SK_HID_AudioEndpointLock);
-  wcsncpy_s (wszId, cchId, wszAudioEndpointId, _TRUNCATE);
+  SK_ComPtr <IMMDevice> endpoint = audio_endpoint;
   ReleaseSRWLockShared    (&SK_HID_AudioEndpointLock);
 
-  return *wszId != L'\0';
+  return endpoint;
 }
 
 bool
@@ -311,8 +289,15 @@ SK_HID_FindPlayStationAudioEndpoints (void)
   for ( auto& controller : SK_HID_PlayStationControllers )
   {
     // Nothing to find for Bluetooth: Windows has no audio device for it
-    if ( (! controller.bConnected) || controller.bBluetooth || controller.bDualShock3 )
+    if (controller.bBluetooth || controller.bDualShock3)
       continue;
+
+    // It may come back with another one
+    if (! controller.bConnected)
+    {
+      controller.setAudioEndpoint (nullptr);
+      continue;
+    }
 
     wired = true;
 
@@ -2714,8 +2699,6 @@ SK_HID_PlayStationDevice::request_input_report (void)
               if (pDevice->buttons [11].state) pDevice->xinput.report.Gamepad.wButtons |= XINPUT_GAMEPAD_RIGHT_THUMB;
             }
 
-            pDevice->bReported = true;
-
             LARGE_INTEGER
                    tNow = SK_QueryPerf ();
             INT64 tLast = std::exchange (pDevice->latency.last_poll, tNow.QuadPart);
@@ -3278,7 +3261,7 @@ SK_HID_PlayStationDevice::write_output_report (bool force)
 
               pDevice->bHeadphones = false;
 
-              if (pDevice->audio_endpoint != nullptr)
+              if (const auto audio_endpoint = pDevice->getAudioEndpoint (); audio_endpoint.p != nullptr)
               {
                 SK_IMMDeviceEnumerator pDevEnum  = nullptr;
                 SK_IMMDevice           pAudioDev = nullptr;
@@ -3295,7 +3278,7 @@ SK_HID_PlayStationDevice::write_output_report (bool force)
                     PropVariantInit (&friendly_name_dev);
 
                     SK_ComPtr <IPropertyStore>                                             pPropertyStoreDev;
-                    if (SUCCEEDED (pDevice->audio_endpoint->OpenPropertyStore (STGM_READ, &pPropertyStoreDev.p)) &&
+                    if (SUCCEEDED (audio_endpoint.p->OpenPropertyStore (STGM_READ, &pPropertyStoreDev.p)) &&
                         SUCCEEDED (pPropertyStoreDev->GetValue (PKEY_Device_FriendlyName, &friendly_name_dev)))
                     {
                       PROPVARIANT       friendly_name_default = {};
@@ -5403,7 +5386,6 @@ SK_HID_PlayStationDevice::reset_device (void)
   bAudioInit  = false;
   bHeadphones = false;
 
-  bReported          = false;
   bHeadphonesPlugged = false;
   bAdaptorEmpty      = false;
 

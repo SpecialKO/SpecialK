@@ -29,6 +29,8 @@
 #include <SpecialK/plugin/plugin_api.h>
 #include <SpecialK/plugin/plugin_manager.h>
 #include <SpecialK/plugin/code_search.h>
+#include <SpecialK/plugin/plugin_hooks.h>
+#include <SpecialK/plugin/plugin_settings.h>
 #include <SpecialK/render/screenshot.h>
 #include <SpecialK/render/d3d11/d3d11_core.h>
 #include <SpecialK/render/d3d11/d3d11_state_tracker.h>
@@ -62,24 +64,23 @@ namespace
     D3D11,
     Command,
     Variable,
-    CBufferOverride
+    CBufferOverride,
+    ShaderMark
   };
 
   struct registration_s {
     uint64_t    id     = 0;
     reg_kind    kind   = reg_kind::Callback;
     HMODULE     owner  = nullptr;
-    uint32_t    type   = 0;       // callback type or D3D11 event
+    uint32_t    type   = 0;       // callback type, D3D11 event or shader mark
     void*       fn     = nullptr;
     void*       user   = nullptr;
     std::string name;             // console command / variable
     d3d11_shader_tracking_s::cbuffer_override_s*
                 cbuffer = nullptr;
-  };
-
-  struct hook_s {
-    HMODULE owner  = nullptr;
-    void*   target = nullptr;
+    uint32_t    crc32c = 0;       // shader mark
+    SK_D3D11_ShaderType
+                stage  = SK_D3D11_ShaderType::Invalid;
   };
 
   // Listeners for each callback type and D3D11 event, published as immutable
@@ -93,17 +94,16 @@ namespace
   using listener_list = std::vector <listener_s>;
 
   constexpr size_t num_cb_types     = SK_PLUGIN_CB_COUNT_V1_2;
-  constexpr size_t num_d3d11_events = SK_D3D11_EVENT_COUNT_V1_0;
+  constexpr size_t num_d3d11_events = SK_D3D11_EVENT_COUNT_V1_4;
 
   struct registry_s {
     std::mutex                                       lock;
     std::vector <registration_s>                     regs;
-    std::vector <hook_s>                             hooks;
     uint64_t                                         next_id = 1;
 
     std::atomic <std::shared_ptr <const listener_list>> callbacks [num_cb_types];
     std::atomic <std::shared_ptr <const listener_list>> d3d11     [num_d3d11_events];
-    std::atomic <uint32_t>                              d3d11_count [num_d3d11_events] = { };
+    std::atomic <uint64_t>                              d3d11_last [num_d3d11_events] = { }; // the last listener's id (0: none)
 
     std::vector <HMODULE>                            cursor_owners;   // who has the cursor confined
     std::atomic <bool>                               cursor_confined = false;
@@ -135,7 +135,7 @@ namespace
 
     for (size_t i = 0; i < num_d3d11_events; ++i)
     {
-      reg.d3d11_count [i].store (static_cast <uint32_t> (d3d11 [i].size ()));
+      reg.d3d11_last [i].store (d3d11 [i].empty () ? 0 : d3d11 [i].back ().id);
       reg.d3d11       [i].store (std::make_shared <const listener_list> (std::move (d3d11 [i])));
     }
   }
@@ -185,6 +185,10 @@ namespace
           r.cbuffer->Enable = false;
           r.cbuffer->parent = 0;
         }
+        break;
+
+      case reg_kind::ShaderMark:
+        SK_D3D11_MarkShader (r.stage, r.crc32c, static_cast <SK_D3D11_ShaderMark> (r.type), false);
         break;
 
       default:
@@ -376,25 +380,8 @@ namespace
 
   int SK_PLUGIN_CALL api_create_hook (HMODULE owner, const wchar_t* name, void* target, void* detour, void** orig)
   {
-    if (target == nullptr || detour == nullptr)
-      return MH_ERROR_NOT_EXECUTABLE;
-
-    MH_STATUS status =
-      SK_CreateFuncHook ( name != nullptr ? name : L"PlugIn Hook",
-                            target, detour, orig );
-
-    if (status == MH_OK)
-    {
-      status =
-        MH_QueueEnableHook (target);
-
-      auto& reg = registry ();
-      std::scoped_lock lock (reg.lock);
-
-      reg.hooks.push_back ({ owner, target });
-    }
-
-    return status;
+    return
+      SK_PlugInHooks_Create (owner, name, target, detour, orig);
   }
 
   int SK_PLUGIN_CALL api_apply_queued_hooks (void)
@@ -803,6 +790,7 @@ namespace
     if (SK_ImGui_WantMouseCapture    ()) wants |= SK_IMGUI_WANTS_MOUSE;
     if (SK_ImGui_WantKeyboardCapture ()) wants |= SK_IMGUI_WANTS_KEYBOARD;
     if (SK_ImGui_Visible)                wants |= SK_IMGUI_CONTROL_PANEL_OPEN;
+    if (SK_ImGui_WantGamepadCapture  ()) wants |= SK_IMGUI_WANTS_GAMEPAD;
 
     return wants;
   }
@@ -866,7 +854,7 @@ namespace
   }
 
   //////////////////////////////////////////////////////////////////////////
-  // Controllers and audio devices
+  // Controllers
   //////////////////////////////////////////////////////////////////////////
 
   // Structs grow at the end: a plug-in gets as much as it knows of
@@ -888,10 +876,15 @@ namespace
     const bool adaptor =
       (dev.pid == SK_HID_PID_DUALSHOCK4_DONGLE);
 
-    if (adaptor && (dev.bAdaptorEmpty || (! dev.bReported)))
+    // Since it was connected; its headphone jack is not known before
+    const bool reported =
+      (dev.latency.last_poll != 0);
+
+    if (adaptor && (dev.bAdaptorEmpty || (! reported)))
       return false;
 
     info.id          = id;
+    info.family      = SK_CONTROLLER_PLAYSTATION;
     info.model       = dev.bDualSenseEdge ? SK_CONTROLLER_DUALSENSE_EDGE :
                        dev.bDualSense     ? SK_CONTROLLER_DUALSENSE      :
                        dev.bDualShock4    ? SK_CONTROLLER_DUALSHOCK4     :
@@ -901,38 +894,148 @@ namespace
                                             SK_CONTROLLER_USB;
     info.vid         = dev.vid;
     info.pid         = dev.pid;
-    info.ready       = dev.bReported          ? 1 : 0;
-    info.headphones  = dev.bHeadphonesPlugged ? 1 : 0;
+    info.xinput_slot = -1;
     info.last_active = ReadULong64Acquire (&dev.xinput.last_active);
-
-    if (info.connection != SK_CONTROLLER_BLUETOOTH)
-      dev.getAudioEndpointId (info.audio_device, std::size (info.audio_device));
+    info.headphones  = dev.bHeadphonesPlugged ? 1 : 0;
+    info.audio       = reported && (! dev.bBluetooth) && dev.getAudioEndpoint ().p != nullptr ? 1 : 0;
 
     return true;
   }
 
-  uint32_t SK_PLUGIN_CALL api_get_controllers (SK_ControllerInfo* out, uint32_t count, uint32_t cb)
+  uint32_t controller_family (uint16_t vid, uint16_t pid)
   {
-    if (! SK_HID_IsPlayStationSetupFinished ())
-      return 0;
+    return vid == SK_HID_VID_SONY || SK_HID_IsDeviceDualSenseCompatible (vid, pid)
+                                       ? SK_CONTROLLER_PLAYSTATION :
+           vid == SK_HID_VID_MICROSOFT ? SK_CONTROLLER_XBOX        :
+           vid == SK_HID_VID_NINTENDO  ? SK_CONTROLLER_NINTENDO    :
+                                         SK_CONTROLLER_OTHER;
+  }
 
-    uint32_t id        = 0,
-             connected = 0;
+  void controller_info (const SK_XInput_Controller& dev, uint32_t slot, SK_ControllerInfo& info)
+  {
+    // PlayStation controllers have their place in Special K's list as their id
+    static constexpr uint32_t _XInputIds = 0x1000,
+                              _SteamIds  = 0x2000;
 
-    for (const auto& dev : SK_HID_PlayStationControllers)
+    info = { };
+
+    info.id          = slot + (dev.steam_input ? _SteamIds : _XInputIds);
+    info.connection  = dev.battery_type == BATTERY_TYPE_DISCONNECTED ? 0                 :
+                       dev.battery_type == BATTERY_TYPE_WIRED        ? SK_CONTROLLER_USB :
+                                                                       SK_CONTROLLER_WIRELESS;
+    info.vid         = dev.vid;
+    info.pid         = dev.pid;
+    info.last_active = dev.last_active;
+    info.family      = dev.steam_input ? controller_family (dev.vid, dev.pid)
+                                       : SK_CONTROLLER_XBOX;
+    info.xinput_slot = static_cast <int32_t> (slot);
+    info.steam_input = dev.steam_input ? 1 : 0;
+  }
+
+  struct controllers_s {
+    SK_ControllerInfo info [16];
+    uint32_t          count = 0;
+
+    // The next one to fill in; the last one again if there is no more room
+    SK_ControllerInfo& next (void) { return info [std::min (count, static_cast <uint32_t> (std::size (info)) - 1)]; }
+    void               add  (void) { count = std::min (count + 1,  static_cast <uint32_t> (std::size (info)));      }
+  };
+
+  // All of them, each once
+  void list_controllers (controllers_s& list)
+  {
+    if (SK_HID_IsPlayStationSetupFinished ())
     {
-      SK_ControllerInfo info;
+      uint32_t id = 0;
 
-      if (! controller_info (dev, id++, info))
-        continue;
-
-      if (out != nullptr && connected < count)
-        copy_sized (reinterpret_cast <uint8_t *> (out) + static_cast <size_t> (connected) * cb, info, cb);
-
-      ++connected;
+      for (const auto& dev : SK_HID_PlayStationControllers)
+      {
+        if (controller_info (dev, id++, list.next ()))
+          list.add ();
+      }
     }
 
-    return connected;
+    const auto xinput =
+      SK_XInput_GetControllers ();
+
+    for (uint32_t i = 0; i < XUSER_MAX_COUNT; ++i)
+    {
+      if (xinput.real [i].connected)
+      {
+        controller_info (xinput.real [i], i, list.next ());
+        list.add        ();
+      }
+    }
+
+    // What Steam Input makes is only listed if the real one is not there yet: first by its numbers, then
+    //   any of its kind that is left, as XInput and Steam can have different ones for the same controller
+    bool       taken [std::size (list.info)] = { };
+    const auto _Listed = [&, real = list.count](auto&& same) -> bool
+    {
+      for (uint32_t i = 0; i < real; ++i)
+      {
+        if ((! taken [i]) && same (list.info [i]))
+          return (taken [i] = true);
+      }
+
+      return false;
+    };
+
+    SK_ControllerInfo steam [XUSER_MAX_COUNT];
+    uint32_t          left = 0;
+
+    for (uint32_t i = 0; i < XUSER_MAX_COUNT; ++i)
+    {
+      if (! xinput.steam [i].connected)
+        continue;
+
+      auto& info = steam [left];
+
+      controller_info (xinput.steam [i], i, info);
+
+      if (info.vid == 0 || ! _Listed ([&](const auto& it) { return it.vid == info.vid && it.pid == info.pid; }))
+        ++left;
+    }
+
+    for (uint32_t i = 0; i < left; ++i)
+    {
+      const auto& info   = steam [i];
+      const auto  family =
+        (info.family == SK_CONTROLLER_OTHER) ? static_cast <uint32_t> (SK_CONTROLLER_XBOX) : info.family;
+
+      if (! _Listed ([&](const auto& it) { return it.family == family || info.vid == 0; }))
+      {
+        list.next () = info;
+        list.add  ();
+      }
+    }
+
+    // The one used last.  What is in one of XInput's slots can be another program's emulation of a
+    //   PlayStation controller, which reacts a moment after it: that one has to be left alone first
+    const uint64_t lead = 100 * SK_PerfTicksPerMs;
+    uint32_t       best = 0;
+
+    const auto _When = [&](const SK_ControllerInfo& it) { return it.last_active + (it.xinput_slot < 0 ? lead : 0); };
+
+    for (uint32_t i = 1; i < list.count; ++i)
+    {
+      if (_When (list.info [i]) > _When (list.info [best]))
+        best = i;
+    }
+
+    if (list.count > 0)
+      list.info [best].active = 1;
+  }
+
+  uint32_t SK_PLUGIN_CALL api_get_controllers (SK_ControllerInfo* out, uint32_t count, uint32_t cb)
+  {
+    controllers_s     list;
+    list_controllers (list);
+
+    for (uint32_t i = 0; out != nullptr && i < std::min (list.count, count); ++i)
+      copy_sized (reinterpret_cast <uint8_t *> (out) + static_cast <size_t> (i) * cb, list.info [i], cb);
+
+    return list.count;
   }
 
   bool SK_PLUGIN_CALL api_controller_speaker (uint32_t id, bool enable)
@@ -944,121 +1047,39 @@ namespace
       SK_HID_PlayStationControllers [id].setSpeaker (enable);
   }
 
+  IMMDevice* SK_PLUGIN_CALL api_controller_audio_endpoint (uint32_t id)
+  {
+    if ((! SK_HID_IsPlayStationSetupFinished ()) || id >= SK_HID_PlayStationControllers.size ())
+      return nullptr;
+
+    const auto& dev =
+      SK_HID_PlayStationControllers [id];
+
+    return
+      dev.bConnected && (! dev.bBluetooth) ? dev.getAudioEndpoint ().Detach () : nullptr;
+  }
+
   // Called each frame: everything a controller's state can change in is written by
   //   its own threads, and comparing it is cheaper than having all of them tell
   bool controllers_changed (void)
   {
     static uint32_t last_state = 0;
 
-    if (! SK_HID_IsPlayStationSetupFinished ())
-      return false;
+    controllers_s     list;
+    list_controllers (list);
 
-    uint32_t id    = 0,
-             state = 0;
+    uint32_t state = 0;
 
-    for (const auto& dev : SK_HID_PlayStationControllers)
+    for (uint32_t i = 0; i < list.count; ++i)
     {
-      SK_ControllerInfo info;
-
-      if (! controller_info (dev, id++, info))
-        continue;
-
-      info.last_active = 0;
+      list.info [i].last_active = 0;
 
       state =
-        crc32c (state, &info, sizeof (info));
+        crc32c (state, &list.info [i], sizeof (SK_ControllerInfo));
     }
 
     return
       std::exchange (last_state, state) != state;
-  }
-
-  // The device by ID, or the default one
-  SK_IMMDevice audio_device (const wchar_t* id)
-  {
-    SK_IMMDevice           device;
-    SK_IMMDeviceEnumerator devices;
-
-    if (FAILED (SK_CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS (&devices.p))))
-      return device;
-
-    if (id == nullptr) devices->GetDefaultAudioEndpoint (eRender, eConsole, &device.p);
-    else               devices->GetDevice               (id,                &device.p);
-
-    return device;
-  }
-
-  bool SK_PLUGIN_CALL api_get_audio_device (const wchar_t* id, SK_AudioDevice* out, uint32_t cb)
-  {
-    if (out == nullptr)
-      return false;
-
-    const auto device =
-      audio_device (id);
-
-    wchar_t* device_id = nullptr;
-
-    if (device.p == nullptr || FAILED (device->GetId (&device_id)))
-      return false;
-
-    SK_AudioDevice info = { };
-
-    wcsncpy_s (info.id, device_id, _TRUNCATE);
-    CoTaskMemFree      (device_id);
-
-    if (id == nullptr)
-      info.is_default = 1;
-
-    else if (const auto usual = audio_device (nullptr); usual.p != nullptr && SUCCEEDED (usual->GetId (&device_id)))
-    {
-      info.is_default = _wcsicmp (info.id, device_id) == 0 ? 1 : 0;
-
-      CoTaskMemFree (device_id);
-    }
-
-    SK_ComPtr <IPropertyStore> props;
-
-    if (SUCCEEDED (device->OpenPropertyStore (STGM_READ, &props.p)))
-    {
-      PROPVARIANT       name = { };
-      PropVariantInit (&name);
-
-      if (SUCCEEDED (props->GetValue (PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR)
-        wcsncpy_s (info.name, name.pwszVal, _TRUNCATE);
-
-      PropVariantClear (&name);
-    }
-
-    const auto volume =
-      SK_MMDev_GetEndpointVolumeControl (device);
-
-    BOOL muted = FALSE;
-
-    if (volume.p == nullptr || FAILED (volume->GetMasterVolumeLevelScalar (&info.volume)) || FAILED (volume->GetMute (&muted)))
-      return false;
-
-    info.muted = muted ? 1 : 0;
-
-    copy_sized (out, info, cb);
-
-    return true;
-  }
-
-  bool SK_PLUGIN_CALL api_set_audio_volume (const wchar_t* id, float level, bool muted)
-  {
-    const auto device =
-      audio_device (id);
-
-    if (device.p == nullptr)
-      return false;
-
-    const auto volume =
-      SK_MMDev_GetEndpointVolumeControl (device);
-
-    return
-      volume.p != nullptr &&
-        SUCCEEDED (volume->SetMasterVolumeLevelScalar (std::clamp (level, 0.0f, 1.0f), nullptr)) &&
-        SUCCEEDED (volume->SetMute                    (muted ? TRUE : FALSE,           nullptr));
   }
 
   //////////////////////////////////////////////////////////////////////////
@@ -1324,8 +1345,7 @@ namespace
       managed ? SK_WideCharToUTF8 (name) : module_name (hModule);
   }
 
-  // The plug-in's name goes before its own, so two plug-ins' never clash
-  std::string notification_id (HMODULE owner, const char* id)
+  std::string plugin_name (HMODULE owner)
   {
     auto& known = owner_names ();
 
@@ -1335,7 +1355,14 @@ namespace
       known.names.find (owner);
 
     return
-      "PlugIn." + (it != known.names.cend () ? it->second : module_name (owner)) + "." + id;
+      it != known.names.cend () ? it->second : module_name (owner);
+  }
+
+  // The plug-in's name goes before its own, so two plug-ins' never clash
+  std::string notification_id (HMODULE owner, const char* id)
+  {
+    return
+      "PlugIn." + plugin_name (owner) + "." + id;
   }
 
   bool SK_PLUGIN_CALL api_notify (HMODULE owner, const SK_Notification* n)
@@ -1638,6 +1665,76 @@ namespace
                       : restore_bytes (journal, owner, from,    from + length);
   }
 
+  //////////////////////////////////////////////////////////////////////////
+  // Settings and shader marks
+  //////////////////////////////////////////////////////////////////////////
+
+  uint32_t SK_PLUGIN_CALL api_get_setting ( HMODULE  owner, const char* section, const char* name,
+                                            uint32_t type,  void*       value,   uint32_t    cb )
+  {
+    return
+      SK_PlugInSettings_Get (plugin_name (owner), section, name, type, value, cb);
+  }
+
+  bool SK_PLUGIN_CALL api_set_setting ( HMODULE  owner, const char* section, const char* name,
+                                        uint32_t type,  const void* value,   uint32_t    flags )
+  {
+    return
+      SK_PlugInSettings_Set (owner, plugin_name (owner), section, name, type, value, flags);
+  }
+
+  void* SK_PLUGIN_CALL api_d3d11_mark_shader (HMODULE owner, uint32_t stage, uint32_t crc32c, uint32_t mark)
+  {
+    constexpr SK_D3D11_ShaderType types [] = {
+      SK_D3D11_ShaderType::Vertex, SK_D3D11_ShaderType::Pixel,  SK_D3D11_ShaderType::Geometry,
+      SK_D3D11_ShaderType::Hull,   SK_D3D11_ShaderType::Domain, SK_D3D11_ShaderType::Compute
+    };
+
+    constexpr SK_D3D11_ShaderMark marks [] = {
+      SK_D3D11_ShaderMark::HUD,   SK_D3D11_ShaderMark::Hide,
+      SK_D3D11_ShaderMark::OnTop, SK_D3D11_ShaderMark::Wireframe
+    };
+
+    if ( crc32c == 0 || stage >= std::size (types) || mark >= std::size (marks) ||
+           (! SK_D3D11_MarkShader (types [stage], crc32c, marks [mark], true)) )
+      return nullptr;
+
+    registration_s r;
+    r.kind   = reg_kind::ShaderMark;
+    r.owner  = owner;
+    r.type   = static_cast <uint32_t> (marks [mark]);
+    r.crc32c = crc32c;
+    r.stage  = types [stage];
+
+    return add_registration (std::move (r));
+  }
+
+  //////////////////////////////////////////////////////////////////////////
+  // Frame generation
+  //////////////////////////////////////////////////////////////////////////
+
+  std::atomic <HMODULE> frame_generation_owner = nullptr; // whose plug-in has turned it on
+
+  bool SK_PLUGIN_CALL api_get_frame_generation (void)
+  {
+    return __SK_IsDLSSGActive;
+  }
+
+  void SK_PLUGIN_CALL api_set_frame_generation (HMODULE owner, bool active)
+  {
+    // One plug-in does not turn off what another one, or the game, has on
+    if ((! active) && frame_generation_owner.load () != owner)
+      return;
+
+    frame_generation_owner.store (active ? owner : nullptr);
+
+    if (active)
+      __SK_HasDLSSGStatusSupport = true;
+
+    __SK_IsDLSSGActive    = active;
+    __SK_ForceDLSSGPacing = active;
+  }
+
   const SK_PlugInAPI* the_api (void)
   {
     static const SK_PlugInAPI api = []
@@ -1687,8 +1784,7 @@ namespace
       a.imgui_hdr_nits_callback       = api_imgui_hdr_nits_callback;
       a.get_controllers               = api_get_controllers;
       a.controller_speaker            = api_controller_speaker;
-      a.get_audio_device              = api_get_audio_device;
-      a.set_audio_volume              = api_set_audio_volume;
+      a.controller_audio_endpoint     = api_controller_audio_endpoint;
       a.d3d11_shader_crc32c           = api_d3d11_shader_crc32c;
       a.d3d11_shader_bytecode         = api_d3d11_shader_bytecode;
       a.keybind_prompt                = api_keybind_prompt;
@@ -1700,6 +1796,11 @@ namespace
       a.patch_code                    = api_patch_code;
       a.keep_code                     = api_keep_code;
       a.restore_code                  = api_restore_code;
+      a.get_setting                   = api_get_setting;
+      a.set_setting                   = api_set_setting;
+      a.d3d11_mark_shader             = api_d3d11_mark_shader;
+      a.get_frame_generation          = api_get_frame_generation;
+      a.set_frame_generation          = api_set_frame_generation;
 
       return a;
     }();
@@ -1740,7 +1841,6 @@ SK_PlugInAPI_ReleaseOwner (HMODULE hModule, bool restore_code)
     return;
 
   std::vector <registration_s> removed;
-  std::vector <hook_s>         hooks;
 
   {
     auto& reg = registry ();
@@ -1756,16 +1856,6 @@ SK_PlugInAPI_ReleaseOwner (HMODULE hModule, bool restore_code)
       else ++it;
     }
 
-    for (auto it = reg.hooks.begin (); it != reg.hooks.end ();)
-    {
-      if (it->owner == hModule)
-      {
-        hooks.push_back (*it);
-        it = reg.hooks.erase (it);
-      }
-      else ++it;
-    }
-
     std::erase (reg.cursor_owners, hModule);
 
     reg.cursor_confined.store (! reg.cursor_owners.empty ());
@@ -1776,22 +1866,24 @@ SK_PlugInAPI_ReleaseOwner (HMODULE hModule, bool restore_code)
   for (const auto& r : removed)
     undo_registration (r);
 
-  for (const auto& h : hooks)
-  {
-    SK_DisableHook (h.target);
-    SK_RemoveHook  (h.target);
-  }
+  api_set_frame_generation (hModule, false);
+
+  const size_t hooks =
+    SK_PlugInHooks_Release (hModule);
 
   // After the hooks: one can be on a function that was patched before
   const uint32_t patches =
     restore_code ? api_restore_code (hModule, nullptr, 0) : 0;
 
-  if (! removed.empty () || ! hooks.empty () || patches != 0)
+  const size_t changed_settings =
+    SK_PlugInSettings_Release (hModule);
+
+  if (! removed.empty () || hooks != 0 || patches != 0 || changed_settings != 0)
   {
     SK_LOGs0 ( __SK_SUBSYSTEM__,
-               L"Removed %zu registration(s) and %zu hook(s) left by %ws, and undid %u code patch(es)",
-                 removed.size (), hooks.size (),
-                   SK_GetModuleName (hModule).c_str (), patches );
+               L"Removed %zu registration(s) and %zu hook(s) left by %ws, and undid %u code patch(es) and %zu setting(s)",
+                 removed.size (), hooks,
+                   SK_GetModuleName (hModule).c_str (), patches, changed_settings );
   }
 }
 
@@ -2029,6 +2121,14 @@ SK_PlugInAPI_XInputVirtualPad (XINPUT_STATE* pState)
 
 thread_local uint32_t SK_PlugInAPI_D3D11_Busy = 0;
 
+namespace
+{
+  // The listener this thread is inside of, for each event (0: none).  A call it makes from there raises
+  //   the event for the listeners after it, as a hook's original leads to the next hook: a plug-in that
+  //     makes the call itself and skips Special K's does not hide it from the other plug-ins.
+  thread_local uint64_t d3d11_inside [num_d3d11_events] = { };
+}
+
 bool
 SK_PlugInAPI_D3D11_Listening (SK_D3D11_Event ev) noexcept
 {
@@ -2038,7 +2138,11 @@ SK_PlugInAPI_D3D11_Listening (SK_D3D11_Event ev) noexcept
   if (idx >= num_d3d11_events)
     return false;
 
-  if (registry ().d3d11_count [idx].load (std::memory_order_relaxed) == 0)
+  // Listeners are in the order of their ids
+  const uint64_t last =
+    registry ().d3d11_last [idx].load (std::memory_order_relaxed);
+
+  if (last == 0 || last <= d3d11_inside [idx])
     return false;
 
   return
@@ -2057,31 +2161,52 @@ namespace
     }
   }
 
-  // Runs the listeners for one phase; returns true when one asked to skip
-  bool run_d3d11_listeners (SK_D3D11_Event ev, SK_D3D11_EventHeader* args) noexcept
+  struct listener_run_s {
+    uint64_t first      = 0; // the first listener that was called (0: none)
+    uint64_t skipped_by = 0; // the one that asked to skip the call (0: none)
+  };
+
+  // Runs one phase for the listeners after the one this thread is inside of, up to the one with the id end
+  listener_run_s run_d3d11_listeners (SK_D3D11_Event ev, SK_D3D11_EventHeader* args, uint64_t end = UINT64_MAX) noexcept
   {
+    listener_run_s run;
+
     const auto idx = static_cast <uint32_t> (ev);
-    const auto bit = 1u << idx;
 
     auto list =
       registry ().d3d11 [idx].load ();
 
-    if (! list || list->empty ())
-      return false;
+    if (! list)
+      return run;
 
-    SK_PlugInAPI_D3D11_Busy |= bit;
+    auto&          inside = d3d11_inside [idx];
+    const uint64_t outer  = inside;
 
     for (const auto& l : *list)
     {
+      if (l.id <= outer)
+        continue;
+
+      if (l.id >= end)
+        break;
+
+      inside = l.id;
+
+      if (run.first == 0)
+          run.first  = l.id;
+
       call_d3d11_listener (reinterpret_cast <SK_D3D11_Callback> (l.fn), ev, args, l.user);
 
       if (args->phase == SK_D3D11_PHASE_BEFORE && args->skip)
+      {
+        run.skipped_by = l.id;
         break;
+      }
     }
 
-    SK_PlugInAPI_D3D11_Busy &= ~bit;
+    inside = outer;
 
-    return args->skip;
+    return run;
   }
 }
 
@@ -2091,7 +2216,20 @@ SK_PlugInAPI_D3D11_Before (SK_D3D11_Event ev, SK_D3D11_EventHeader* args) noexce
   args->phase = SK_D3D11_PHASE_BEFORE;
   args->skip  = false;
 
-  return run_d3d11_listeners (ev, args);
+  const auto run =
+    run_d3d11_listeners (ev, args);
+
+  if (run.skipped_by == 0)
+    return false;
+
+  // Those that were called before that one have had their before step, and may have something to undo:
+  //   they get their after step as well, with skip still set
+  args->phase = SK_D3D11_PHASE_AFTER;
+
+  if (run.skipped_by != run.first)
+    run_d3d11_listeners (ev, args, run.skipped_by);
+
+  return true;
 }
 
 void
