@@ -343,7 +343,8 @@ SK::D3D9::VertexBufferTracker::use (void)
   vertex_shaders.emplace (vs_checksum);
   pixel_shaders.emplace  (ps_checksum);
 
-  if (SUCCEEDED (pDev->GetVertexDeclaration (&decl)))
+  // Succeeds without a declaration if the game uses SetFVF (...)
+  if (SUCCEEDED (pDev->GetVertexDeclaration (&decl)) && decl != nullptr)
   {
     static D3DVERTEXELEMENT9 elem_decl [MAXD3DDECLLENGTH];
     static UINT              num_elems;
@@ -9873,7 +9874,8 @@ SK_D3D9_ShouldSkipRenderPass (D3DPRIMITIVETYPE /*PrimitiveType*/, UINT/* Primiti
 
   const bool tracking_vs = ( vs_checksum == _tracked_vs.crc32c );
   const bool tracking_ps = ( ps_checksum == _tracked_ps.crc32c );
-  const bool tracking_vb = { vb_stream0  == _tracked_vb.vertex_buffer };
+  const bool tracking_vb = ( vb_stream0  == _tracked_vb.vertex_buffer &&
+                             vb_stream0  != nullptr );
 
 
   bool skip = false;
