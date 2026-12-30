@@ -2039,7 +2039,7 @@ public:
             if (SK_ImGui::VerticalToggleButton ("Install Driver", &never))
             {
               SK_ImGui_WarningWithTitle (
-                L"Please use SKIF to Install the Driver\r\n\r\n\t\t\tSettings > Advanced Monitoring\t",
+                L"Please use SKIF to Install the Driver\r\n\r\n\t\t\tHardware > Extended CPU Hardware Reporting\t",
                     L"In-Game Driver Install Unsupported" );
             // SetEvent (SK_WinRing0.hInstallEvent);
             }
