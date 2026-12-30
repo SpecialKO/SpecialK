@@ -52,6 +52,7 @@
 # define STATUS_BUFFER_TOO_SMALL       ((NTSTATUS)0xC0000023L)
 # define STATUS_ALERTED                ((NTSTATUS)0x00000101L)
 # define STATUS_PROCESS_IS_TERMINATING ((NTSTATUS)0xC000010AL)
+# define STATUS_NO_MORE_ENTRIES        ((NTSTATUS)0x8000001AL)
 
 # define LDR_LOCK_LOADER_LOCK_DISPOSITION_INVALID           0
 # define LDR_LOCK_LOADER_LOCK_DISPOSITION_LOCK_ACQUIRED     1
@@ -159,6 +160,25 @@ typedef NTSTATUS (WINAPI *NtDelayExecution_pfn)(
   _In_ BOOLEAN        Alertable,
   _In_ PLARGE_INTEGER DelayInterval
 );
+
+typedef NTSTATUS (WINAPI *NtGetNextThread_pfn)(
+  _In_     HANDLE      ProcessHandle,
+  _In_opt_ HANDLE      ThreadHandle,
+  _In_     ACCESS_MASK DesiredAccess,
+  _In_     ULONG       HandleAttributes,
+  _In_     ULONG       Flags,
+  _Out_    PHANDLE     NewThreadHandle
+);
+
+#define ThreadSuspendCount 35 // Windows 8.1+
+
+typedef NTSTATUS (WINAPI *NtQueryInformationThread_pfn)(
+  _In_      HANDLE ThreadHandle,
+  _In_      LONG   ThreadInformationClass,
+  _Out_     PVOID  ThreadInformation,
+  _In_      ULONG  ThreadInformationLength,
+  _Out_opt_ PULONG ReturnLength
+);
 #pragma pack (pop)
 
 
@@ -206,12 +226,11 @@ typedef struct _HOOK_ENTRY
 
 typedef struct _THREAD_ENTRY
 {
-  DWORD tid;
-  BYTE  suspensions;     // Calling SuspendThread once guarantees *nothing!
-  BYTE  runstate;        //
-  BYTE  padding2[2];     //   (*) Multiple calls may be required and an equal
-                         //       number of ResumeThread calls is necessary
-} THREAD_ENTRY, *PTHREAD_ENTRY;// to put things back the way we found them.
+  HANDLE hThread;         // Stays open from enumeration until Unfreeze ()
+  DWORD  tid;
+  DWORD  suspensions;     // Number of ResumeThread calls needed to put things
+} THREAD_ENTRY,           //   back the way we found them.
+*PTHREAD_ENTRY;
 
 // Suspended threads for Freeze()/Unfreeze().
 typedef struct _FROZEN_THREADS
@@ -239,13 +258,15 @@ struct
 {
   NtQuerySystemInformation_pfn QuerySystemInformation;
   NtDelayExecution_pfn         DelayExecution;
+  NtGetNextThread_pfn          GetNextThread;
+  NtQueryInformationThread_pfn QueryInformationThread;
 
   HMODULE                      Module;
   HANDLE                       hHeap;
   DWORD                        dwHeapSize;
   DWORD                        dwPadding0;
   PSYSTEM_PROCESS_INFORMATION  pSnapshot;
-} g_NtDll = { NULL, NULL, NULL, NULL, 0, 0, NULL };
+} g_NtDll = { NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL };
 
 // Hook entries.
 struct
@@ -597,12 +618,59 @@ SnapshotProcs_NtDll (void)
   return NULL;
 }
 
+// Takes ownership of hThread
+static
+BOOL
+AddThreadEntry (PFROZEN_THREADS pThreads, HANDLE hThread, DWORD tid)
+{
+  if (pThreads->size >= pThreads->capacity)
+  {
+    UINT capacity =
+      pThreads->capacity == 0 ? INITIAL_THREAD_CAPACITY
+                              : pThreads->capacity * 2;
+
+    PTHREAD_ENTRY p = (PTHREAD_ENTRY)(pThreads->pItems == NULL ?
+      HeapAlloc   (g_hHeap, 0,                   (SIZE_T)capacity * sizeof (THREAD_ENTRY)) :
+      HeapReAlloc (g_hHeap, 0, pThreads->pItems, (SIZE_T)capacity * sizeof (THREAD_ENTRY)));
+
+    if (p == NULL)
+    {
+      CloseHandle (hThread);
+      return FALSE;
+    }
+
+    pThreads->capacity = capacity;
+    pThreads->pItems   = p;
+  }
+
+  pThreads->pItems [pThreads->size].hThread     = hThread;
+  pThreads->pItems [pThreads->size].tid         = tid;
+  pThreads->pItems [pThreads->size].suspensions = 0;
+  pThreads->size++;
+
+  return TRUE;
+}
+
 static
 VOID
-EnumerateThreads (PFROZEN_THREADS pThreads)
+CloseThreadEntries (PFROZEN_THREADS pThreads)
+{
+  UINT i;
+
+  for (i = 0; i < pThreads->size; ++i)
+    CloseHandle (pThreads->pItems [i].hThread);
+
+  pThreads->size = 0;
+}
+
+// Slow, NtDll can only take a snapshot of the entire system.
+static
+VOID
+EnumerateThreads_Snapshot (PFROZEN_THREADS pThreads)
 {
   DWORD dwPID = GetCurrentProcessId (),
         dwTID = GetCurrentThreadId  ();
+  ULONG i;
 
   PSYSTEM_PROCESS_INFORMATION pProc =
     SnapshotProcs_NtDll ();
@@ -610,65 +678,82 @@ EnumerateThreads (PFROZEN_THREADS pThreads)
   if (pProc == NULL)
     return;
 
-  int i = 0;
-
-  do
+  while ((DWORD)((uintptr_t)pProc->UniqueProcessId & 0xFFFFFFFFU) != dwPID)
   {
-    if ((DWORD)((uintptr_t)pProc->UniqueProcessId & 0xFFFFFFFFU) == dwPID)
-      break;
+    if (pProc->NextThreadOffset == 0)
+      return;
 
     pProc = (SYSTEM_PROCESS_INFORMATION *)((BYTE *)pProc + pProc->NextThreadOffset);
-  } while (pProc->NextThreadOffset != 0);
+  }
 
-
-  if ((DWORD)((uintptr_t)pProc->UniqueProcessId & 0xFFFFFFFFU) == dwPID)
+  for (i = 0; i < pProc->TotalThreadCount; ++i)
   {
-    int threads =
-      pProc->TotalThreadCount;
+    DWORD tid =
+      (DWORD)((uintptr_t)pProc->aThreads [i].Cid.UniqueThread & 0xFFFFFFFFU);
 
-    for ( i = 0; i < threads; ++i )
+    // We want all threads, except for the thread we're running from!
+    if (tid == dwTID)
+      continue;
+
+    HANDLE hThread =
+      OpenThread (THREAD_ACCESS, FALSE, tid);
+
+    if (hThread == NULL)
+      continue;
+
+    // The thread may have exited, and its ID been reused by another process
+    if (GetProcessIdOfThread (hThread) != dwPID)
     {
-      // We want threads for the current PID, except for the thread we're running from!
-      if ( (DWORD)((uintptr_t)pProc->aThreads [i].Cid.UniqueThread  & 0xFFFFFFFFU) == dwTID ||
-           (DWORD)((uintptr_t)pProc->aThreads [i].Cid.UniqueProcess & 0xFFFFFFFFU) != dwPID )
-        continue;
+      CloseHandle (hThread);
+      continue;
+    }
 
-      if (pThreads != NULL)
+    if (! AddThreadEntry (pThreads, hThread, tid))
+      break;
+  }
+}
+
+static
+VOID
+EnumerateThreads (PFROZEN_THREADS pThreads)
+{
+  if (g_NtDll.GetNextThread != NULL)
+  {
+    DWORD    dwTID   = GetCurrentThreadId ();
+    HANDLE   hSelf   = NULL,
+             hPrev   = NULL,
+             hThread = NULL;
+    NTSTATUS ns;
+
+    // Each handle must stay open until the next thread has been found
+    while (NT_SUCCESS (ns = g_NtDll.GetNextThread ( GetCurrentProcess (), hPrev,
+                                                      THREAD_ACCESS, 0, 0, &hThread )))
+    {
+      DWORD tid =
+        GetThreadId (hThread);
+
+      hPrev = hThread;
+
+      if (tid == dwTID)
+        hSelf = hThread;
+
+      else if (! AddThreadEntry (pThreads, hThread, tid))
       {
-        if (pThreads->pItems == NULL)
-        {
-          pThreads->capacity = INITIAL_THREAD_CAPACITY;
-          pThreads->pItems   =
-                (PTHREAD_ENTRY)HeapAlloc (
-                  g_hHeap, 0,
-                    pThreads->capacity * sizeof (THREAD_ENTRY)
-                );
-
-          if (pThreads->pItems == NULL)
-            break;
-        }
-
-        else if (pThreads->size >= pThreads->capacity)
-        {
-          PTHREAD_ENTRY p =
-              (PTHREAD_ENTRY)HeapReAlloc (
-                g_hHeap, 0,
-                  pThreads->pItems,
-        (SIZE_T)(((UINT)pThreads->capacity << 1) & (0xFFFFFFFFUL)) * sizeof (THREAD_ENTRY)
-              );
-
-          if (p == NULL)
-            break;
-
-          pThreads->capacity <<= 1;
-          pThreads->pItems     = p;
-        }
-
-        pThreads->pItems [pThreads->size++].tid =
-          (DWORD)((uintptr_t)pProc->aThreads [i].Cid.UniqueThread & 0xFFFFFFFFU);
+        ns = STATUS_NO_MORE_ENTRIES;
+        break;
       }
     }
+
+    if (hSelf != NULL)
+      CloseHandle (hSelf);
+
+    if (ns == STATUS_NO_MORE_ENTRIES)
+      return;
+
+    CloseThreadEntries (pThreads);
   }
+
+  EnumerateThreads_Snapshot (pThreads);
 }
 
 #include <corecrt_wstdio.h>
@@ -678,12 +763,171 @@ EnumerateThreads (PFROZEN_THREADS pThreads)
 extern NTSTATUS WINAPI SK_NtLdr_LockLoaderLock   (ULONG Flags, ULONG* State, ULONG_PTR* Cookie);
 extern NTSTATUS WINAPI SK_NtLdr_UnlockLoaderLock (ULONG Flags,               ULONG_PTR  Cookie);
 
+// If more threads than this are already suspended, assume that other hook
+//   software is in the process of suspending stuff.
+#define IS_CONTENDED(frozen,total) \
+    ((frozen) > 1 && (float)(frozen) / (float)(total) > 0.01666f)
+
+static
+VOID
+ResumeThreads (PFROZEN_THREADS pThreads)
+{
+  UINT i;
+
+  for (i = 0; i < pThreads->size; ++i)
+  {
+    PTHREAD_ENTRY pThread =
+      &pThreads->pItems [i];
+
+    for (; pThread->suspensions > 0; --pThread->suspensions)
+      ResumeThread (pThread->hThread);
+  }
+}
+
+// Returns FALSE, with every thread resumed, if stopOnContention is set and
+//   other software appears to be suspending threads.
+static
+BOOL
+SuspendThreads (PFROZEN_THREADS pThreads, BOOL stopOnContention)
+{
+#define MAX_TRIES 16
+
+  UINT i, frozen = 0;
+
+  for (i = 0; i < pThreads->size; ++i)
+  {
+    PTHREAD_ENTRY pThread =
+      &pThreads->pItems [i];
+
+    int tries;
+
+    for (tries = 0; tries < MAX_TRIES; ++tries)
+    {
+      DWORD dwRet =
+        SuspendThread (pThread->hThread);
+
+      if (dwRet != (DWORD)-1)
+      {
+        ++pThread->suspensions;
+
+        if (dwRet > 0)
+          ++frozen;
+
+        break;
+      }
+
+      DWORD dwExitCode = 0;
+
+      // Thread has exited, there is nothing to suspend
+      if ( GetExitCodeThread (pThread->hThread, &dwExitCode) &&
+                                                 dwExitCode != STILL_ACTIVE )
+        break;
+    }
+
+    if (stopOnContention && IS_CONTENDED (frozen, pThreads->size))
+    {
+      ResumeThreads (pThreads);
+      return FALSE;
+    }
+  }
+
+  return TRUE;
+}
+
+// Returns (DWORD)-1 if the thread cannot be suspended (i.e. it has exited)
+static
+DWORD
+GetSuspendCount (HANDLE hThread)
+{
+  ULONG ulCount = 0;
+
+  if ( g_NtDll.QueryInformationThread != NULL &&
+       NT_SUCCESS (g_NtDll.QueryInformationThread ( hThread, ThreadSuspendCount,
+                                                      &ulCount, sizeof (ulCount), NULL )) )
+    return ulCount;
+
+  // Older versions of Windows cannot tell us this without suspending the thread
+  DWORD dwRet =
+    SuspendThread (hThread);
+
+  if (dwRet != (DWORD)-1)
+    ResumeThread (hThread);
+
+  return dwRet;
+}
+
+// Wait for other software to finish suspending threads.
+//
+//   * Do not test for this by suspending threads if it can be avoided. If the
+//       other software suspends us while we have -its- thread suspended, then
+//         neither thread will ever run again.
+//
+// Returns FALSE if waiting any longer is pointless.
+static
+BOOL
+WaitForContention (PFROZEN_THREADS pThreads)
+{
+  UINT spinCount, i, clear = 0;
+  BOOL contended = FALSE;
+
+  for (spinCount = 0; spinCount < 28; ++spinCount)
+  {
+    UINT frozen  = 0,
+         running = 0;
+
+    // Actually sleeps until the next timer tick, as much as 15.6 ms
+    if (contended && clear == 0 && (spinCount % 7) == 0)
+      MicroSleep ();
+
+    else if (spinCount > 0)
+    {
+      for (i = 0; i < 512; ++i)
+        YieldProcessor ();
+    }
+
+    for (i = 0; i < pThreads->size; ++i)
+    {
+      DWORD dwSuspend =
+        GetSuspendCount (pThreads->pItems [i].hThread);
+
+      if (dwSuspend != (DWORD)-1)
+      {
+        ++running;
+
+        if (dwSuspend > 0)
+          ++frozen;
+      }
+    }
+
+    if (! IS_CONTENDED (frozen, running))
+    {
+      // The other software may be about to start again (it often wakes up on
+      //   the same timer tick as us); let it go first, while that is harmless.
+      if ((! contended) || ++clear >= 4)
+        return TRUE;
+
+      continue;
+    }
+
+    contended = TRUE;
+    clear     = 0;
+
+    // Everything is suspended, there is nobody left to wait for
+    if (frozen == running)
+      break;
+  }
+
+  return FALSE;
+}
+
 static
 VOID
 FreezeEx (PFROZEN_THREADS pThreads, UINT pos, UINT action, UINT idx)
 {
   HANDLE hThreadSelf =
     GetCurrentThread ();
+
+  UINT i;
 
   pThreads->pItems   = NULL;
   pThreads->capacity = 0;
@@ -708,204 +952,26 @@ FreezeEx (PFROZEN_THREADS pThreads, UINT pos, UINT action, UINT idx)
   SK_NtLdr_LockLoaderLock (LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY, &ldrState, &ldrCookie);
 #endif
 
+  // All memory allocation happens here, before anything is suspended.
   EnumerateThreads (pThreads);
 
   // Prevent deadlocks with other hook software that might
   //   be in the process of suspending stuff.
   //
-  if (pThreads->pItems != NULL)
+  BOOL suspended = FALSE;
+
+  for (i = 0; i < 8 && (! suspended) && WaitForContention (pThreads); ++i)
+    suspended = SuspendThreads (pThreads, TRUE);
+
+  if (! suspended)
+    SuspendThreads (pThreads, FALSE);
+
+  // SuspendThread is asynchronous; reading each thread's context is also what
+  //   guarantees that it has stopped before any code is modified.
+  for (i = 0; i < pThreads->size; ++i)
   {
-    SIZE_T spinCount = 0;
-
-    UINT i = 0, frozen = 0, running = 0;
-
-          float frozen_ratio     = 0.0f;
-    const float frozen_threshold = 0.01666f;
-
-    DWORD dwSelfThreadId =
-      GetCurrentThreadId ();
-
-    do {
-#if 0
-      if (spinCount != 0)
-      {
-        wchar_t wszOutput [256];
-               *wszOutput = L'\0';
-       *(wszOutput + 255) = L'\0';
-
-#ifdef _WIN64
-        swprintf_s (wszOutput, 255, L"MinHook: Deep Freeze: Ratio=%f [%f/%f] { Spins: %I64u }",
-                    frozen_ratio, (float)frozen, (float)running, spinCount);
-#else
-        swprintf_s (wszOutput, 255, L"MinHook: Deep Freeze: Ratio=%f [%f/%f] { Spins: %Iu }",
-                    frozen_ratio, (float)frozen, (float)running, spinCount);
-#endif
-
-        OutputDebugStringW (wszOutput);
-      }
-#endif
-
-      frozen  = 0;
-      running = 0;
-
-      if (spinCount > 0 && (spinCount % 7) == 0)
-        MicroSleep ();
-
-      if (spinCount >= 28)
-        break;
-
-      for (i = 0; i < pThreads->size; ++i)
-      {
-        PTHREAD_ENTRY pThread =
-          &pThreads->pItems [i];
-
-        if (pThread->tid == dwSelfThreadId)
-          continue;
-
-        HANDLE hThread =
-          OpenThread ( THREAD_ACCESS,
-                         FALSE,
-                           pThread->tid );
-
-        if (hThread != 0)
-        {
-          DWORD dwExitCode = 0;
-          DWORD  dwSuspend =
-            SuspendThread (hThread);
-
-          CONTEXT                     threadContext;
-          GetThreadContext (hThread, &threadContext);
-
-          if (GetExitCodeThread (hThread, &dwExitCode))
-          {
-            if (dwExitCode == STILL_ACTIVE)
-            {
-              ++running;
-
-              if (dwSuspend < MAXIMUM_SUSPEND_COUNT)
-              {
-                if (dwSuspend > 0)
-                {
-                  ++frozen;
-                }
-              }
-            }
-          }
-
-          else
-          {
-            ++running;
-
-            if (dwSuspend != (DWORD) -1)
-            {
-              if (dwSuspend > 0)
-              {
-                ++frozen;
-              }
-            }
-          }
-
-          if (dwSuspend != (DWORD)-1)
-            ResumeThread (hThread);
-
-          CloseHandle (hThread);
-        }
-      }
-
-      frozen_ratio = (float)frozen /
-                     (float)running;
-
-      spinCount++;
-    } while ( frozen_ratio > frozen_threshold &&
-              frozen       > 1 &&
-              frozen_ratio < 1.0f );
-  }
-
-
-  if (pThreads->pItems != NULL)
-  {
-    UINT i;
-
-    for (i = 0; i < pThreads->size; ++i)
-    {
-      PTHREAD_ENTRY pThread =
-        &pThreads->pItems [i];
-
-      HANDLE hThread =
-        OpenThread ( THREAD_ACCESS,
-                       FALSE,
-                         pThread->tid );
-
-      pThread->suspensions = 0;
-      pThread->runstate    = 2; // Unknown
-
-      if (hThread != NULL)
-      {
-        if ( pThread->tid          == GetCurrentThreadId () ||
-             GetThreadId (hThread) != pThread->tid             )
-        {
-          CloseHandle (hThread);
-          continue;
-        }
-
-        DWORD                            dwExitCode = 0;
-        if (GetExitCodeThread (hThread, &dwExitCode))
-        {
-          pThread->runstate =
-            ( dwExitCode == STILL_ACTIVE ? 1 : 0 );
-        }
-
-        if (pThread->runstate == 1)
-        {
-          DWORD dwRet,
-                dwErr = GetLastError ();
-
-          int tries = 0;
-#define   MAX_TRIES 16
-
-          do
-          {
-            ++tries;
-
-            if ( (dwRet = SuspendThread (hThread)) != (DWORD)-1 )
-            {
-              CONTEXT                     threadContext;
-              GetThreadContext (hThread, &threadContext);
-
-              ++pThread->suspensions;
-
-              // Thread is suspended, we can stop now
-              if (dwRet < MAXIMUM_SUSPEND_COUNT)
-                break;
-
-              --pThread->suspensions;
-            }
-
-            else
-            {
-              dwErr =
-                GetLastError ();
-
-              if ( dwErr == ERROR_THREAD_NOT_IN_PROCESS ||
-                   dwErr == ERROR_THREAD_WAS_SUSPENDED )
-              {
-                pThread->runstate = 0;
-                break;
-              }
-            }
-          //if (dwErr != NO_ERROR) OutputDebugStringA ("dwErr != NO_ERROR");//assert (dwErr == NO_ERROR);
-          } while ( pThread->suspensions == 0 &&
-                    tries < MAX_TRIES );
-
-          if ( pThread->runstate    != 0 &&
-               pThread->suspensions != 0    )
-          {
-            ProcessThreadIPsEx (hThread, pos, action, idx);
-          }
-        }
-        CloseHandle            (hThread);
-      }
-    }
+    if (pThreads->pItems [i].suspensions > 0)
+      ProcessThreadIPsEx (pThreads->pItems [i].hThread, pos, action, idx);
   }
 
 #ifdef ALLOW_DEADLOCKS
@@ -926,41 +992,12 @@ static
 VOID
 Unfreeze (PFROZEN_THREADS pThreads)
 {
+  // Get everything running again before doing anything else
+  ResumeThreads      (pThreads);
+  CloseThreadEntries (pThreads);
+
   if (pThreads->pItems != NULL)
-  {
-    UINT i, j;
-
-    for (i = 0; i < pThreads->size; ++i)
-    {
-      PTHREAD_ENTRY pThread =
-        &pThreads->pItems [i];
-
-      if ( pThread->runstate   == 1 ||
-           pThread->suspensions > 0 )
-      {
-        HANDLE hThread =
-          OpenThread ( THREAD_SUSPEND_RESUME |
-                       THREAD_QUERY_LIMITED_INFORMATION,
-                         FALSE,
-                           pThread->tid );
-
-        if ( hThread != NULL )
-        {
-          DWORD                                dwExit = 0;
-          if ( (! GetExitCodeThread (hThread, &dwExit)) ||
-                                               dwExit == STILL_ACTIVE )
-          {
-            for (j = 0; j < pThread->suspensions; ++j)
-              ResumeThread (hThread);
-          }
-
-          CloseHandle (hThread);
-        }
-      }
-    }
-
     HeapFree (g_hHeap, 0, pThreads->pItems);
-  }
 
   if (pThreads->boost != -1)
     SetThreadPriorityBoost (GetCurrentThread (), pThreads->boost);
@@ -1134,6 +1171,12 @@ MH_Initialize (VOID)
     {   g_NtDll.DelayExecution =
           (NtDelayExecution_pfn)
             GetProcAddress (g_NtDll.Module, "NtDelayExecution");
+        g_NtDll.GetNextThread =
+          (NtGetNextThread_pfn)
+            GetProcAddress (g_NtDll.Module, "NtGetNextThread");
+        g_NtDll.QueryInformationThread =
+          (NtQueryInformationThread_pfn)
+            GetProcAddress (g_NtDll.Module, "NtQueryInformationThread");
     }
   }
 
