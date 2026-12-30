@@ -1851,7 +1851,7 @@ SK_D3D9_GetTimingDevice (void)
                       D3DADAPTER_DEFAULT,
                         D3DDEVTYPE_HAL,
                           hwnd,
-                            D3DCREATE_HARDWARE_VERTEXPROCESSING,
+                            D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE,
                               &pparams,
                                 nullptr,
                                   &pDev9Ex )
