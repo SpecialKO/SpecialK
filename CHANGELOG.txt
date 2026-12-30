@@ -5,6 +5,7 @@
     * Care taken to preserve static imports for functions called in DllMain.
  + Reduce memory used by the DLL when loaded into a process that it stays idle
      in, and reduce the frequency the DLL loads in service host processes.
+ + Fixed powering-off Bluetooth controllers using SK's API not working.
 
 26.12.30.2
 ==========

@@ -91,14 +91,13 @@ void SK_Bluetooth_InitPowerMgmt (void)
                 { .dwSize = sizeof (BLUETOOTH_FIND_RADIO_PARAMS) };
 
               HANDLE hBtRadio    = INVALID_HANDLE_VALUE;
-              HANDLE hFindRadios = INVALID_HANDLE_VALUE;
+              HANDLE hFindRadios =
+                BluetoothFindFirstRadio (&findParams, &hBtRadio);
 
-              BluetoothFindFirstRadio (&findParams, &hBtRadio);
-
-              if ((intptr_t)hFindRadios > 0 && (intptr_t)hBtRadio > 0)
+              if (hFindRadios != 0 && hFindRadios != INVALID_HANDLE_VALUE)
               {
                 BOOL   success  = FALSE;
-                while (success == FALSE && hBtRadio != 0)
+                while (success == FALSE && hBtRadio != 0 && hBtRadio != INVALID_HANDLE_VALUE)
                 {
                   success =
                     SK_DeviceIoControl (
