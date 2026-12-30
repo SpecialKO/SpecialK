@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -372,6 +370,29 @@ SKX_IsHotPatchableAddr (LPVOID addr)
   return disasm.len > 2 && (disasm.flags & ( F_ERROR | F_IMM16 | F_IMM8 )) == 0;
 }
 
+// Addresses in the DLL's shared data segment come from a different process,
+//   where the target DLL may have been loaded at a different base address.
+//
+//  * The address is only valid if it is still the same offset into the same DLL.
+static bool
+SK_Hook_IsGlobalTargetValid (const sk_hook_target_s& global_target)
+{
+  if (SK_GetModuleFromAddr (global_target.addr) == nullptr)
+    return false;
+
+  sk_hook_cache_record_s
+    resolved             = { };
+    resolved.target.addr = global_target.addr;
+
+  SK_Hook_ResolveTarget (resolved);
+
+  return
+    resolved.target.offset     == global_target.offset     &&
+    resolved.target.image_size == global_target.image_size &&
+    0 == _wcsicmp ( resolved.target.module_path,
+                      global_target.module_path );
+}
+
 
 sk_hook_cache_enablement_s
 SK_Hook_PreCacheModule ( const wchar_t             *wszModuleName,
@@ -411,6 +432,22 @@ SK_Hook_PreCacheModule ( const wchar_t             *wszModuleName,
 
         if (SK_Modules->LoadLibraryLL (it->target.module_path))
         {
+          if (! SK_Hook_IsGlobalTargetValid ((*it_global)->target))
+          {
+            SK_LOG0 ( ( L"Discarding global address for '%50hs' :: '%72s'"
+                        L" { Expected '%s' + %Ixh }",
+                                    it->target.symbol_name,
+              SK_MakePrettyAddress (    target_addr).c_str (),
+                 SK_ConcealUserDir (
+                      std::wstring ((*it_global)->target.module_path).data ()),
+                                    (*it_global)->target.offset ),
+                        L"Hook Cache" );
+
+            ++it_global;
+
+            continue;
+          }
+
           // If hot-patched, then don't bother
           if (! SKX_IsHotPatchableAddr (target_addr))
           {
