@@ -1,4 +1,12 @@
-﻿26.12.30
+﻿26.12.30.1
+==========
+ + Fixed random date displayed in startup banner if no version.ini is present
+     for a game.                                                           #469
+ + Discard global cached hook addresses if the DLL they correspond to has been
+     rebased / is not the same DLL.                                        #469
+ + Reduce DirectInput log verbosity on device creation.
+
+26.12.30
 ========
  + Turn the DXGI Present ID vs. Vulkan Present ID thing into a config setting,
      default: Vulkan Present ID.
