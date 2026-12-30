@@ -521,33 +521,6 @@ DllMain ( HMODULE hModule,
     //
     case DLL_PROCESS_ATTACH:
     {
-      if (SK_IsServiceHost ())
-      {
-        // Returning FALSE does not keep a global hook DLL out of a process, it
-        //   causes Windows to load the DLL again for every single hook event!
-        //
-        //  * Stay loaded, but idle, until the hook is removed.
-        //
-        //  * Check this DLL's own filename; GetModuleHandle (...) would find the
-        //      wrong one if multiple copies of Special K are loaded.
-        wchar_t              wszDllFullName [MAX_PATH + 2] = { };
-        GetModuleFileNameW ( hModule,
-                             wszDllFullName, MAX_PATH );
-
-        if (0 == _wcsicmp ( PathFindFileNameW (wszDllFullName),
-                              SK_RunLHIfBitness ( 64, L"SpecialK64.dll",
-                                                      L"SpecialK32.dll" ) ))
-        {
-          SK_GetHostAppUtil ()->setBlacklisted (true);
-          SK_Inject_SuppressExitNotify         (    );
-
-          return TRUE;
-        }
-
-        // Local (wrapper) DLLs are not hook procedures, and can be refused
-        return FALSE;
-      }
-
       WriteULongRelease (&__SK_DLL_InitThreadId, GetCurrentThreadId ());
 
       int process_protection =

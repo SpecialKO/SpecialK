@@ -48,7 +48,8 @@ NtUserUnhookWindowsHookEx_pfn NtUserUnhookWindowsHookEx = nullptr;
 
 HMODULE hModHookInstance = nullptr;
 
-using  RtlDllShutdownInProgress_pfn = BOOL (NTAPI *)(void);
+// Returns BOOLEAN (1 byte), the upper bits of EAX are undefined; do not use BOOL!
+using  RtlDllShutdownInProgress_pfn = BOOLEAN (NTAPI *)(void);
 static RtlDllShutdownInProgress_pfn
        RtlDllShutdownInProgress = nullptr;
 
@@ -1485,16 +1486,68 @@ SK_UnregisterAppStateChangeNotification (PAPPSTATE_REGISTRATION Registration)
       _UnregisterAppStateChangeNotification (Registration);
 }
 
+// Windows holds one reference to this DLL per-hooked process, and only drops it
+//   when a thread in that process enters the message pump after hook removal.
+//
+//   Processes whose GUI threads never pump messages (e.g. Python asyncio, which
+//     only waits on an IOCP) would keep the DLL forever, no matter what messages
+//       are posted to them... so pump on their behalf.
+//
+//  * Caller must hold its own reference to the DLL.
+static void
+SK_Inject_WaitAndReleaseHookRef (HANDLE hHookTeardown)
+{
+  // If the hook's owner is killed, nothing will ever signal hHookTeardown.
+  //
+  //   Unless we can also wait on the owner, it is not safe to keep holding a
+  //     reference; that would cause the DLL to become stuck in -every- process.
+  SK_AutoHandle hHookOwner (
+    OpenProcess (SYNCHRONIZE, FALSE, dwHookPID)
+  );
+
+  if (! hHookOwner.isValid ())
+    return;
+
+  const HANDLE
+    signals [] =
+    {         hHookTeardown,
+              hHookOwner.m_h,
+      __SK_DLL_TeardownEvent };
+
+  const DWORD dwWaitState =
+    WaitForMultipleObjects (3, signals, FALSE, INFINITE);
+
+  if ( dwWaitState != WAIT_OBJECT_0 &&
+       dwWaitState != WAIT_OBJECT_0 + 1 )
+    return;
+
+  // Teardown is signaled -before- the hooks are removed, and pumping messages
+  //   prior to their removal accomplishes nothing.
+  for ( int tries = 0 ; tries < 100 ; ++tries )
+  {
+    if ( hHookCBT   == nullptr &&
+         hHookShell == nullptr &&
+         hHookDebug == nullptr )
+      break;
+
+    if (WaitForSingleObject (hHookOwner, 50UL) != WAIT_TIMEOUT)
+      break;
+  }
+
+  // Retry a few times in case the owner's hooks are still being cleaned up
+  for ( int tries = 0 ; tries < 5 ; ++tries )
+  {
+    MSG                 msg = { };
+    PeekMessageW      (&msg, nullptr, 0, 0, PM_REMOVE);
+    SK_SleepEx (50UL, FALSE);
+  }
+}
+
 void
 SK_Inject_SpawnUnloadListener (void)
 {
   if (RtlpWaitCouldDeadlock ())
     return;
-
-  if (SK_GetHostAppUtil ()->isBlacklisted ())
-  {
-    return;
-  }
 
   if (! InterlockedCompareExchangePointer ((void **)&g_hModule_CBT, (void *)1, nullptr))
   {
@@ -1506,15 +1559,18 @@ SK_Inject_SpawnUnloadListener (void)
 
     if (! InterlockedCompareExchange (&g_sOnce, TRUE, FALSE))
     {
-      LONG idx =
-        InterlockedIncrement (&num_hooked_pids) - 1;
-
-      if (idx < MAX_HOOKED_PROCS)
+      if (! SK_GetHostAppUtil ()->isBlacklisted ())
       {
-        WriteULongRelease (
-          &hooked_pids [idx],
-            GetCurrentProcessId ()
-        );
+        LONG idx =
+          InterlockedIncrement (&num_hooked_pids) - 1;
+
+        if (idx < MAX_HOOKED_PROCS)
+        {
+          WriteULongRelease (
+            &hooked_pids [idx],
+              GetCurrentProcessId ()
+          );
+        }
       }
 
       std::atexit ([]{
@@ -1552,6 +1608,25 @@ SK_Inject_SpawnUnloadListener (void)
         SetThreadPriority (g_hPacifierThread, THREAD_PRIORITY_TIME_CRITICAL);
         SK_CloseHandle    (g_hPacifierThread);
                            g_hPacifierThread = nullptr;
+
+        // Do the bare minimum in blacklisted processes
+        if (SK_GetHostAppUtil ()->isBlacklisted ())
+        {
+          if (hHookTeardown.isValid ())
+          {
+            SK_Inject_WaitAndReleaseHookRef (hHookTeardown);
+                                             hHookTeardown.Close ();
+          }
+
+          HMODULE this_module = (HMODULE)
+            ReadPointerAcquire ((void **)&g_hModule_CBT);
+
+          InterlockedExchangePointer ((void **)&g_hModule_CBT, nullptr);
+
+          SK_FreeLibraryAndExitThread (this_module, 0x0);
+
+          return 0;
+        }
 
         static SK_AutoHandle hWinRTSuspending (
           SK_CreateEvent (nullptr, TRUE, FALSE, nullptr)
@@ -1620,11 +1695,23 @@ SK_Inject_SpawnUnloadListener (void)
             OutputDebugStringW (L"WinRT Process Suspending... Deploying UWP Parachute!\r\n");
           }
 
-          hHookTeardown.Close    ();
           hWinRTSuspending.Close ();
 
           // All clear, one less process to worry about
           InterlockedDecrement  (&injected_procs);
+
+          // Processes actively using SK have their own reference to the DLL, and
+          //   injection tools manage its lifetime themselves.
+          if ( hModHookInstance == nullptr      &&
+               ( dwWaitState == WAIT_TIMEOUT    ||
+                 dwWaitState == WAIT_OBJECT_0+1 ) &&
+              (! RtlpWaitCouldDeadlock ())      &&
+              (! SK_GetHostAppUtil ()->isInjectionTool ()) )
+          {
+            SK_Inject_WaitAndReleaseHookRef (hHookTeardown);
+          }
+
+          hHookTeardown.Close ();
         }
 
         HMODULE this_module = (HMODULE)
