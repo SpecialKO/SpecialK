@@ -5494,6 +5494,20 @@ SK_DescribeHRESULT (HRESULT hr)
     return L"D3DOK_NOAUTOGEN";
 
 
+
+  case S_NOT_RESIDENT:
+    return L"S_NOT_RESIDENT";
+
+  case S_RESIDENT_IN_SHARED_MEMORY:
+    return L"S_RESIDENT_IN_SHARED_MEMORY";
+
+  case S_PRESENT_MODE_CHANGED:
+    return L"S_PRESENT_MODE_CHANGED";
+
+  case S_PRESENT_OCCLUDED:
+    return L"S_PRESENT_OCCLUDED";
+
+
     /* D3D12 */
 
     //case D3D12_ERROR_FILE_NOT_FOUND:
