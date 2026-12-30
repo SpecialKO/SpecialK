@@ -246,8 +246,9 @@ BOOL           SK_NvAPI_SetFastSync        (BOOL bEnable);
 
 BOOL           SK_NvAPI_IsSmoothingMotion  (void);
 
-BOOL           SK_NvAPI_EnableVulkanBridge   (BOOL bEnable);
-BOOL           SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK = FALSE);
+BOOL           SK_NvAPI_EnableVulkanBridge   (BOOL bEnable,
+                                              BOOL bRequireDXVK = (config.apis.d3d9.native_dxvk == SK_Enabled));
+BOOL           SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK = (config.apis.d3d9.native_dxvk == SK_Enabled));
 
 BOOL           SK_NvAPI_AllowGFEOverlay    (bool bAllow, wchar_t *wszAppName, wchar_t *wszExecutable);
 

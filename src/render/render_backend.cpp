@@ -822,7 +822,7 @@ SK_VK_GetSubmissionPresentId (void)
     return ReadULong64Acquire (&SK_VK_LastNativePresentId) + 1;
 
   // No Man's Sky is thoroughly broken if we use SK_VK_LastPresentId
-#if 0
+#if 1
   return SK_GetFramesDrawn ();
 #else
   return ReadULong64Acquire (&SK_VK_LastPresentId) + 1;
@@ -1977,7 +1977,7 @@ SK_VK_CreateInstance (
 {
   if (sk::NVAPI::nv_hardware)
   {
-    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
+    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState ())
     {
       const auto ret = config.apis.d3d9.native_dxvk == SK_Enabled
       ? IDYES
@@ -1990,7 +1990,7 @@ SK_VK_CreateInstance (
       {
         config.apis.NvAPI.vulkan_bridge = SK_Enabled;
 
-        if (! SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
+        if (! SK_NvAPI_GetVulkanBridgeState ())
         {
           config.utility.save_async ();
 
@@ -2004,7 +2004,7 @@ SK_VK_CreateInstance (
         config.apis.NvAPI.vulkan_bridge = SK_Disabled;
         config.utility.save_async ();
 
-        if (SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
+        if (SK_NvAPI_GetVulkanBridgeState ())
         {
           SK_RestartGame ();
         }

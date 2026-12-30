@@ -218,7 +218,8 @@ bool           SK_GetUserProfileDir         (wchar_t*       buf, uint32_t* pdwLe
 bool           SK_IsTrue                    (const wchar_t* string);
 bool           SK_IsAdmin                   (void);
 void           SK_ElevateToAdmin            (const wchar_t* wszCmd     = nullptr,
-                                             bool           bRestart   = true);
+                                             bool           bRestart   = true,
+                                             DWORD          dwWaitTime = 0UL);
 void           SK_RestartGame               (const wchar_t* wszDLL     = nullptr,
                                              const wchar_t* wszFailMsg = nullptr);
 int            SK_MessageBox                (std::wstring caption,

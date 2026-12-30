@@ -3827,7 +3827,7 @@ BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
                                       : FALSE;
 }
 
-BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
+BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable, BOOL bRequireDXVK)
 {
   // This is completely undefined on Linux, there is no real DXGI to interop with :)
   if (config.compatibility.using_wine)
@@ -3946,9 +3946,9 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
     return !bEnable;
   };
 
-  // Only an admin can change this setting. The bridge is off without the other
-  //   setting, so that is only worth asking for when the bridge is turned on.
-  if (bEnable)
+  // Only an admin can change this setting, and only DXVK needs it. The bridge is off without
+  //   the other setting, so that is only worth asking for when the bridge is turned on.
+  if (bEnable && bRequireDXVK)
   {
     NVDRS_SETTING present_debug_val         = {               };
                   present_debug_val.version = NVDRS_SETTING_VER;
