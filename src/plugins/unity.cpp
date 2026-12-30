@@ -2319,13 +2319,13 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
 
           // mono_compile_method returns the code address, do not dereference it (unlike il2cpp)
           SK_Unity_CreateMonoHook ( UnityEngine_Time_set_fixedDeltaTime_Hook,
-                                 L"UnityEngine.Time.set_fixedDeltaTime",
+                                  L"UnityEngine.Time.set_fixedDeltaTime",
                                  pfnUnityEngine_Time_set_fixedDeltaTime,
                                     UnityEngine_Time_set_fixedDeltaTime_Detour,
            static_cast_p2p <void> (&UnityEngine_Time_set_fixedDeltaTime_Original) );
 
           SK_Unity_CreateMonoHook ( UnityEngine_Time_set_timeScale_Hook,
-                                 L"UnityEngine.Time.set_timeScale",
+                                  L"UnityEngine.Time.set_timeScale",
                                  pfnUnityEngine_Time_set_timeScale,
                                     UnityEngine_Time_set_timeScale_Detour,
            static_cast_p2p <void> (&UnityEngine_Time_set_timeScale_Original) );
@@ -2350,13 +2350,13 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
             CompileMethod ("UnityEngine", "Application", "get_targetFrameRate", 0, core_module_file);
 
           SK_Unity_CreateMonoHook ( UnityEngine_Application_set_targetFrameRate_Hook,
-                                 L"UnityEngine.Application.set_targetFrameRate",
+                                  L"UnityEngine.Application.set_targetFrameRate",
                                  pfnUnityEngine_Application_set_targetFrameRate,
                                     UnityEngine_Application_set_targetFrameRate_Detour,
            static_cast_p2p <void> (&UnityEngine_Application_set_targetFrameRate_Original) );
 
           SK_Unity_CreateMonoHook ( UnityEngine_Application_get_targetFrameRate_Hook,
-                                 L"UnityEngine.Application.get_targetFrameRate",
+                                  L"UnityEngine.Application.get_targetFrameRate",
                                  pfnUnityEngine_Application_get_targetFrameRate,
                                     UnityEngine_Application_get_targetFrameRate_Detour,
            static_cast_p2p <void> (&UnityEngine_Application_get_targetFrameRate_Original) );
@@ -3601,7 +3601,7 @@ SK_Unity_SetupInputHooks (void)
         if (pfnRewired_Joystick_get_supportsVibration != nullptr)
         {
           SK_Unity_CreateMonoHook ( Rewired_Joystick_get_supportsVibration_Hook,
-                                 L"Rewired.Joystick.get_supportsVibration",
+                                  L"Rewired.Joystick.get_supportsVibration",
                                  pfnRewired_Joystick_get_supportsVibration,
                                     Rewired_Joystick_get_supportsVibration_Detour,
            static_cast_p2p <void> (&Rewired_Joystick_get_supportsVibration_Original) );
@@ -3609,7 +3609,7 @@ SK_Unity_SetupInputHooks (void)
           if (pfnVibrationController_Rumble != nullptr)
           {
             SK_Unity_CreateMonoHook ( VibrationController_Rumble_Hook,
-                                   L"VibrationController.Rumble",
+                                    L"VibrationController.Rumble",
                                    pfnVibrationController_Rumble,
                                       VibrationController_Rumble_Detour,
              static_cast_p2p <void> (&VibrationController_Rumble_Original) );
@@ -3621,7 +3621,7 @@ SK_Unity_SetupInputHooks (void)
               CompileMethod ("Rewired", "Joystick", "get_vibrationMotorCount", 0, "Rewired_Core");
 
             SK_Unity_CreateMonoHook ( Rewired_Joystick_get_vibrationMotorCount_Hook,
-                                   L"Rewired.Joystick.get_vibrationMotorCount",
+                                    L"Rewired.Joystick.get_vibrationMotorCount",
                                    pfnRewired_Joystick_get_vibrationMotorCount,
                                       Rewired_Joystick_get_vibrationMotorCount_Detour,
              static_cast_p2p <void> (&Rewired_Joystick_get_vibrationMotorCount_Original) );
@@ -3630,14 +3630,14 @@ SK_Unity_SetupInputHooks (void)
               CompileMethod ("Rewired", "Joystick", "SetVibration", 4, "Rewired_Core");
 
             SK_Unity_CreateMonoHook ( Rewired_Joystick_SetVibration_Hook,
-                                   L"Rewired.Joystick.SetVibration",
+                                    L"Rewired.Joystick.SetVibration",
                                    pfnRewired_Joystick_SetVibration,
                                       Rewired_Joystick_SetVibration_Detour,
              static_cast_p2p <void> (&Rewired_Joystick_SetVibration_Original) );
           }
 
           SK_Unity_CreateMonoHook ( Rewired_Joystick_StopVibration_Hook,
-                                 L"Rewired.Joystick.StopVibration",
+                                  L"Rewired.Joystick.StopVibration",
                                  pfnRewired_Joystick_StopVibration,
                                     Rewired_Joystick_StopVibration_Detour,
            static_cast_p2p <void> (&Rewired_Joystick_StopVibration_Original) );
@@ -3651,19 +3651,19 @@ SK_Unity_SetupInputHooks (void)
            pfnInControl_InputDevice_OnAttached    != nullptr )
       {
         SK_Unity_CreateMonoHook ( InControl_NativeInputDevice_Vibrate_Hook,
-                               L"InControl.NativeInputDevice.Vibrate",
+                                L"InControl.NativeInputDevice.Vibrate",
                                pfnInControl_NativeInputDevice_Vibrate,
                                   InControl_NativeInputDevice_Vibrate_Detour,
          static_cast_p2p <void> (&InControl_NativeInputDevice_Vibrate_Original) );
 
         SK_Unity_CreateMonoHook ( InControl_NativeInputDevice_Update_Hook,
-                               L"InControl.NativeInputDevice.Update",
+                                L"InControl.NativeInputDevice.Update",
                                pfnInControl_NativeInputDevice_Update,
                                   InControl_NativeInputDevice_Update_Detour,
          static_cast_p2p <void> (&InControl_NativeInputDevice_Update_Original) );
 
         SK_Unity_CreateMonoHook ( InControl_InputDevice_OnAttached_Hook,
-                               L"InControl.InputDevice.OnAttached",
+                                L"InControl.InputDevice.OnAttached",
                                pfnInControl_InputDevice_OnAttached,
                                   InControl_InputDevice_OnAttached_Detour,
          static_cast_p2p <void> (&InControl_InputDevice_OnAttached_Original) );

@@ -7,6 +7,7 @@
      hooks on member fns (i.e. UnityEngine.Application.set_targetFrameRate).
  + Switch to SafetyHook for Unity engine Mono hooks because MinHook is too
      fragile to successfully hook many of the JIT'd functions.
+ + Fixed SafetyHook thread safety issues.
  + Fixed a number of ... fixed delta time override issues in Unity games.
 
 26.12.30.1
