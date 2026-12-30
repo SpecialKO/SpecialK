@@ -723,6 +723,30 @@ SK_LoadLibraryExW (
   return LoadLibraryExW (lpFileName, hFile, dwFlags);
 }
 
+// Delay-loaded DLLs must not go through SK's own LoadLibrary hooks; those refuse
+//   to load anything during shutdown, and the delay-load helper would then raise
+//     an exception.
+//
+//  * The search order is the same one that static imports use, so that a proxy DLL
+//      in the game's directory (e.g. dwmapi.dll) continues to work.
+static
+FARPROC
+WINAPI
+SK_DelayLoad_NotifyHook (unsigned dliNotify, PDelayLoadInfo pdli)
+{
+  if (dliNotify == dliNotePreLoadLibrary)
+  {
+    return reinterpret_cast <FARPROC> (
+      SK_LoadLibraryExA (pdli->szDll, nullptr, 0x0)
+    );
+  }
+
+  return nullptr;
+}
+
+extern "C"
+const PfnDliHook __pfnDliNotifyHook2 = SK_DelayLoad_NotifyHook;
+
 
 BOOL
 WINAPI

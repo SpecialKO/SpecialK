@@ -1,4 +1,12 @@
-﻿26.12.30.2
+﻿26.12.30.3
+==========
+ + Optimized MinHook hook install performance when thread suspension is used.
+ + Delay-load rarely used DLLs to reduce number of DLLs SK loads when injected.
+    * Care taken to preserve static imports for functions called in DllMain.
+ + Reduce memory used by the DLL when loaded into a process that it stays idle
+     in, and reduce the frequency the DLL loads in service host processes.
+
+26.12.30.2
 ==========
  + Reserve a 64 KiB block of memory in the low 2 GiB of address space early on
      during initialization to reduce the odds of later hooks at low addresses

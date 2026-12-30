@@ -9056,6 +9056,16 @@ SK_DWM_EnableMMCSS (BOOL enable)
       DwmEnableMMCSS (  enable  ) : E_NOTIMPL;
 }
 
+static std::atomic_bool __SK_DWM_ImportsReady = false;
+
+void
+WINAPI
+SK_DWM_BindImports (void)
+{
+  if (SUCCEEDED (__HrLoadAllImportsForDll ("dwmapi.dll")))
+    __SK_DWM_ImportsReady = true;
+}
+
 // Does not require the window to process its message loop, see window.h
 bool
 WINAPI
@@ -9063,9 +9073,13 @@ SK_DWM_HideWindow (HWND hWnd)
 {
   SK_ShowWindowAsync (hWnd, SW_HIDE);
 
+  // Nothing may be loaded while crashing / exiting, so this only works if the
+  //   delay-loaded import was already bound by SK_DWM_BindImports (...)
+  if (! __SK_DWM_ImportsReady)
+    return false;
+
   BOOL bCloak = TRUE;
 
-  // Statically imported, so that nothing has to be loaded while crashing / exiting
   return
     SUCCEEDED (
       DwmSetWindowAttribute (hWnd, DWMWA_CLOAK, &bCloak, sizeof (bCloak))

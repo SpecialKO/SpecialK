@@ -1301,6 +1301,11 @@ DllThread (LPVOID user)
   if (! config.window.allow_ghosting)
     DisableProcessWindowsGhosting ();
 
+  // The crash handler and shutdown code use these, but must not load DLLs.
+  //
+  //  * Do this here because the loader lock is not held, unlike in BasicInit (...)
+  SK_DWM_BindImports ();
+
   if (config.compatibility.init_on_separate_thread && (! config.compatibility.init_sync_for_streamline))
                                                    //&& (! config.compatibility.init_sync_for_reshade))
   {

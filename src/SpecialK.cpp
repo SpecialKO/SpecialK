@@ -527,8 +527,16 @@ DllMain ( HMODULE hModule,
         //   causes Windows to load the DLL again for every single hook event!
         //
         //  * Stay loaded, but idle, until the hook is removed.
-        if (hModule == GetModuleHandleW (SK_RunLHIfBitness ( 64, L"SpecialK64.dll",
-                                                                 L"SpecialK32.dll" )))
+        //
+        //  * Check this DLL's own filename; GetModuleHandle (...) would find the
+        //      wrong one if multiple copies of Special K are loaded.
+        wchar_t              wszDllFullName [MAX_PATH + 2] = { };
+        GetModuleFileNameW ( hModule,
+                             wszDllFullName, MAX_PATH );
+
+        if (0 == _wcsicmp ( PathFindFileNameW (wszDllFullName),
+                              SK_RunLHIfBitness ( 64, L"SpecialK64.dll",
+                                                      L"SpecialK32.dll" ) ))
         {
           SK_GetHostAppUtil ()->setBlacklisted (true);
           SK_Inject_SuppressExitNotify         (    );

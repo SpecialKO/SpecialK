@@ -93,6 +93,12 @@ HRESULT
 WINAPI
 SK_DWM_EnableMMCSS (BOOL enable);
 
+// Binds the delay-loaded imports from dwmapi.dll; call this during startup, from a
+//   thread that does not hold the loader lock.
+void
+WINAPI
+SK_DWM_BindImports (void);
+
 // Hides a window by having DWM cloak it.
 //
 //  * Does NOT require the window to process its message loop; it works even if the
