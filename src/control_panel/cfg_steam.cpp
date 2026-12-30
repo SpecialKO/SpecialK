@@ -351,7 +351,8 @@ SK::ControlPanel::Steam::Draw (void)
     ImGui::PopStyleColor (3);
 
     bool valid =
-      (! config.platform.silent) &&
+      (! config.platform.silent)           &&
+      (! config.steam.disable_integration) &&
       (! SK_Steam_PiratesAhoy ());
 
     if (valid)
