@@ -957,6 +957,43 @@ SK_VK_CreateDevice (
   const VkAllocationCallbacks* pAllocator,
         VkDevice*              pDevice )
 {
+  if (sk::NVAPI::nv_hardware)
+  {
+    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState ())
+    {
+      const auto ret = config.apis.d3d9.native_dxvk == SK_Enabled
+      ? IDYES
+      : SK_MessageBox (
+          L"Enable Special K VulkanBridge?\r\n\r\n\t(Required for some Vulkan games)",
+          L"Game is Using Native Vulkan", MB_YESNOCANCEL | MB_ICONQUESTION
+        );
+
+      if (ret == IDYES)
+      {
+        config.apis.NvAPI.vulkan_bridge = SK_Enabled;
+
+        if (! SK_NvAPI_GetVulkanBridgeState ())
+        {
+          config.utility.save_async ();
+
+          if (SK_NvAPI_EnableVulkanBridge (TRUE))
+              SK_RestartGame              (    );
+        }
+      }
+
+      else if (ret == IDNO)
+      {
+        config.apis.NvAPI.vulkan_bridge = SK_Disabled;
+        config.utility.save_async ();
+
+        if (SK_NvAPI_GetVulkanBridgeState ())
+        {
+          SK_RestartGame ();
+        }
+      }
+    }
+  }
+
   SK_LOG_FIRST_CALL
 
   if (pCreateInfo == nullptr)
@@ -1976,43 +2013,6 @@ SK_VK_CreateInstance (
   const VkAllocationCallbacks* pAllocator,
   VkInstance*                  pInstance )
 {
-  if (sk::NVAPI::nv_hardware)
-  {
-    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState ())
-    {
-      const auto ret = config.apis.d3d9.native_dxvk == SK_Enabled
-      ? IDYES
-      : SK_MessageBox (
-          L"Enable Special K VulkanBridge?\r\n\r\n\t(Required for some Vulkan games)",
-          L"Game is Using Native Vulkan", MB_YESNOCANCEL | MB_ICONQUESTION
-        );
-
-      if (ret == IDYES)
-      {
-        config.apis.NvAPI.vulkan_bridge = SK_Enabled;
-
-        if (! SK_NvAPI_GetVulkanBridgeState ())
-        {
-          config.utility.save_async ();
-
-          if (SK_NvAPI_EnableVulkanBridge (TRUE))
-              SK_RestartGame              (    );
-        }
-      }
-
-      else if (ret == IDNO)
-      {
-        config.apis.NvAPI.vulkan_bridge = SK_Disabled;
-        config.utility.save_async ();
-
-        if (SK_NvAPI_GetVulkanBridgeState ())
-        {
-          SK_RestartGame ();
-        }
-      }
-    }
-  }
-
   SK_LOG_FIRST_CALL
 
   auto _HasName = [](const std::vector <const char*>& names, const char* name)
