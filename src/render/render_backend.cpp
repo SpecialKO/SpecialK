@@ -822,11 +822,12 @@ SK_VK_GetSubmissionPresentId (void)
     return ReadULong64Acquire (&SK_VK_LastNativePresentId) + 1;
 
   // No Man's Sky is thoroughly broken if we use SK_VK_LastPresentId
-#if 1
-  return SK_GetFramesDrawn ();
-#else
+  if (config.render.vk.use_dxgi_present_ids)
+  {
+    return SK_GetFramesDrawn ();
+  }
+
   return ReadULong64Acquire (&SK_VK_LastPresentId) + 1;
-#endif
 }
 
 VkResult
@@ -2094,8 +2095,7 @@ SK_VK_CreateInstance (
         _EnableExtension (VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) ) &&
         _EnableExtension (VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
 
-    // Reuse the OpenGL debug output config for Vulkan
-    if (config.render.gl.debug.enable)
+    if (config.render.vk.debug.enable)
     {
       debug_utils =
         _EnableExtension (VK_EXT_DEBUG_UTILS_EXTENSION_NAME);

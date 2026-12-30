@@ -956,6 +956,17 @@ struct sk_config_t
       } debug;
     } gl;
 
+    struct {
+      bool    use_dxgi_present_ids = false;
+      struct {
+#ifdef _DEBUG
+        bool  enable               = true;
+#else
+        bool  enable               = false;
+#endif
+      } debug;
+    } vk;
+
     struct osd_s {
       ULONG64 _last_vidcap_frame   = 0;
       ULONG64 _last_normal_frame   = 0;
