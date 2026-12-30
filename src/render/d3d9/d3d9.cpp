@@ -10447,8 +10447,11 @@ SK_D3D9_QuickHook (void)
 
     // D3D9Ex cannot be forced once the game has created its device, so do not
     //   depend on cached addresses to hook the exports that come before that.
+    //
+    //  * Global injection also uses the D3D9 role if that is the last known API,
+    //      only a local wrapper DLL can go without these hooks.
     if ( config.render.d3d9.force_d3d9ex &&
-         SK_GetDLLRole () != DLL_ROLE::D3D9 )
+         ( SK_IsInjected () || SK_GetDLLRole () != DLL_ROLE::D3D9 ) )
     {
       bool queued = false;
 

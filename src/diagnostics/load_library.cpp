@@ -465,7 +465,7 @@ SK_TraceLoadLibrary (       HMODULE hCallingMod,
 
   if (hCallingMod != SK_GetDLL ())
   {
-    if ( (! (SK_GetDLLRole () & DLL_ROLE::D3D9)) && config.apis.d3d9.hook &&
+    if ( (SK_IsInjected () || (! (SK_GetDLLRole () & DLL_ROLE::D3D9))) && config.apis.d3d9.hook &&
          ( StrStrI  (lpFileName, SK_TEXT("d3d9.dll"))  ||
            StrStrIW (wszCallingMod,     L"d3d9.dll")   ||
 
