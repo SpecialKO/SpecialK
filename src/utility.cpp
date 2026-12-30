@@ -6079,8 +6079,9 @@ SK_ImportRegistryValue ( const wchar_t *wszPath,
 
     SK_AutoCOMInit auto_com;
 
-    const               wchar_t *wszRegedit                 = L"reg.exe";
-    static thread_local wchar_t  wszCommand [MAX_PATH * 64] = { };
+    const wchar_t*     wszRegedit = L"reg.exe";
+    const std::wstring command    =
+      std::wstring (L"import \"") + wszRegFilePath + L"\"";
 
     SHELLEXECUTEINFO
       sexec_info;
@@ -6088,13 +6089,11 @@ SK_ImportRegistryValue ( const wchar_t *wszPath,
       sexec_info.fMask        = SEE_MASK_NOCLOSEPROCESS;
       sexec_info.hwnd         = SK_GetGameWindow ();
       sexec_info.lpFile       = wszRegedit;
-      sexec_info.lpParameters = wszCommand;
+      sexec_info.lpParameters = command.c_str ();
       sexec_info.lpDirectory  = wszCurrentDir;
       sexec_info.lpVerb       = L"open";
       sexec_info.nShow        = SW_HIDE;
       sexec_info.hInstApp     = nullptr;
-
-    swprintf (wszCommand, L"import \"%ws\"", wszRegFilePath);
 
     if (admin && (! SK_IsAdmin ()))
     {

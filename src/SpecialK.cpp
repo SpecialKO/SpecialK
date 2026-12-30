@@ -522,7 +522,23 @@ DllMain ( HMODULE hModule,
     case DLL_PROCESS_ATTACH:
     {
       if (SK_IsServiceHost ())
+      {
+        // Returning FALSE does not keep a global hook DLL out of a process, it
+        //   causes Windows to load the DLL again for every single hook event!
+        //
+        //  * Stay loaded, but idle, until the hook is removed.
+        if (hModule == GetModuleHandleW (SK_RunLHIfBitness ( 64, L"SpecialK64.dll",
+                                                                 L"SpecialK32.dll" )))
+        {
+          SK_GetHostAppUtil ()->setBlacklisted (true);
+          SK_Inject_SuppressExitNotify         (    );
+
+          return TRUE;
+        }
+
+        // Local (wrapper) DLLs are not hook procedures, and can be refused
         return FALSE;
+      }
 
       WriteULongRelease (&__SK_DLL_InitThreadId, GetCurrentThreadId ());
 
