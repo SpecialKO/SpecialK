@@ -4533,7 +4533,7 @@ SK_WinRing0_Install (void)
 }
 
 void
-SK_ElevateToAdmin (const wchar_t *wszCommand, bool bRestart)
+SK_ElevateToAdmin (const wchar_t *wszCommand, bool bRestart, DWORD dwWaitTime)
 {
   if (wszCommand == nullptr)
       wszCommand = SK_GetFullyQualifiedApp ();
@@ -4570,6 +4570,18 @@ SK_ElevateToAdmin (const wchar_t *wszCommand, bool bRestart)
 
     if (pinfo.hProcess != 0)
     {
+      if (dwWaitTime != 0)
+      {
+        if (WAIT_TIMEOUT == WaitForSingleObject (pinfo.hProcess, dwWaitTime))
+        {
+          SK_MessageBox (
+            L"Command requiring administrator privileges timed out, "
+            L"software may not function as expected.",
+            L"Special K Administrator Command Timed Out", MB_OK
+          );
+        }
+      }
+
       WaitForInputIdle (pinfo.hProcess, 150UL);
 
       SK_CloseHandle (pinfo.hThread);

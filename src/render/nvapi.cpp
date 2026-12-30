@@ -3953,7 +3953,7 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable, BOOL bRequireDXVK)
                   app_name.c_str ()
           );
 
-        SK_ElevateToAdmin (wszCommand.c_str (), false);
+        SK_ElevateToAdmin (wszCommand.c_str (), false, 5000UL);
         bRestartRequired = true;
       }
     }

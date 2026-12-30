@@ -2293,7 +2293,7 @@ SK_Display_ResolutionSelectUI (bool bMarkDirty)
                   sk::NVAPI::app_name.c_str ()
           );
 
-        SK_ElevateToAdmin (wszCommand.c_str (), false);
+        SK_ElevateToAdmin (wszCommand.c_str (), false, 5000UL);
         restart_required = true;
 
         ImGui::CloseCurrentPopup ();
