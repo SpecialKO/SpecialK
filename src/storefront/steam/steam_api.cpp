@@ -5793,8 +5793,12 @@ SK_Steam_PiratesAhoy (void)
     SK_File_GetCRC32C (SK_Steam_GetDLLPath ());
 
   // DLL is too small to be legit, don't enable SteamAPI features
+  //
+  //  * Valve's own DLLs from ~2007 are also this small, but they are signed
   if ( SK::SteamAPI::steam_size > 0LL &&
-       SK::SteamAPI::steam_size < (1024LL * 85LL) )
+       SK::SteamAPI::steam_size < (1024LL * 85LL) &&
+         StrStrIW ( SK_VerifyTrust_GetCodeSignature (
+                      SK_Steam_GetDLLPath () ).subject.c_str (), L"Valve" ) == nullptr )
   {
     verdict = 0x68992;
   }
