@@ -1,4 +1,11 @@
-﻿26.12.30.4
+﻿26.12.31
+========
+ + Use D3DCREATE_FPU_PRESERVE when creating a D3D9 device to probe for
+     virtual function pointers to hook, so that the calling thread's FPU
+       control word is not changed and double-precision fp stays
+         double-precision in 32-bit games.
+
+26.12.30.4
 ==========
  + Fix a crash with games that ship Microsoft's newest XInput1_3.dll.      #467
  + Fix Steam games losing profile when the app manifest cannot be read.    #470

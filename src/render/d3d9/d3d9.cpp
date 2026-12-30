@@ -6741,7 +6741,8 @@ HookD3D9 (LPVOID user)
                   D3DADAPTER_DEFAULT,
                     D3DDEVTYPE_HAL,
                       nullptr,
-                        D3DCREATE_HARDWARE_VERTEXPROCESSING,
+                        D3DCREATE_HARDWARE_VERTEXPROCESSING |
+                        D3DCREATE_FPU_PRESERVE,
                           &pparams,
                             &pD3D9Dev.p );
 
@@ -6847,7 +6848,8 @@ HookD3D9 (LPVOID user)
                 D3DADAPTER_DEFAULT,
                   D3DDEVTYPE_HAL,
                      hwnd,
-                      D3DCREATE_HARDWARE_VERTEXPROCESSING,
+                      D3DCREATE_HARDWARE_VERTEXPROCESSING |
+                      D3DCREATE_FPU_PRESERVE,
                         &pparams,
                           nullptr,
                             &pD3D9DevEx.p );
