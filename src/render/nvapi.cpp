@@ -3713,6 +3713,10 @@ BOOL SK_NvAPI_SetVRREnablement (BOOL bEnable)
 #define OGL_DX_LAYERED_PRESENT_DXGI   0x00000001
 #define OGL_DX_LAYERED_PRESENT_AUTO   0x00000002
 
+// True if vulkan-1.dll has created a DXGI factory, which it will only do if
+//   nvidia's interop is active.
+bool SK_VK_ImplicitNvInteropDXGI;
+
 // Reads the settings in a session of its own, because changes that were not
 //   saved are only visible to the session that made them.
 static bool
@@ -3820,9 +3824,10 @@ BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
     return FALSE;
 
   return
-   (                   dwLayeredPresent == OGL_DX_LAYERED_PRESENT_DXGI      ) &&
-   ( !bRequireDXVK || (dwPresentDebug    & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
-                                           (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
+   (                     dwLayeredPresent == OGL_DX_LAYERED_PRESENT_DXGI
+                   || (/*dwLayeredPresent == OGL_DX_LAYERED_PRESENT_AUTO && */ SK_VK_ImplicitNvInteropDXGI)) &&
+   ( !bRequireDXVK || (  dwPresentDebug    & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
+                                             (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
                                       ? TRUE
                                       : FALSE;
 }

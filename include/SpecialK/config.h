@@ -956,6 +956,17 @@ struct sk_config_t
       } debug;
     } gl;
 
+    struct {
+      bool    use_dxgi_present_ids = false;
+      struct {
+#ifdef _DEBUG
+        bool  enable               = true;
+#else
+        bool  enable               = false;
+#endif
+      } debug;
+    } vk;
+
     struct osd_s {
       ULONG64 _last_vidcap_frame   = 0;
       ULONG64 _last_normal_frame   = 0;
@@ -1223,14 +1234,14 @@ struct sk_config_t
         bool  blackout_api        = false;
         bool  emulate             = false;
         bool  debug               = false;
-        float deadzone            =  5.0f; // 5% Left/Right Analog Stick Deadzone
-        bool  invert_lx           =  false;
-        bool  invert_ly           =  false;
-        bool  invert_rx           =  false;
-        bool  invert_ry           =  false;
-        bool  swap_sticks         =  false;
-        bool  swap_a_b            =  false;
-        bool  swap_x_y            =  false;
+        float deadzone            =  0.0f; // 0% Left/Right Analog Stick Deadzone
+        bool  invert_lx           = false;
+        bool  invert_ly           = false;
+        bool  invert_rx           = false;
+        bool  invert_ry           = false;
+        bool  swap_sticks         = false;
+        bool  swap_a_b            = false;
+        bool  swap_x_y            = false;
       } xinput;
 
       struct {

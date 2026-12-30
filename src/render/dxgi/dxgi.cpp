@@ -8693,6 +8693,15 @@ WINAPI CreateDXGIFactory1 (REFIID   riid,
   // Need to know which GPU vendors APIs are supported before allowing this to proceed.
   WaitForGPUInit ();
 
+  // Skip prompting to enable VulkanBridge if we see vulkan-1 creating a DXGI factory
+  extern bool
+        SK_VK_ImplicitNvInteropDXGI;
+  if (! SK_VK_ImplicitNvInteropDXGI && riid == IID_IDXGIFactory1 && sk::NVAPI::nv_hardware)
+  {
+    SK_VK_ImplicitNvInteropDXGI =
+      SK_IsModuleInCallstack (SK_GetModuleHandle (L"vulkan-1.dll"));
+  }
+
   std::wstring iname = SK_UTF8ToWideChar (SK_GetDXGIFactoryInterfaceEx  (riid));
   int          iver  = SK_GetDXGIFactoryInterfaceVer (riid);
 
