@@ -968,14 +968,6 @@ SK_D3DXCreateTextureFromFileInMemoryEx (
   _Out_opt_   PALETTEENTRY       *pPalette,
   _Out_       LPDIRECT3DTEXTURE9 *ppTexture )
 {
-  if (config.render.d3d9.force_d3d9ex)
-  {
-    if (Pool == D3DPOOL_MANAGED)
-    {   Pool  = D3DPOOL_MANAGED_EX;
-       Usage |= D3DUSAGE_DYNAMIC;
-    }
-  }
-
   HRESULT hr = E_FAIL;
 
   SK::D3D9::TextureManager& tex_mgr =
@@ -1277,7 +1269,9 @@ SK_D3D9_FixUpBehaviorFlags (DWORD& BehaviorFlags)
 {
   ////BehaviorFlags &= ~D3DCREATE_NOWINDOWCHANGES;
 
-  if (config.render.d3d9.force_impure)
+  // The default states of a pure device cannot be read
+  if (config.render.d3d9.force_impure ||
+      config.render.d3d9.force_d3d9ex)
     BehaviorFlags &= ~D3DCREATE_PUREDEVICE;
 
   if ( SK_GetModuleHandle (L"tbfix.dll") ||
@@ -1657,23 +1651,6 @@ SK_D3D9_Present_GrandCentral ( sk_d3d9_swap_dispatch_s* dispatch )
       }
     }
 
-    // Route Present through PresentEx to gain access to Force Immediate
-    //
-    //   ( This allows turning VSYNC on/off without resetting the device )
-    //
-    if ( config.render.d3d9.force_d3d9ex )
-    {
-      pDevEx             = static_cast <IDirect3DDevice9Ex *> (pDev);
-      dispatch->Type     = SK_D3D9_PresentType::Device9Ex_PresentEx;
-
-      D3DPRESENT_PARAMETERS              pparams = { };
-      pSwapChain->GetPresentParameters (&pparams);
-
-      // This silently fails in fullscreen
-      if (! pparams.Windowed)
-        dispatch->dwFlags |= D3DPRESENT_FORCEIMMEDIATE;
-    }
-
 
     switch (dispatch->Type)
     {
@@ -1748,6 +1725,63 @@ SK_D3D9_Present_GrandCentral ( sk_d3d9_swap_dispatch_s* dispatch )
                   L"Unknown Combination of Parameters" );
 
     return E_NOTIMPL;
+  };
+
+  auto DispatchPresent = [&](void) ->
+  HRESULT
+  {
+    // FlipEx does not support any of these, and the game does not know that it uses FlipEx
+    if ( config.render.d3d9.force_d3d9ex &&
+         config.render.d3d9.enable_flipex )
+    {
+      D3DPRESENT_PARAMETERS              pparams = { };
+      pSwapChain->GetPresentParameters (&pparams);
+
+      if (pparams.SwapEffect == D3DSWAPEFFECT_FLIPEX)
+      {
+        dispatch->pSourceRect  = nullptr;
+        dispatch->pDestRect    = nullptr;
+        dispatch->pDirtyRegion = nullptr;
+
+        if (dispatch->hDestWindowOverride == pparams.hDeviceWindow)
+            dispatch->hDestWindowOverride  = nullptr;
+      }
+    }
+
+    HRESULT hr =
+      CallFunc ();
+
+    static HRESULT last_hr = D3D_OK;
+
+    // Games that present without waiting get D3DERR_WASSTILLDRAWING all the time
+    if (hr != D3DERR_WASSTILLDRAWING && std::exchange (last_hr, hr) != hr)
+    {
+      D3DPRESENT_PARAMETERS              pparams = { };
+      pSwapChain->GetPresentParameters (&pparams);
+
+      SK_LOGi0 (
+        L"Present returned %s (%x)  { Type: %d, Flags: %x, SourceRect: %d, DestRect: %d, DestWindow: %p, "
+        L"DirtyRegion: %d }  { %hs, Windowed: %d, Interval: %x, Buffers: %d, Flags: %x, Window: %p }",
+          SK_DescribeHRESULT (hr), hr,
+            (int)dispatch->Type, dispatch->dwFlags,
+              dispatch->pSourceRect  != nullptr, dispatch->pDestRect != nullptr,
+              dispatch->hDestWindowOverride,
+              dispatch->pDirtyRegion != nullptr,
+            SK_D3D9_SwapEffectToStr (pparams.SwapEffect).c_str (),
+              pparams.Windowed, pparams.PresentationInterval,
+              pparams.BackBufferCount, pparams.Flags, pparams.hDeviceWindow );
+    }
+
+    // These are only possible in D3D9Ex; games that were forced to use it do not know
+    //   them, and may try to recover from a device loss that has not happened.
+    if ( config.render.d3d9.force_d3d9ex && pDevEx == nullptr &&
+           ( hr == S_PRESENT_OCCLUDED ||
+             hr == S_PRESENT_MODE_CHANGED ) )
+    {
+      hr = D3D_OK;
+    }
+
+    return hr;
   };
 
   SK_RenderBackend& rb =
@@ -1873,7 +1907,7 @@ SK_D3D9_Present_GrandCentral ( sk_d3d9_swap_dispatch_s* dispatch )
 
     if (trigger_reset == reset_stage_e::Clear)
     {
-      hr = CallFunc ();
+      hr = DispatchPresent ();
 
       if (hr == D3DERR_WASSTILLDRAWING)
           hr = D3D_OK;
@@ -1884,7 +1918,7 @@ SK_D3D9_Present_GrandCentral ( sk_d3d9_swap_dispatch_s* dispatch )
 
     else
     {
-      hr = CallFunc ();
+      hr = DispatchPresent ();
 
       if (hr == D3DERR_WASSTILLDRAWING)
           hr = D3D_OK;
@@ -1919,7 +1953,7 @@ SK_D3D9_Present_GrandCentral ( sk_d3d9_swap_dispatch_s* dispatch )
   else
   {
     HRESULT hr =
-      CallFunc ();
+      DispatchPresent ();
 
     // While we're triggering a reset, D3D_OK --> D3DERR_DEVICELOST,
     //
@@ -2226,6 +2260,34 @@ D3D9CreateAdditionalSwapChain_Override ( IDirect3DDevice9       *This,
   }
 
   return hr;
+}
+
+using D3D9Device_QueryInterface_pfn =
+  HRESULT (STDMETHODCALLTYPE *)(IDirect3DDevice9 *This, REFIID riid, void **ppvObj);
+
+static D3D9Device_QueryInterface_pfn
+       D3D9Device_QueryInterface_Original = nullptr;
+
+__declspec (noinline)
+HRESULT
+STDMETHODCALLTYPE
+D3D9QueryInterface_Override ( IDirect3DDevice9  *This,
+                              REFIID             riid,
+                              void             **ppvObj )
+{
+  // D3DX refuses to use D3DPOOL_MANAGED if it knows that the device is D3D9Ex
+  if (riid == __uuidof (IDirect3DDevice9Ex) && ppvObj != nullptr)
+  {
+    if (StrStrIW (SK_GetModuleName (SK_GetCallingDLL ()).c_str (), L"d3dx9_"))
+    {
+      *ppvObj = nullptr;
+
+      return E_NOINTERFACE;
+    }
+  }
+
+  return
+    D3D9Device_QueryInterface_Original (This, riid, ppvObj);
 }
 
 __declspec (noinline)
@@ -2543,6 +2605,134 @@ D3D9Reset_Post ( IDirect3DDevice9      *This,
   }
 }
 
+// Reset sets all states back to their defaults in D3D9, but D3D9Ex keeps them;
+//   games that were forced to use D3D9Ex may rely on the defaults.
+struct SK_D3D9_DefaultStates
+{
+  static constexpr DWORD NumRenderStates  = D3DRS_BLENDOPALPHA            + 1;
+  static constexpr DWORD NumSamplerStates = D3DSAMP_DMAPOFFSET            + 1;
+  static constexpr DWORD NumStageStates   = D3DTSS_CONSTANT               + 1;
+  static constexpr DWORD NumStages        = 8;
+  static constexpr DWORD Samplers []      = {
+    0,  1,  2,  3,  4,  5,  6,  7,
+    8,  9, 10, 11, 12, 13, 14, 15,
+    D3DVERTEXTEXTURESAMPLER0, D3DVERTEXTEXTURESAMPLER1,
+    D3DVERTEXTEXTURESAMPLER2, D3DVERTEXTEXTURESAMPLER3
+  };
+
+  std::optional <DWORD> render  [NumRenderStates]                          = { };
+  std::optional <DWORD> sampler [std::size (Samplers)][NumSamplerStates]   = { };
+  std::optional <DWORD> stage   [NumStages]           [NumStageStates]     = { };
+
+  // Call this on a device that the game has not used yet
+  void capture (IDirect3DDevice9* pDevice)
+  {
+    DWORD value = 0;
+
+    for (DWORD i = 1; i < NumRenderStates; ++i)
+      if (SUCCEEDED (pDevice->GetRenderState ((D3DRENDERSTATETYPE)i, &value)))
+        render [i] = value;
+
+    for (DWORD i = 0; i < std::size (Samplers); ++i)
+      for (DWORD j = 1; j < NumSamplerStates; ++j)
+        if (SUCCEEDED (pDevice->GetSamplerState (Samplers [i], (D3DSAMPLERSTATETYPE)j, &value)))
+          sampler [i][j] = value;
+
+    for (DWORD i = 0; i < NumStages; ++i)
+      for (DWORD j = 1; j < NumStageStates; ++j)
+        if (SUCCEEDED (pDevice->GetTextureStageState (i, (D3DTEXTURESTAGESTATETYPE)j, &value)))
+          stage [i][j] = value;
+  }
+
+  void restore (IDirect3DDevice9* pDevice, const D3DPRESENT_PARAMETERS& pparams)
+  {
+    for (DWORD i = 1; i < NumRenderStates; ++i)
+      if (render [i].has_value ())
+        pDevice->SetRenderState ((D3DRENDERSTATETYPE)i, *render [i]);
+
+    pDevice->SetRenderState (D3DRS_ZENABLE, pparams.EnableAutoDepthStencil ? D3DZB_TRUE
+                                                                           : D3DZB_FALSE);
+
+    for (DWORD i = 0; i < std::size (Samplers); ++i)
+    {
+      pDevice->SetTexture (Samplers [i], nullptr);
+
+      for (DWORD j = 1; j < NumSamplerStates; ++j)
+        if (sampler [i][j].has_value ())
+          pDevice->SetSamplerState (Samplers [i], (D3DSAMPLERSTATETYPE)j, *sampler [i][j]);
+    }
+
+    for (DWORD i = 0; i < NumStages; ++i)
+      for (DWORD j = 1; j < NumStageStates; ++j)
+        if (stage [i][j].has_value ())
+          pDevice->SetTextureStageState (i, (D3DTEXTURESTAGESTATETYPE)j, *stage [i][j]);
+
+    D3DCAPS9                 caps = { };
+    pDevice->GetDeviceCaps (&caps);
+
+    for (DWORD i = 1; i < caps.NumSimultaneousRTs; ++i)
+      pDevice->SetRenderTarget (i, nullptr);
+
+    for (DWORD i = 0; i < caps.MaxStreams; ++i)
+    {
+      pDevice->SetStreamSource     (i, nullptr, 0, 0);
+      pDevice->SetStreamSourceFreq (i, 1);
+    }
+
+    pDevice->SetIndices           (nullptr);
+    pDevice->SetVertexShader      (nullptr);
+    pDevice->SetPixelShader       (nullptr);
+    pDevice->SetVertexDeclaration (nullptr);
+    pDevice->SetNPatchMode        (0.0f);
+
+    static constexpr D3DMATRIX
+      identity = { 1.0f, 0.0f, 0.0f, 0.0f,
+                   0.0f, 1.0f, 0.0f, 0.0f,
+                   0.0f, 0.0f, 1.0f, 0.0f,
+                   0.0f, 0.0f, 0.0f, 1.0f };
+
+    pDevice->SetTransform (D3DTS_VIEW,       &identity);
+    pDevice->SetTransform (D3DTS_PROJECTION, &identity);
+    pDevice->SetTransform (D3DTS_WORLD,      &identity);
+
+    for (DWORD i = 0; i < NumStages; ++i)
+      pDevice->SetTransform ((D3DTRANSFORMSTATETYPE)(D3DTS_TEXTURE0 + i), &identity);
+
+    static constexpr float
+      zeros [4 * 256] = { };
+
+    for (DWORD i = 0; i < caps.MaxUserClipPlanes; ++i)
+      pDevice->SetClipPlane (i, zeros);
+
+    for (DWORD i = 0; i < caps.MaxActiveLights; ++i)
+    {
+      BOOL                                        bEnabled = FALSE;
+      if (SUCCEEDED (pDevice->GetLightEnable (i, &bEnabled)) && bEnabled)
+                     pDevice->LightEnable    (i, FALSE);
+    }
+
+    static constexpr D3DMATERIAL9
+      material = { };
+
+    pDevice->SetMaterial (&material);
+
+    pDevice->SetVertexShaderConstantF (0, zeros, std::min (caps.MaxVertexShaderConst, 256UL));
+    pDevice->SetPixelShaderConstantF  (0, zeros, 224);
+    pDevice->SetVertexShaderConstantI (0, (const int  *)zeros, 16);
+    pDevice->SetPixelShaderConstantI  (0, (const int  *)zeros, 16);
+    pDevice->SetVertexShaderConstantB (0, (const BOOL *)zeros, 16);
+    pDevice->SetPixelShaderConstantB  (0, (const BOOL *)zeros, 16);
+
+    const RECT
+      scissor = { 0L, 0L, (LONG)pparams.BackBufferWidth,
+                          (LONG)pparams.BackBufferHeight };
+
+    pDevice->SetScissorRect (&scissor);
+  }
+};
+
+static SK_LazyGlobal <SK_D3D9_DefaultStates> default_states;
+
 __declspec (noinline)
 HRESULT
 STDMETHODCALLTYPE
@@ -2571,8 +2761,13 @@ D3D9Reset_Override ( IDirect3DDevice9      *This,
 
   if (bD3D9ExDevice)
   {
-    return
+    hr =
       D3D9ResetEx (pDev9Ex, pPresentationParameters, nullptr);
+
+    if (SUCCEEDED (hr))
+      default_states->restore (This, *pPresentationParameters);
+
+    return hr;
   }
 
 
@@ -2685,23 +2880,6 @@ D3D9ResetEx ( IDirect3DDevice9Ex    *This,
     pPresentationParameters->Flags              &= ~D3DPRESENTFLAG_DEVICECLIP;
     pPresentationParameters->MultiSampleType     = D3DMULTISAMPLE_NONE;
     pPresentationParameters->MultiSampleQuality  = 0;
-
-    if (! pPresentationParameters->Windowed)
-    {
-      _d3dex_implicit_mode = {
-        sizeof (D3DDISPLAYMODEEX),
-
-        pPresentationParameters->BackBufferWidth,
-        pPresentationParameters->BackBufferHeight,
-        pPresentationParameters->FullScreen_RefreshRateInHz,
-        pPresentationParameters->BackBufferFormat,
-        D3DSCANLINEORDERING_UNKNOWN
-      };
-
-      SK_LOGi0 (L"Using Implicit D3D9Ex Fullscreen Mode");
-
-      pFullscreenDisplayMode = &_d3dex_implicit_mode;
-    }
   }
 
 
@@ -2721,6 +2899,28 @@ D3D9ResetEx ( IDirect3DDevice9Ex    *This,
 
   SK_D3D9_SetFPSTarget    (      pPresentationParameters, pFullscreenDisplayMode);
   SK_SetPresentParamsD3D9 (This, pPresentationParameters);
+
+
+  // ResetEx fails if there is no display mode in fullscreen, or if there is one in windowed mode
+  if (pPresentationParameters->Windowed)
+    pFullscreenDisplayMode = nullptr;
+
+  else if (pFullscreenDisplayMode == nullptr)
+  {
+    _d3dex_implicit_mode = {
+      sizeof (D3DDISPLAYMODEEX),
+
+      pPresentationParameters->BackBufferWidth,
+      pPresentationParameters->BackBufferHeight,
+      pPresentationParameters->FullScreen_RefreshRateInHz,
+      pPresentationParameters->BackBufferFormat,
+      D3DSCANLINEORDERING_UNKNOWN
+    };
+
+    SK_LOGi0 (L"Using Implicit D3D9Ex Fullscreen Mode");
+
+    pFullscreenDisplayMode = &_d3dex_implicit_mode;
+  }
 
 
 
@@ -2753,6 +2953,8 @@ D3D9ResetEx ( IDirect3DDevice9Ex    *This,
         {
           pPresentationParameters->Windowed                   =    TRUE;
           pPresentationParameters->FullScreen_RefreshRateInHz =       0;
+
+          pFullscreenDisplayMode                              = nullptr;
         }
       }
 
@@ -3115,6 +3317,18 @@ D3D9SetScissorRect_Override ( IDirect3DDevice9 *This,
                                            pRect );
 }
 
+void
+SK_D3D9Ex_UpgradeManagedPool (IDirect3DDevice9* pDevice, D3DPOOL& Pool)
+{
+  if (Pool != D3DPOOL_MANAGED)
+    return;
+
+  SK_ComQIPtr <IDirect3DDevice9Ex>
+      pDev9Ex (pDevice);
+  if (pDev9Ex.p != nullptr)
+    Pool = D3DPOOL_MANAGED_EX;
+}
+
 __declspec (noinline)
 HRESULT
 STDMETHODCALLTYPE
@@ -3129,16 +3343,7 @@ D3D9CreateVolumeTexture_Override ( IDirect3DDevice9         *This,
                                    IDirect3DVolumeTexture9 **ppVolumeTexture,
                                    HANDLE                   *pSharedHandle )
 {
-  SK_ComQIPtr <IDirect3DDevice9Ex>
-       pDev9Ex (This);
-  if ( pDev9Ex.p != nullptr &&
-            Pool == D3DPOOL_MANAGED )
-  {
-    SK_LOGi1 (L" >> Reassigning Managed Volume Texture to 'Default' Pool (D3D9Ex Override)");
-
-    Pool   = D3DPOOL_MANAGED_EX;
-    Usage |= D3DUSAGE_DYNAMIC;
-  }
+  SK_D3D9Ex_UpgradeManagedPool (This, Pool);
 
   return
     D3D9Device_CreateVolumeTexture_Original ( This,
@@ -3159,16 +3364,7 @@ D3D9CreateCubeTexture_Override ( IDirect3DDevice9       *This,
                                  IDirect3DCubeTexture9 **ppCubeTexture,
                                  HANDLE                 *pSharedHandle )
 {
-  SK_ComQIPtr <IDirect3DDevice9Ex>
-       pDev9Ex (This);
-  if ( pDev9Ex.p != nullptr &&
-            Pool == D3DPOOL_MANAGED )
-  {
-    SK_LOGi1 (L" >> Reassigning Managed Cube Texture to 'Default' Pool (D3D9Ex Override)");
-
-    Pool   =  D3DPOOL_MANAGED_EX;
-    Usage |= D3DUSAGE_DYNAMIC;
-  }
+  SK_D3D9Ex_UpgradeManagedPool (This, Pool);
 
   return
     D3D9Device_CreateCubeTexture_Original ( This,
@@ -3190,6 +3386,8 @@ D3D9CreateTexture_Override ( IDirect3DDevice9   *This,
                              IDirect3DTexture9 **ppTexture,
                              HANDLE             *pSharedHandle )
 {
+  SK_D3D9Ex_UpgradeManagedPool (This, Pool);
+
   return
     D3D9Device_CreateTexture_Original ( This,
                                           Width, Height, Levels,
@@ -3262,17 +3460,7 @@ D3D9CreateVertexBuffer_Override
   _Out_ IDirect3DVertexBuffer9 **ppVertexBuffer,
   _In_  HANDLE                  *pSharedHandle )
 {
-  SK_ComQIPtr <IDirect3DDevice9Ex>
-       pDev9Ex (This);
-  if ( pDev9Ex.p != nullptr &&
-            Pool == D3DPOOL_MANAGED )
-  {
-    SK_LOGi1 (L" >> Reassigning Managed Vertex Buffer to 'Default' Pool (D3D9Ex Override)");
-
-    Pool   =  D3DPOOL_MANAGED_EX;
-    Usage |= D3DUSAGE_DYNAMIC;
-  //Usage |= D3DUSAGE_WRITEONLY;
-  }
+  SK_D3D9Ex_UpgradeManagedPool (This, Pool);
 
   static bool ffxiii =
     SK_GetModuleHandle (L"ffxiiiimg.exe") != nullptr;
@@ -3354,17 +3542,7 @@ D3D9CreateIndexBuffer_Override ( IDirect3DDevice9         *This,
                                  IDirect3DIndexBuffer9   **ppIndexBuffer,
                                  HANDLE                   *pSharedHandle )
 {
-  SK_ComQIPtr <IDirect3DDevice9Ex>
-       pDev9Ex (This);
-  if ( pDev9Ex.p != nullptr &&
-            Pool == D3DPOOL_MANAGED )
-  {
-    SK_LOGi1 (L" >> Reassigning Managed Index Buffer to 'Default' Pool (D3D9Ex Override)");
-
-    Pool   =  D3DPOOL_MANAGED_EX;
-    Usage |= D3DUSAGE_DYNAMIC;
-  //Usage |= D3DUSAGE_WRITEONLY;
-  }
+  SK_D3D9Ex_UpgradeManagedPool (This, Pool);
 
   return
     D3D9Device_CreateIndexBuffer_Original ( This,
@@ -4099,6 +4277,7 @@ SK_SetPresentParamsD3D9Ex ( IDirect3DDevice9       *pDevice,
 
               if (*ppFullscreenDisplayMode != nullptr)
               {
+                (*ppFullscreenDisplayMode)->Size             = sizeof (D3DDISPLAYMODEEX);
                 (*ppFullscreenDisplayMode)->Height           = pparams->BackBufferHeight;
                 (*ppFullscreenDisplayMode)->Width            = pparams->BackBufferWidth;
                 (*ppFullscreenDisplayMode)->RefreshRate      = pparams->FullScreen_RefreshRateInHz;
@@ -4707,6 +4886,15 @@ SK_D3D9_HookDeviceAndSwapchain (
   static volatile LONG                      __hooked      = FALSE;
   if (! InterlockedCompareExchangeAcquire (&__hooked, TRUE, FALSE))
   {
+    if (config.render.d3d9.force_d3d9ex)
+    {
+      D3D9_INTERCEPT ( &pDevice, 0,
+                          "IDirect3DDevice9::QueryInterface",
+                          D3D9QueryInterface_Override,
+                          D3D9Device_QueryInterface_Original,
+                          D3D9Device_QueryInterface_pfn );
+    }
+
     if (! LocalHook_D3D9TestCooperativeLevel.active)
     {
       D3D9_INTERCEPT ( &pDevice, 3,
@@ -6268,8 +6456,15 @@ D3D9ExCreateDevice_Override ( IDirect3D9*            This,
     SK_SetPresentParamsD3D9    ( nullptr,
                                    pPresentationParameters );
 
-    if (pPresentationParameters->Windowed)
-        pPresentationParameters->BackBufferFormat = D3DFMT_UNKNOWN;
+    // FlipEx only supports a few formats in windowed mode
+    if ( pPresentationParameters->Windowed &&
+         pPresentationParameters->SwapEffect       == D3DSWAPEFFECT_FLIPEX &&
+         pPresentationParameters->BackBufferFormat != D3DFMT_A8R8G8B8      &&
+         pPresentationParameters->BackBufferFormat != D3DFMT_X8R8G8B8      &&
+         pPresentationParameters->BackBufferFormat != D3DFMT_A16B16G16R16F )
+    {
+      pPresentationParameters->BackBufferFormat = D3DFMT_UNKNOWN;
+    }
 
     if ((! pPresentationParameters->Windowed) && (! hFocusWindow))
     {
@@ -6319,20 +6514,29 @@ D3D9ExCreateDevice_Override ( IDirect3D9*            This,
 
   IDirect3DDevice9Ex *pTemp = nullptr;
 
-  if (ex_devices_ [hFocusWindow] != nullptr)
+  // FlipEx only allows one SwapChain per window
+  const HWND hSwapWindow =
+    pPresentationParameters->hDeviceWindow != nullptr ?
+    pPresentationParameters->hDeviceWindow            : hFocusWindow;
+
+  if (ex_devices_ [hSwapWindow] != nullptr)
   {
     SK_LOGi0 (
-      L" >> (FORCE D3D9Ex): Returning cached D3D9Ex device for HWND '%x'", hFocusWindow
+      L" >> (FORCE D3D9Ex): Returning cached D3D9Ex device for HWND '%x'", hSwapWindow
     );
 
     *ppReturnedDeviceInterface =
-      ex_devices_ [hFocusWindow];
+      ex_devices_ [hSwapWindow];
 
     (*ppReturnedDeviceInterface)->AddRef ();
 
-    ex_devices_ [hFocusWindow]->ResetEx (pPresentationParameters, nullptr);
+    ret =
+      ex_devices_ [hSwapWindow]->ResetEx (pPresentationParameters, nullptr);
 
-    return S_OK;
+    if (SUCCEEDED (ret))
+      default_states->restore (*ppReturnedDeviceInterface, *pPresentationParameters);
+
+    return ret;
   }
 
 
@@ -6343,6 +6547,7 @@ D3D9ExCreateDevice_Override ( IDirect3D9*            This,
                   pDispModeEx = nullptr;
   else
   {
+    pDispModeEx->Size             = sizeof (D3DDISPLAYMODEEX);
     pDispModeEx->Format           = pPresentationParameters->BackBufferFormat;
     pDispModeEx->Width            = pPresentationParameters->BackBufferWidth;
     pDispModeEx->Height           = pPresentationParameters->BackBufferHeight;
@@ -6391,6 +6596,8 @@ D3D9ExCreateDevice_Override ( IDirect3D9*            This,
 
   if (SUCCEEDED (ret))
   {
+    default_states->capture (pTemp);
+
     SK_D3D9Ex_WrapDevice (pTemp, pPresentationParameters,(IDirect3DDevice9Ex **)ppReturnedDeviceInterface);
   }
 
@@ -6431,7 +6638,7 @@ D3D9ExCreateDevice_Override ( IDirect3D9*            This,
       if (pDev9Ex)
       {   pDev9Ex.p->AddRef ();
 
-        ex_devices_ [hFocusWindow] =
+        ex_devices_ [hSwapWindow] =
           pDev9Ex;
       }
     }
@@ -6867,6 +7074,18 @@ HookD3D9 (LPVOID user)
                 SK_Hook_TargetFromVFTable (
                   LocalHook_D3D9CreateDevice,
                     (void **)&pD3D9Ex.p, 16 );
+
+                // Overlays may wrap IDirect3D9 and IDirect3D9Ex separately, a game
+                //   that already has an IDirect3D9 then uses another CreateDevice
+                if ( (*(void ***)pD3D9.p)   [16] !=
+                     (*(void ***)pD3D9Ex.p) [16] )
+                {
+                  D3D9_INTERCEPT ( &pD3D9.p, 16,
+                                   "IDirect3D9::CreateDevice",
+                                    D3D9CreateDevice_Override,
+                                    D3D9_CreateDevice_Original,
+                                    D3D9_CreateDevice_pfn );
+                }
               }
 
               D3D9_INTERCEPT ( &pD3D9Ex.p, 20,
@@ -10200,6 +10419,42 @@ SK_D3D9_QuickHook (void)
       for ( auto& it : local_d3d9_records )
       {
         it->active = false;
+      }
+    }
+
+    // D3D9Ex cannot be forced once the game has created its device, so do not
+    //   depend on cached addresses to hook the exports that come before that.
+    if ( config.render.d3d9.force_d3d9ex &&
+         SK_GetDLLRole () != DLL_ROLE::D3D9 )
+    {
+      bool queued = false;
+
+      for ( auto it : { &LocalHook_Direct3DCreate9,
+                        &LocalHook_Direct3DCreate9Ex } )
+      {
+        LPVOID pfnExport = nullptr;
+
+        if ( (! it->active) &&
+             MH_OK == SK_CreateDLLHook2 ( L"d3d9.dll", it->target.symbol_name,
+                                            it->detour, it->trampoline,
+                                              &pfnExport ) &&
+             MH_OK == SK_QueueEnableHook (pfnExport) )
+        {
+          it->target.addr = pfnExport;
+          it->active      = true;
+          queued          = true;
+        }
+      }
+
+      if (queued)
+      {
+        bool bEnable =
+          SK_EnableApplyQueuedHooks ();
+
+        SK_ApplyQueuedHooks ();
+
+        if (! bEnable)
+          SK_DisableApplyQueuedHooks ();
       }
     }
 

@@ -296,8 +296,7 @@ SK_BootD3D9 (void)
                               SK_LoadEarlyImports32 () );
     }
 
-    if ( config.textures.d3d9_mod ||
-         config.render.d3d9.force_d3d9ex )
+    if (config.textures.d3d9_mod)
     {
       tex_mgr.Hook ();
     }
