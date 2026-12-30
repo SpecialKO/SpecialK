@@ -2268,6 +2268,9 @@ using D3D9Device_QueryInterface_pfn =
 static D3D9Device_QueryInterface_pfn
        D3D9Device_QueryInterface_Original = nullptr;
 
+// Set while SK checks for D3D9Ex itself, which also happens inside of D3DX calls
+static thread_local bool SK_D3D9_QueryingDeviceEx = false;
+
 __declspec (noinline)
 HRESULT
 STDMETHODCALLTYPE
@@ -2276,13 +2279,29 @@ D3D9QueryInterface_Override ( IDirect3DDevice9  *This,
                               void             **ppvObj )
 {
   // D3DX refuses to use D3DPOOL_MANAGED if it knows that the device is D3D9Ex
-  if (riid == __uuidof (IDirect3DDevice9Ex) && ppvObj != nullptr)
+  if (riid == __uuidof (IDirect3DDevice9Ex) && ppvObj != nullptr && (! SK_D3D9_QueryingDeviceEx))
   {
-    if (StrStrIW (SK_GetModuleName (SK_GetCallingDLL ()).c_str (), L"d3dx9_"))
-    {
-      *ppvObj = nullptr;
+    void*                            callers [33] = { _ReturnAddress () };
+    RtlCaptureStackBackTrace (1, 32, callers + 1, nullptr);
 
-      return E_NOINTERFACE;
+    // Other software may have hooked this too, so D3DX is not always the caller
+    for (auto caller : callers)
+    {
+      if (caller == nullptr)
+        break;
+
+      const HMODULE hModCaller =
+        SK_GetCallingDLL (caller);
+
+      if (hModCaller == SK_GetDLL ())
+        break;
+
+      if (StrStrIW (SK_GetModuleName (hModCaller).c_str (), L"d3dx9_"))
+      {
+        *ppvObj = nullptr;
+
+        return E_NOINTERFACE;
+      }
     }
   }
 
@@ -3323,10 +3342,14 @@ SK_D3D9Ex_UpgradeManagedPool (IDirect3DDevice9* pDevice, D3DPOOL& Pool)
   if (Pool != D3DPOOL_MANAGED)
     return;
 
+  SK_D3D9_QueryingDeviceEx = true;
+
   SK_ComQIPtr <IDirect3DDevice9Ex>
       pDev9Ex (pDevice);
   if (pDev9Ex.p != nullptr)
     Pool = D3DPOOL_MANAGED_EX;
+
+  SK_D3D9_QueryingDeviceEx = false;
 }
 
 __declspec (noinline)
