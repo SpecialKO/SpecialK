@@ -1,4 +1,11 @@
-﻿26.12.29.3
+﻿26.12.30
+========
+ + Turn the DXGI Present ID vs. Vulkan Present ID thing into a config setting,
+     default: Vulkan Present ID.
+ + Detect when DXGI interop is enabled by NVIDIA's driver despite driver
+     settings claiming otherwise, and skip prompt to enable VulkanBridge.
+
+26.12.29.3
 ==========
  + Switch back to using SK's own DXGI Present ID instead of Vulkan Present ID,
      because the latter is hurting frame pacing in Minecraft apparently.

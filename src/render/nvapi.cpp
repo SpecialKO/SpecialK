@@ -3713,6 +3713,10 @@ BOOL SK_NvAPI_SetVRREnablement (BOOL bEnable)
 #define OGL_DX_LAYERED_PRESENT_DXGI   0x00000001
 #define OGL_DX_LAYERED_PRESENT_AUTO   0x00000002
 
+// True if vulkan-1.dll has created a DXGI factory, which it will only do if
+//   nvidia's interop is active.
+bool SK_VK_ImplicitNvInteropDXGI;
+
 BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
 {
   // This is completely undefined on Linux, there is no real DXGI to interop with :)
@@ -3770,9 +3774,10 @@ BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
   NVAPI_VERBOSE ();
 
   BOOL bRet =
-   (                   ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_DXGI      ) &&
-   ( !bRequireDXVK || (ogl_dx_present_debug_val.u32CurrentValue  & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
-                                                                   (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
+   (                     ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_DXGI
+                   || (/*ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_AUTO && */ SK_VK_ImplicitNvInteropDXGI)) &&
+   ( !bRequireDXVK || (  ogl_dx_present_debug_val.u32CurrentValue  & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
+                                                                     (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
                                       ? TRUE
                                       : FALSE;
 
