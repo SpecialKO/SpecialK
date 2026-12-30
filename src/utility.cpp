@@ -5499,6 +5499,8 @@ SK_DescribeHRESULT (HRESULT hr)
   case D3DOK_NOAUTOGEN:
     return L"D3DOK_NOAUTOGEN";
 
+
+
   case S_NOT_RESIDENT:
     return L"S_NOT_RESIDENT";
 
