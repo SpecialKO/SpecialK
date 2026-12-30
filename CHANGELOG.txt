@@ -1,4 +1,11 @@
-﻿26.12.30.3
+﻿26.12.30.4
+==========
+ + Fix a crash with games that ship Microsoft's newest XInput1_3.dll.      #467
+ + Fix Steam games losing profile when the app manifest cannot be read.    #470
+ + Reword instructions on installing CPU widget driver using SKIF, because the
+     SKIF UI changed since the original tooltip was written.
+
+26.12.30.3
 ==========
  + Optimized MinHook hook install performance when thread suspension is used.
  + Delay-load rarely used DLLs to reduce number of DLLs SK loads when injected.
