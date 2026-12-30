@@ -8951,6 +8951,13 @@ SK_AppCache_Manager::addAppToCache ( const wchar_t* wszFullPath,
     if (StrStrIW (wszFullPath, LR"(SteamApps\common\)") == nullptr)
         return false;
 
+    // No name: Steam's manifest for the game could not be read (Steam rewrites it as games start and stop).
+    //
+    //   Keep the name that is known: an empty one sends this start to the profile <program.exe>.  A game that
+    //     is not known yet still starts there, and moves to its own profile once the name can be read.
+    if (*wszAppName == L'\0')
+      return false;
+
     iSK_INISection& rev_map =
       app_cache_db->get_section (L"AppID_Cache.RevMap");
     iSK_INISection& fwd_map =
