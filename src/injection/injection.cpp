@@ -1787,6 +1787,43 @@ SKX_InstallCBTHook (void)
 
 
 
+// Windows only drops a hooked process's reference to this DLL when one of its
+//   threads next processes a message.
+//
+//   HWND_BROADCAST only reaches top-level windows; threads that have nothing
+//     but message-only windows (e.g. idle COM STAs) need a thread message.
+static void
+SK_Inject_WakeHookedThreads (void)
+{
+  SK_AutoHandle hSnapshot (
+    CreateToolhelp32Snapshot (TH32CS_SNAPTHREAD, 0)
+  );
+
+  if (hSnapshot.isValid ())
+  {
+    THREADENTRY32 tent        = {                  };
+                  tent.dwSize = sizeof (THREADENTRY32);
+
+    if (Thread32First (hSnapshot, &tent))
+    {
+      do
+      {
+        // Fails harmlessly if the thread has no message queue, or belongs
+        //   to a different desktop / higher integrity process.
+        PostThreadMessageW (tent.th32ThreadID, WM_NULL, 0, 0);
+      }
+      while (Thread32Next (hSnapshot, &tent));
+    }
+  }
+
+  DWORD_PTR dwpResult = 0x0;
+  SendMessageTimeout ( HWND_BROADCAST,
+                        WM_NULL, 0, 0,
+                           SMTO_BLOCK,
+                                  8UL,
+           &dwpResult );
+}
+
 void
 __stdcall
 SKX_RemoveCBTHook (void)
@@ -1810,12 +1847,20 @@ SKX_RemoveCBTHook (void)
   if ( hHookOrig != nullptr &&
          UnhookWindowsHookEx (hHookOrig) )
   {
+    hHookCBT = nullptr;
+
+    // All of the hooks reference this DLL, they must -all- be removed before
+    //   waking any threads or the DLL will remain loaded.
+    if (hHookShell != nullptr && UnhookWindowsHookEx (hHookShell))
+        hHookShell  = nullptr;
+
+    if (hHookDebug != nullptr && UnhookWindowsHookEx (hHookDebug))
+        hHookDebug  = nullptr;
+
     if (SK_GetHostAppUtil ()->isInjectionTool ())
     {
       if (INVALID_HANDLE_VALUE   !=  hWhitelistChangeNotification)
         FindCloseChangeNotification (hWhitelistChangeNotification);
-
-      InterlockedDecrement (&injected_procs);
     }
 
                    whitelist_count = 0;
@@ -1856,25 +1901,12 @@ SKX_RemoveCBTHook (void)
         else running_pids.emplace  (dwPid);
       }
 
-      DWORD_PTR dwpResult = 0x0;
-      SendMessageTimeout ( HWND_BROADCAST,
-                            WM_NULL, 0, 0,
-                               SMTO_BLOCK,
-                                      8UL,
-               &dwpResult );
+      SK_Inject_WakeHookedThreads ();
 
       if (suspended_pids.empty () || ++tries > 4)
         break;
     }
     while (ReadAcquire (&injected_procs) > 0);
-
-    hHookCBT = nullptr;
-
-    if (hHookShell != nullptr && UnhookWindowsHookEx (hHookShell))
-        hHookShell  = nullptr;
-
-    if (hHookDebug != nullptr && UnhookWindowsHookEx (hHookDebug))
-        hHookDebug  = nullptr;
 
     dwHookPID = 0x0;
   }

@@ -9,6 +9,9 @@
      fragile to successfully hook many of the JIT'd functions.
  + Fixed SafetyHook thread safety issues.
  + Fixed a number of ... fixed delta time override issues in Unity games.
+ + Modified Global Injection unload code to use PostThreadMessageW (...) instead
+     of relying on SendMessage to HWND_BROADCAST, because this was not waking
+       processes that do not have top-level windows.
 
 26.12.30.1
 ==========
