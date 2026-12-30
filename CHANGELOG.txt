@@ -1,4 +1,12 @@
-﻿26.12.30.1
+﻿26.12.30.2
+==========
+ + Reserve a 64 KiB block of memory in the low 2 GiB of address space early on
+     during initialization to reduce the odds of later hooks at low addresses
+       in x64 games from having no possible hook trampoline memory to allocate.
+ + Fixed various Unity Mono hooks on static methods incorrectly written as
+     hooks on member fns (i.e. UnityEngine.Application.set_targetFrameRate).
+
+26.12.30.1
 ==========
  + Fixed random date displayed in startup banner if no version.ini is present
      for a game.                                                           #469

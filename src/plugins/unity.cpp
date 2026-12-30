@@ -1779,14 +1779,15 @@ SK_Unity_SetInputPollingFreq (float PollingHz)
 #endif
 }
 
-using UnityEngine_Time_set_fixedDeltaTime_pfn = void (*)(MonoObject*, float deltaTime);
-using UnityEngine_Time_set_timeScale_pfn      = void (*)(MonoObject*, float timeScale);
+// These are static methods; when compiled by Mono, there is no "this" pointer or MethodInfo*.
+using UnityEngine_Time_set_fixedDeltaTime_pfn = void (*)(float deltaTime);
+using UnityEngine_Time_set_timeScale_pfn      = void (*)(float timeScale);
 
 static UnityEngine_Time_set_fixedDeltaTime_pfn UnityEngine_Time_set_fixedDeltaTime_Original = nullptr;
 static UnityEngine_Time_set_timeScale_pfn      UnityEngine_Time_set_timeScale_Original      = nullptr;
 
 void
-UnityEngine_Time_set_fixedDeltaTime_Detour (MonoObject* __this, float fixedDeltaTime)
+UnityEngine_Time_set_fixedDeltaTime_Detour (float fixedDeltaTime)
 {
   SK_LOG_FIRST_EXTERNAL_CALL
 
@@ -1794,15 +1795,15 @@ UnityEngine_Time_set_fixedDeltaTime_Detour (MonoObject* __this, float fixedDelta
       SK_Unity_Cfg.time_fixed_delta_time != fixedDeltaTime)
   {
     return
-      UnityEngine_Time_set_fixedDeltaTime_Original (__this, SK_Unity_Cfg.time_fixed_delta_time);
+      UnityEngine_Time_set_fixedDeltaTime_Original (SK_Unity_Cfg.time_fixed_delta_time);
   }
 
   return
-    UnityEngine_Time_set_fixedDeltaTime_Original (__this, fixedDeltaTime);
+    UnityEngine_Time_set_fixedDeltaTime_Original (fixedDeltaTime);
 }
 
 void
-UnityEngine_Time_set_timeScale_Detour (MonoObject* __this, float timeScale)
+UnityEngine_Time_set_timeScale_Detour (float timeScale)
 {
   SK_LOG_FIRST_CALL
 
@@ -1813,22 +1814,22 @@ UnityEngine_Time_set_timeScale_Detour (MonoObject* __this, float timeScale)
     );
   }
 
-  UnityEngine_Time_set_timeScale_Original (__this, timeScale);
+  UnityEngine_Time_set_timeScale_Original (timeScale);
 }
 
-using UnityEngine_Application_set_targetFrameRate_pfn = void (*)(MonoObject*, int frameRate);
-using UnityEngine_Application_get_targetFrameRate_pfn = int  (*)(MonoObject*);
+using UnityEngine_Application_set_targetFrameRate_pfn = void (*)(int frameRate);
+using UnityEngine_Application_get_targetFrameRate_pfn = int  (*)(void);
 
 static UnityEngine_Application_set_targetFrameRate_pfn UnityEngine_Application_set_targetFrameRate_Original = nullptr;
 static UnityEngine_Application_get_targetFrameRate_pfn UnityEngine_Application_get_targetFrameRate_Original = nullptr;
 
 int
-UnityEngine_Application_get_targetFrameRate_Detour (MonoObject* __this)
+UnityEngine_Application_get_targetFrameRate_Detour (void)
 {
   SK_LOG_FIRST_CALL
 
   int original_target_framerate =
-    UnityEngine_Application_get_targetFrameRate_Original (__this);
+    UnityEngine_Application_get_targetFrameRate_Original ();
 
   if (__target_fps_now > 0.0f)
   {
@@ -1840,18 +1841,18 @@ UnityEngine_Application_get_targetFrameRate_Detour (MonoObject* __this)
 }
 
 void
-UnityEngine_Application_set_targetFrameRate_Detour (MonoObject* __this, int targetFrameRate)
+UnityEngine_Application_set_targetFrameRate_Detour (int targetFrameRate)
 {
   SK_LOG_FIRST_EXTERNAL_CALL
 
   if (__target_fps_now > 0.0f)
   {
     return
-      UnityEngine_Application_set_targetFrameRate_Original (__this, -1);
+      UnityEngine_Application_set_targetFrameRate_Original (-1);
   }
 
   return
-    UnityEngine_Application_set_targetFrameRate_Original (__this, targetFrameRate);
+    UnityEngine_Application_set_targetFrameRate_Original (targetFrameRate);
 }
 
 using  UnityEngine_Application_get_targetFrameRate_il2cpp_pfn = int (*)(void*);
@@ -2213,10 +2214,10 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
               static_cast_p2p <void> (&UnityEngine_Time_set_timeScale_Original) );
           }
 
-          if (         pfnUnityEngine_Time_set_fixedDeltaTime != nullptr &&
-              *(void**)pfnUnityEngine_Time_set_fixedDeltaTime != nullptr) SK_QueueEnableHook (*(void**)pfnUnityEngine_Time_set_fixedDeltaTime);
-          if (         pfnUnityEngine_Time_set_timeScale      != nullptr &&
-              *(void**)pfnUnityEngine_Time_set_timeScale      != nullptr) SK_QueueEnableHook (*(void**)pfnUnityEngine_Time_set_timeScale);
+          // mono_compile_method returns the code address, do not dereference it (unlike il2cpp)
+          //
+          //  * set_fixedDeltaTime is not enabled, because its hook (above) is never created.
+          if (pfnUnityEngine_Time_set_timeScale != nullptr) SK_QueueEnableHook (pfnUnityEngine_Time_set_timeScale);
 
           SK_ApplyQueuedHooks ();
         );
@@ -2255,10 +2256,8 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
               static_cast_p2p <void> (&UnityEngine_Application_get_targetFrameRate_Original) );
           }
 
-          if (         pfnUnityEngine_Application_set_targetFrameRate != nullptr &&
-              *(void**)pfnUnityEngine_Application_set_targetFrameRate != nullptr) SK_QueueEnableHook (*(void**)pfnUnityEngine_Application_set_targetFrameRate);
-          if (         pfnUnityEngine_Application_get_targetFrameRate != nullptr &&
-              *(void**)pfnUnityEngine_Application_get_targetFrameRate != nullptr) SK_QueueEnableHook (*(void**)pfnUnityEngine_Application_get_targetFrameRate);
+          if (pfnUnityEngine_Application_set_targetFrameRate != nullptr) SK_QueueEnableHook (pfnUnityEngine_Application_set_targetFrameRate);
+          if (pfnUnityEngine_Application_get_targetFrameRate != nullptr) SK_QueueEnableHook (pfnUnityEngine_Application_get_targetFrameRate);
 
           SK_ApplyQueuedHooks ();
         );
