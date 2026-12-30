@@ -387,11 +387,14 @@ iSK_Logger::LogEx ( bool                 _Timestamp,
 
   va_list   _ArgList;
   va_start (_ArgList, _Format);
-  size_t len =
-    (size_t)
+  const int chars =
     _vscwprintf_l (   _Format,
-    locale, _ArgList) + 1 + 48 + 2; // 32 extra for timestamp
+    locale, _ArgList);
   va_end   (_ArgList);
+
+  // The length is unknown (-1) if a narrow string cannot be converted
+  const size_t len =
+    (size_t)(chars >= 0 ? chars : 4096) + 1 + 48 + 2; // 32 extra for timestamp
 
 
   SK_TLS* pTLS =
@@ -433,9 +436,10 @@ iSK_Logger::LogEx ( bool                 _Timestamp,
                      wszFormattedTime, _TRUNCATE, locale );
   }
 
-  va_start     (_ArgList,      _Format);
-  _vswprintf_l (wszAfterStamp, _Format, locale, _ArgList);
-  va_end       (_ArgList);
+  va_start         (_ArgList,      _Format);
+  _vsnwprintf_s_l  (wszAfterStamp, len - formattedLen, _TRUNCATE,
+                                   _Format, locale, _ArgList);
+  va_end           (_ArgList);
 
   if (! _UseOutputDebugString)
   {
@@ -487,13 +491,15 @@ iSK_Logger::Log   ( _In_z_ _Printf_format_string_
   va_list   _ArgList;
   va_start (_ArgList, _Format);
 
-  const
-  size_t len =
-    (size_t)
+  const int chars =
     _vscwprintf_l (   _Format, locale,
-            _ArgList) + 1 + 2  //  2 extra for CrLf
-                         + 48; // 32 extra for timestamp
+            _ArgList);
   va_end   (_ArgList);
+
+  // The length is unknown (-1) if a narrow string cannot be converted
+  const size_t len =
+    (size_t)(chars >= 0 ? chars : 4096) + 1 + 2  //  2 extra for CrLf
+                                            + 48; // 32 extra for timestamp
 
 
   SK_TLS* pTLS =
@@ -531,8 +537,9 @@ iSK_Logger::Log   ( _In_z_ _Printf_format_string_
   _wcsncpy_s_l ( wszOut,           formattedLen + 1,
                  wszFormattedTime, _TRUNCATE, locale );
 
-  va_start (_ArgList,          _Format);
-  _vswprintf_l (wszAfterStamp, _Format, locale,
+  va_start (_ArgList,              _Format);
+  _vsnwprintf_s_l  (wszAfterStamp, len - formattedLen - 2, _TRUNCATE,
+                                   _Format, locale,
             _ArgList);
   va_end   (_ArgList);
 

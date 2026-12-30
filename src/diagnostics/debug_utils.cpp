@@ -1565,7 +1565,8 @@ OutputDebugStringA_Detour (LPCSTR lpOutputString)
                         _ReturnAddress ()
                       ).c_str (),        _TRUNCATE );
 
-  game_debug->LogEx (true,   L"%-72ws:  %hs", wszModule, lpOutputString);
+  game_debug->LogEx (true,   L"%-72ws:  %ws", wszModule,
+                       SK_ANSIToWideChar (lpOutputString).c_str ());
 
   if ((! strchr (lpOutputString,  '\n')))
     game_debug->LogEx    (false, L"\n");
