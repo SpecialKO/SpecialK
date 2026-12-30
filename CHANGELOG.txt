@@ -5,6 +5,9 @@
        in x64 games from having no possible hook trampoline memory to allocate.
  + Fixed various Unity Mono hooks on static methods incorrectly written as
      hooks on member fns (i.e. UnityEngine.Application.set_targetFrameRate).
+ + Switch to SafetyHook for Unity engine Mono hooks because MinHook is too
+     fragile to successfully hook many of the JIT'd functions.
+ + Fixed a number of ... fixed delta time override issues in Unity games.
 
 26.12.30.1
 ==========
