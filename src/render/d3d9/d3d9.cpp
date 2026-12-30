@@ -10203,6 +10203,45 @@ SK_D3D9_QuickHook (void)
       }
     }
 
+    // D3D9Ex cannot be forced once the game has created its device, so do not
+    //   depend on cached addresses to hook the exports that come before that.
+    //
+    //  * Global injection also uses the D3D9 role if that is the last known API,
+    //      only a local wrapper DLL can go without these hooks.
+    if ( config.render.d3d9.force_d3d9ex &&
+         ( SK_IsInjected () || SK_GetDLLRole () != DLL_ROLE::D3D9 ) )
+    {
+      bool queued = false;
+
+      for ( auto it : { &LocalHook_Direct3DCreate9,
+                        &LocalHook_Direct3DCreate9Ex } )
+      {
+        LPVOID pfnExport = nullptr;
+
+        if ( (! it->active) &&
+             MH_OK == SK_CreateDLLHook2 ( L"d3d9.dll", it->target.symbol_name,
+                                            it->detour, it->trampoline,
+                                              &pfnExport ) &&
+             MH_OK == SK_QueueEnableHook (pfnExport) )
+        {
+          it->target.addr = pfnExport;
+          it->active      = true;
+          queued          = true;
+        }
+      }
+
+      if (queued)
+      {
+        bool bEnable =
+          SK_EnableApplyQueuedHooks ();
+
+        SK_ApplyQueuedHooks ();
+
+        if (! bEnable)
+          SK_DisableApplyQueuedHooks ();
+      }
+    }
+
     InterlockedIncrementRelease (&quick_hooked);
   }
 
