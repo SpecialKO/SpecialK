@@ -1941,6 +1941,17 @@ ZwSetInformationThread_Detour (
   _In_ PVOID                       ThreadInformation,
   _In_ ULONG                       ThreadInformationLength )
 {
+  // Windows calls this while it initializes a new thread; until that thread has
+  //   its TLS, nothing that depends on TLS (i.e. logging) can be used here.
+  if (SK_Thread_GetTEB_FAST ()->ThreadLocalStoragePointer == nullptr)
+  {
+    return
+      ZwSetInformationThread_Original ( ThreadHandle,
+                                        ThreadInformationClass,
+                                        ThreadInformation,
+                                        ThreadInformationLength );
+  }
+
   SK_LOG_FIRST_CALL
 
   if ( ThreadInformationClass == ThreadZeroTlsCell ||
