@@ -1,5 +1,7 @@
 ﻿26.12.29.3
 ==========
+ + Switch back to using SK's own DXGI Present ID instead of Vulkan Present ID,
+     because the latter is hurting frame pacing in Minecraft apparently.
  + Extend the Vulkan Present Debug Flags skip for non-DXVK use cases to extend
      to both the check for VulkanBridge enablement and the admin command line
         required to set the driver setting; if DXVK is not being used, no

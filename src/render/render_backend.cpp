@@ -822,7 +822,7 @@ SK_VK_GetSubmissionPresentId (void)
     return ReadULong64Acquire (&SK_VK_LastNativePresentId) + 1;
 
   // No Man's Sky is thoroughly broken if we use SK_VK_LastPresentId
-#if 0
+#if 1
   return SK_GetFramesDrawn ();
 #else
   return ReadULong64Acquire (&SK_VK_LastPresentId) + 1;
