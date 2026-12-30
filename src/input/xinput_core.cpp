@@ -3538,6 +3538,72 @@ static sk_import_test_s
                               { "XInput9_1_0.dll", false },
                               { "XInputUap.dll",   false } };
 
+// Microsoft's XInput DLLs are identified by their version information; the
+//   newest XInput1_3.dll is not part of Windows, so its name and location do
+//     not tell it apart from an input remapping DLL.
+static bool
+SK_XInput_IsMicrosoftDLL ( const std::filesystem::path& path_to_dll,
+                                 std::wstring*          pOriginalFilename = nullptr )
+{
+  const std::wstring dll_path =
+    path_to_dll.wstring ();
+
+  DWORD       dwHandle = 0;
+  const DWORD dwSize   =
+    GetFileVersionInfoSizeW (dll_path.c_str (), &dwHandle);
+
+  if (dwSize == 0)
+    return false;
+
+  std::vector <uint8_t>
+      version_info (dwSize);
+  if (! GetFileVersionInfoW (dll_path.c_str (), 0, dwSize, version_info.data ()))
+    return false;
+
+  struct LANGANDCODEPAGE {
+    WORD wLanguage;
+    WORD wCodePage;
+  } *lpTranslate  = nullptr;
+  UINT cbTranslate = 0;
+
+  if ( (! VerQueryValueW ( version_info.data (), LR"(\VarFileInfo\Translation)",
+                             (LPVOID *)&lpTranslate, &cbTranslate )) ||
+          cbTranslate < sizeof (LANGANDCODEPAGE) )
+  {
+    return false;
+  }
+
+  auto _GetString = [&](const wchar_t* wszName) -> std::wstring
+  {
+    wchar_t* wszValue = nullptr;
+    UINT     cchValue = 0;
+
+    const std::wstring sub_block =
+      SK_FormatStringW ( LR"(\StringFileInfo\%04x%04x\%ws)",
+                           lpTranslate->wLanguage,
+                           lpTranslate->wCodePage, wszName );
+
+    if ( VerQueryValueW ( version_info.data (), sub_block.c_str (),
+                            (LPVOID *)&wszValue, &cchValue ) && wszValue != nullptr
+                                                             && cchValue  > 0 )
+    {
+      return wszValue;
+    }
+
+    return L"";
+  };
+
+  if (pOriginalFilename != nullptr)
+     *pOriginalFilename = _GetString (L"OriginalFilename");
+
+  const std::wstring description =
+    _GetString (L"FileDescription");
+
+  return
+    description._Equal (L"Microsoft Common Controller API") ||
+    description._Equal (L"XNA Common Controller");
+}
+
 void
 SK_Input_PreHookXInput (void)
 {
@@ -3581,6 +3647,25 @@ SK_Input_PreHookXInput (void)
   std::error_code ec =
     std::error_code ();
 
+  // An XInput1_4 DLL that is really a different version of Microsoft's XInput
+  //   was put here by the copy below. If it forwards its calls to XInput1_4,
+  //     it calls itself until the stack overflows.
+  //
+  std::wstring original_filename;
+
+  if ( std::filesystem::exists   (path_to_exe_dir / L"XInput1_4.dll", ec) &&
+       SK_XInput_IsMicrosoftDLL  (path_to_exe_dir / L"XInput1_4.dll", &original_filename) &&
+                                                                       original_filename.empty () == false &&
+       StrStrIW (original_filename.c_str (), L"XInput1_4") == nullptr )
+  {
+    const bool removed =
+      std::filesystem::remove (path_to_exe_dir / L"XInput1_4.dll", ec);
+
+    SK_LOGi0 ( L"%ws local XInput1_4.dll, because it is a copy of Microsoft's %ws.",
+                 removed ? L"Removed" : L"Could not remove",
+                   original_filename.c_str () );
+  }
+
   // If there is no local XInput1_4 DLL, check for XInput1_3 or lower...
   // 
   //   If these DLLs exist, copy them to XInput1_4 since SK redirects all
@@ -3611,6 +3696,15 @@ SK_Input_PreHookXInput (void)
 
         if (! import_test.used)
           continue;
+
+        // Microsoft's XInput DLLs do not remap input, and the newest ones forward
+        //   their calls to XInput1_4, which must not be a copy of themselves.
+        if (SK_XInput_IsMicrosoftDLL (versioned_dll))
+        {
+          SK_LOGi0 ( L"Ignoring XInput DLL '%ws' because it is Microsoft's.",
+                       versioned_dll.wstring ().c_str () );
+          continue;
+        }
 
         bool valid_input_remap_dll = true;
 
