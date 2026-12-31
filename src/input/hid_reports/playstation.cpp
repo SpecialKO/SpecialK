@@ -646,10 +646,12 @@ struct TouchFingerData { // 4
 /*2.4*/ uint32_t FingerY     : 12;
 };
 
+#pragma pack(push,1)
 struct TouchData { // 9
 /*0*/ TouchFingerData Finger [2];
 /*8*/ uint8_t         Timestamp;
 };
+#pragma pack(pop)
 
 #pragma pack(push,1)
 template <int N> struct BTCRC {
@@ -954,6 +956,10 @@ struct SK_HID_DualSense_GetStateData // 63
 /*55  */ uint8_t    AesCmac [8];
 };
 #pragma pack(pop)
+
+// Padding would move everything after it to the wrong place in the report
+static_assert (sizeof (TouchData)                     ==  9);
+static_assert (sizeof (SK_HID_DualSense_GetStateData) == 63);
 
 #pragma pack(push,1)
 struct SK_HID_DualShock4_SetStateData // 47
