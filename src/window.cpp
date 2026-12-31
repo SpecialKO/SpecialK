@@ -8112,12 +8112,6 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
 
   // Never hook DefWindowProc as if it belonged to the game; hook the window's
   //   own procedure, or replace it if that is DefWindowProc as well.
-  //
-  //  * In 32-bit games, SK's window proc. would call itself until the stack
-  //      overflows, because it calls DefWindowProc.
-  //
-  //  * In 64-bit games, SK has already hooked the same function, and hooking
-  //      it a second time fails.
   if (is_def_class_proc)
   {
     target_proc = wnd_proc;
