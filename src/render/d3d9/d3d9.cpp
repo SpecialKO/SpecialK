@@ -2755,6 +2755,34 @@ struct SK_D3D9_DefaultStates
 
 static SK_LazyGlobal <SK_D3D9_DefaultStates> default_states;
 
+// Games often reuse their parameters, and must not mistake an interval that SK has set for
+//   FlipEx for their own; this gives them the original back.
+struct SK_D3D9_ScopedPresentInterval
+{
+  explicit SK_D3D9_ScopedPresentInterval (D3DPRESENT_PARAMETERS *pparams)
+  {
+    if ( pparams != nullptr && config.render.d3d9.force_d3d9ex &&
+                               config.render.d3d9.enable_flipex )
+    {
+      params   = pparams;
+      interval = pparams->PresentationInterval;
+    }
+  }
+
+  ~SK_D3D9_ScopedPresentInterval (void)
+  {
+    if (params != nullptr)
+        params->PresentationInterval = interval;
+  }
+
+  SK_D3D9_ScopedPresentInterval            (const SK_D3D9_ScopedPresentInterval&) = delete;
+  SK_D3D9_ScopedPresentInterval& operator= (const SK_D3D9_ScopedPresentInterval&) = delete;
+
+private:
+  D3DPRESENT_PARAMETERS *params   = nullptr;
+  UINT                   interval = 0;
+};
+
 __declspec (noinline)
 HRESULT
 STDMETHODCALLTYPE
@@ -2939,6 +2967,9 @@ D3D9ResetEx ( IDirect3DDevice9Ex    *This,
 
 
   D3DDISPLAYMODEEX _d3dex_implicit_mode = { };
+
+  SK_D3D9_ScopedPresentInterval
+    scoped_interval (pPresentationParameters);
 
   if ( config.render.d3d9.force_d3d9ex &&
        config.render.d3d9.enable_flipex )
@@ -4573,6 +4604,12 @@ SK_SetPresentParamsD3D9Ex ( IDirect3DDevice9       *pDevice,
            0x0 == (pparams->Flags & D3DPRESENTFLAG_DEVICECLIP) )
       {
         pparams->BackBufferCount                = std::max (3U, pparams->BackBufferCount);
+
+        const bool vsync_off =
+          ( config.render.framerate.present_interval == 0 ) ||
+          ( config.render.framerate.present_interval == SK_NoPreference &&
+            pparams->PresentationInterval            == D3DPRESENT_INTERVAL_IMMEDIATE );
+
         pparams->PresentationInterval           = D3DPRESENT_INTERVAL_DEFAULT;
         pparams->SwapEffect                     = D3DSWAPEFFECT_FLIPEX;
         pparams->MultiSampleType                = D3DMULTISAMPLE_NONE;
@@ -4585,7 +4622,7 @@ SK_SetPresentParamsD3D9Ex ( IDirect3DDevice9       *pDevice,
         else
         {
           // We can't switch VSYNC on/off on the fly in fullscreen
-          if (config.render.framerate.present_interval == 0)
+          if (vsync_off)
             pparams->PresentationInterval       = D3DPRESENT_INTERVAL_IMMEDIATE;
         }
 
@@ -4641,6 +4678,12 @@ SK_SetPresentParamsD3D9Ex ( IDirect3DDevice9       *pDevice,
            (pparams->Flags & D3DPRESENTFLAG_DEVICECLIP)          == 0x0 )
       {
         pparams->BackBufferCount                = std::max (3U, pparams->BackBufferCount);
+
+        const bool vsync_off =
+          ( config.render.framerate.present_interval == 0 ) ||
+          ( config.render.framerate.present_interval == SK_NoPreference &&
+            pparams->PresentationInterval            == D3DPRESENT_INTERVAL_IMMEDIATE );
+
         pparams->PresentationInterval           = D3DPRESENT_INTERVAL_DEFAULT;
         pparams->SwapEffect                     = D3DSWAPEFFECT_FLIPEX;
         pparams->MultiSampleType                = D3DMULTISAMPLE_NONE;
@@ -4653,7 +4696,7 @@ SK_SetPresentParamsD3D9Ex ( IDirect3DDevice9       *pDevice,
         else
         {
           // We can't switch VSYNC on/off on the fly in fullscreen
-          if (config.render.framerate.present_interval == 0)
+          if (vsync_off)
             pparams->PresentationInterval       = D3DPRESENT_INTERVAL_IMMEDIATE;
         }
 
@@ -5562,6 +5605,8 @@ D3D9CreateDeviceEx_Override ( IDirect3D9Ex           *This,
 
   HRESULT ret = E_FAIL;
 
+  SK_D3D9_ScopedPresentInterval
+    scoped_interval (pPresentationParameters);
 
   // In case we need to override this setting...
   D3DDISPLAYMODEEX* pModeEx = pFullscreenDisplayMode;
@@ -6495,6 +6540,8 @@ D3D9ExCreateDevice_Override ( IDirect3D9*            This,
 
   HRESULT ret = E_FAIL;
 
+  SK_D3D9_ScopedPresentInterval
+    scoped_interval (pPresentationParameters);
 
   if (! SK_D3D9_IsDummyD3D9Device (pPresentationParameters))
   {
