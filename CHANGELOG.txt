@@ -1,4 +1,9 @@
-﻿26.12.31.5
+﻿27.1.1
+======
+ + Added far more robust implementation of ForceD3D9Ex and FlipEx; works in
+     games that use Lockable Backbuffers, but currently lacks MSAA support.
+
+26.12.31.5
 ==========
  + Use UTF-8 encoding for logs/game_output.log as all of SK's other logs do.
 
