@@ -1,4 +1,8 @@
-﻿26.12.31.3
+﻿26.12.31.4
+==========
+ + Fix DualSense headphone status being read from the wrong byte.          #479
+
+26.12.31.3
 ==========
  + Handle Shift-JIS strings in OutputDebugStringA_Detour (...).
  + Avoid logging anything in ZwSetInformationThread_Detour (...) if the thread
