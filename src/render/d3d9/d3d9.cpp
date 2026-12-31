@@ -2867,6 +2867,53 @@ D3D9Reset_Override ( IDirect3DDevice9      *This,
   return hr;
 }
 
+// D3D9Ex accepts refresh rates that the display does not offer (D3D9 picks another one), but
+//   every Present then returns S_PRESENT_MODE_CHANGED and the screen stays black.
+static void
+SK_D3D9Ex_ValidateRefreshRate (D3DPRESENT_PARAMETERS *pparams, HWND hWnd)
+{
+  if (pparams == nullptr || pparams->Windowed || pparams->FullScreen_RefreshRateInHz == 0)
+    return;
+
+  MONITORINFOEXW
+    mi        = {         };
+    mi.cbSize = sizeof (mi);
+
+  if (! GetMonitorInfoW (MonitorFromWindow (hWnd, MONITOR_DEFAULTTOPRIMARY), &mi))
+    return;
+
+  const UINT requested = pparams->FullScreen_RefreshRateInHz;
+        UINT nearest   = 0;
+
+  auto Distance = [&](UINT rate)
+  {
+    return rate > requested ? rate - requested
+                            : requested - rate;
+  };
+
+  DEVMODEW
+    dm        = {         };
+    dm.dmSize = sizeof (dm);
+
+  for (DWORD i = 0; EnumDisplaySettingsW (mi.szDevice, i, &dm); ++i)
+  {
+    if ( dm.dmPelsWidth  != pparams->BackBufferWidth  ||
+         dm.dmPelsHeight != pparams->BackBufferHeight )
+      continue;
+
+    if (nearest == 0 || Distance (dm.dmDisplayFrequency) < Distance (nearest))
+      nearest = dm.dmDisplayFrequency;
+  }
+
+  if (nearest != 0 && nearest != requested)
+  {
+    SK_LOGi0 ( L"%ux%u is not available at %u Hz, using %u Hz instead",
+                 pparams->BackBufferWidth, pparams->BackBufferHeight, requested, nearest );
+
+    pparams->FullScreen_RefreshRateInHz = nearest;
+  }
+}
+
 __declspec (noinline)
 HRESULT
 STDMETHODCALLTYPE
@@ -2925,6 +2972,9 @@ D3D9ResetEx ( IDirect3DDevice9Ex    *This,
   SK_D3D9_SetFPSTarget    (      pPresentationParameters, pFullscreenDisplayMode);
   SK_SetPresentParamsD3D9 (This, pPresentationParameters);
 
+
+  if (config.render.d3d9.force_d3d9ex && pFullscreenDisplayMode == nullptr)
+    SK_D3D9Ex_ValidateRefreshRate (pPresentationParameters, pPresentationParameters->hDeviceWindow);
 
   // ResetEx fails if there is no display mode in fullscreen, or if there is one in windowed mode
   if (pPresentationParameters->Windowed)
@@ -6565,6 +6615,8 @@ D3D9ExCreateDevice_Override ( IDirect3D9*            This,
     return ret;
   }
 
+
+  SK_D3D9Ex_ValidateRefreshRate (pPresentationParameters, hSwapWindow);
 
   D3DDISPLAYMODEEX dispModeEx = { };
   auto           *pDispModeEx = &dispModeEx;
