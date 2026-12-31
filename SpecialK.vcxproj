@@ -1752,6 +1752,7 @@ if exist "$(TargetDir)$(TargetName).exp" ( del "$(TargetDir)$(TargetName).exp" )
     <ClInclude Include="include\SpecialK\render\d3d12\d3d12_screenshot.h" />
     <ClInclude Include="include\SpecialK\render\d3d8\d3d8_backend.h" />
     <ClInclude Include="include\SpecialK\render\d3d9\d3d9_screenshot.h" />
+    <ClInclude Include="include\SpecialK\render\d3d9\d3d9_shadow_surface.h" />
     <ClInclude Include="include\SpecialK\render\d3d9\d3d9_texmgr.h" />
     <ClInclude Include="include\SpecialK\render\d3d9\d3d9_backend.h" />
     <ClInclude Include="include\SpecialK\render\d3dkmt\d3dkmt.h" />
@@ -2102,6 +2103,7 @@ if exist "$(TargetDir)$(TargetName).exp" ( del "$(TargetDir)$(TargetName).exp" )
     <ClCompile Include="src\render\d3d12\d3d12_screenshot.cpp" />
     <ClCompile Include="src\render\d3d12\d3d12_pipeline_stats.cpp" />
     <ClCompile Include="src\render\d3d9\d3d9_screenshot.cpp" />
+    <ClCompile Include="src\render\d3d9\d3d9_shadow_surface.cpp" />
     <ClCompile Include="src\render\d3dkmt\d3dkmt.cpp" />
     <ClCompile Include="src\render\dstorage\dstorage.cpp" />
     <ClCompile Include="src\render\dstorage\dstorage_factory.cpp" />
