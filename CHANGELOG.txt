@@ -1,4 +1,9 @@
-﻿27.1.1
+﻿27.1.1.1
+========
+ + Fix start crash of local DLLs in older games with TLS callbacks.        #480
+ + Fix fullscreen D3D9 games freezing after Alt+Tab.                       #481
+
+27.1.1
 ======
  + Added far more robust implementation of ForceD3D9Ex and FlipEx; works in
      games that use Lockable Backbuffers, but currently lacks MSAA support.
