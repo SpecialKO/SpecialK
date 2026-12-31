@@ -31,6 +31,7 @@
 
 #include <SpecialK/render/d3d9/d3d9_device.h>
 #include <SpecialK/render/d3d9/d3d9_screenshot.h>
+#include <SpecialK/render/d3d9/d3d9_shadow_surface.h>
 
 MIDL_INTERFACE("D0223B96-BF7A-43fd-92BD-A43B0D82B9EB") IDirect3DDevice9;
 MIDL_INTERFACE("B18B10CE-2649-405a-870F-95F777D4313A") IDirect3DDevice9Ex;
@@ -2602,6 +2603,8 @@ D3D9Reset_Post ( IDirect3DDevice9      *This,
 {
   UNREFERENCED_PARAMETER (pFullscreenDisplayMode);
 
+  SK_D3D9_ShadowSurface_PostReset (This);
+
   if ( SK_GetCurrentRenderBackend ().device        == nullptr ||
        SK_GetCurrentRenderBackend ().device.IsEqualObject (This) )
   {
@@ -2893,6 +2896,9 @@ D3D9ResetEx ( IDirect3DDevice9Ex    *This,
   if ( config.render.d3d9.force_d3d9ex &&
        config.render.d3d9.enable_flipex )
   {
+    SK_D3D9_ShadowSurface_NoteRequest (pPresentationParameters);
+    SK_D3D9_ShadowSurface_PreReset    (This);
+
     pPresentationParameters->BackBufferCount     =       3;
     pPresentationParameters->SwapEffect          = D3DSWAPEFFECT_FLIPEX;
     pPresentationParameters->Flags              &= ~D3DPRESENTFLAG_LOCKABLE_BACKBUFFER;
@@ -4497,8 +4503,8 @@ SK_SetPresentParamsD3D9Ex ( IDirect3DDevice9       *pDevice,
     if ( config.render.d3d9.force_d3d9ex &&
          config.render.d3d9.enable_flipex )
     { 
-      if (0x0 != (pparams->Flags & D3DPRESENTFLAG_LOCKABLE_BACKBUFFER))
-          SK_ImGui_Warning (L"D3D9 Game is not Compatible With FlipEx (Lockable Backbuffer)");
+      if (! bContextInit)
+        SK_D3D9_ShadowSurface_NoteRequest (pparams);
 
       pparams->Flags &= ~D3DPRESENTFLAG_LOCKABLE_BACKBUFFER;
 
@@ -4568,9 +4574,6 @@ SK_SetPresentParamsD3D9Ex ( IDirect3DDevice9       *pDevice,
     if ( config.render.d3d9.force_d3d9ex &&
          config.render.d3d9.enable_flipex )
     {
-      if (0x0 != (pparams->Flags & D3DPRESENTFLAG_LOCKABLE_BACKBUFFER))
-        SK_ImGui_Warning (L"D3D9 Game is not Compatible With FlipEx (Lockable Backbuffer)");
-
       pparams->Flags &= ~D3DPRESENTFLAG_LOCKABLE_BACKBUFFER;
 
       if ( (pparams->Flags & D3DPRESENTFLAG_LOCKABLE_BACKBUFFER) == 0x0 &&
