@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -179,7 +177,25 @@ SK_LoadRealGL (void)
 
 
   if (local_gl == nullptr)
+  {
     local_gl = SK_Modules->LoadLibrary (wszBackendDLL);
+
+    // As the game's OpenGL32.dll, SK pre-loads the system copy at startup, but
+    //   loading it again here has been seen to fail while the game is starting
+    //     up at the same time; without it every wgl* pointer ends up null.
+    if (local_gl == nullptr)
+    {
+      const DWORD dwLoadErr = GetLastError ();
+
+      GetModuleHandleExW (0x0, wszBackendDLL, &local_gl);
+
+      SK_LOG0 ( ( L"Could not load %ws (GetLastError=%u); %ws",
+                    wszBackendDLL, dwLoadErr, local_gl != nullptr ?
+                                L"using the copy already in memory" :
+                                L"it is not loaded either!" ),
+                  L" OpenGL32 " );
+    }
+  }
   else {
     HMODULE hMod;
     GetModuleHandleExW (0x00, wszBackendDLL, &hMod);
@@ -2115,6 +2131,125 @@ SK_GL_InteropDebugOutput (GLenum source, GLenum type, GLuint id, GLenum severity
   std::ignore = userParam;
 }
 
+// Finds the DXGI adapter that the current GL context runs on. The interop D3D11
+//   device has to live on that same GPU; DXGI's default adapter follows the
+//     per-app GPU preference in Windows, which OpenGL does not necessarily honor
+//       (e.g. GL on NVIDIA while DXGI's default is an Intel iGPU), and handing
+//         another GPU's D3D11 device to wglDXOpenDeviceNV crashes the GL driver.
+static SK_ComPtr <IDXGIAdapter>
+SK_GL_FindAdapterForCurrentContext (IDXGIFactory7 *pFactory7)
+{
+  if (pFactory7 == nullptr)
+    return nullptr;
+
+  // GL_EXT_memory_object_win32 / GL_EXT_semaphore_win32
+  static constexpr GLenum GL_DEVICE_LUID_EXT_SK = 0x9599;
+  static constexpr int    GL_LUID_SIZE_EXT_SK   = 8;
+
+  using glGetUnsignedBytevEXT_pfn = void (WINAPI *)(GLenum pname, GLubyte *data);
+
+  bool has_luid_ext = false;
+
+  if (glGetStringi != nullptr)
+  {
+    GLint num_exts = 0;
+    glGetIntegerv (GL_NUM_EXTENSIONS, &num_exts);
+
+    for (GLint i = 0; i < num_exts && (! has_luid_ext); ++i)
+    {
+      const char* ext =
+        (const char *)glGetStringi (GL_EXTENSIONS, i);
+
+      has_luid_ext = ext != nullptr &&
+        ( 0 == strcmp (ext, "GL_EXT_memory_object_win32") ||
+          0 == strcmp (ext, "GL_EXT_semaphore_win32") );
+    }
+  }
+
+  auto glGetUnsignedBytevEXT_SK =
+    ( has_luid_ext && wgl_get_proc_address != nullptr ) ?
+      (glGetUnsignedBytevEXT_pfn)wgl_get_proc_address ("glGetUnsignedBytevEXT")
+                                                      : nullptr;
+
+  if (glGetUnsignedBytevEXT_SK != nullptr)
+  {
+    GLubyte luid_bytes [GL_LUID_SIZE_EXT_SK] = { };
+
+    while (glGetError () != GL_NO_ERROR)
+      ;
+
+    glGetUnsignedBytevEXT_SK (GL_DEVICE_LUID_EXT_SK, luid_bytes);
+
+    if (glGetError () == GL_NO_ERROR)
+    {
+      LUID luid = { };
+      static_assert (sizeof (luid) == sizeof (luid_bytes));
+      memcpy (&luid, luid_bytes, sizeof (luid));
+
+      SK_ComPtr <IDXGIAdapter> pAdapter;
+
+      if ( SUCCEEDED (
+             pFactory7->EnumAdapterByLuid ( luid,
+                          __uuidof (IDXGIAdapter),
+                              (void **)&pAdapter.p ) ) )
+      {
+        DXGI_ADAPTER_DESC  adapter_desc = { };
+        pAdapter->GetDesc (&adapter_desc);
+
+        SK_LOG0 ( ( L" GL context runs on '%ws' (LUID: %08x:%08x)",
+                      adapter_desc.Description, luid.HighPart, luid.LowPart ),
+                    L"  GLDX11  " );
+
+        return pAdapter;
+      }
+    }
+  }
+
+  // No LUID available, match the GL vendor string against the adapters' vendor id
+  const char* vendor =
+    (const char *)glGetString (GL_VENDOR);
+
+  UINT vendor_id = 0;
+
+  if (vendor != nullptr)
+  {
+    if (     StrStrIA (vendor, "NVIDIA")) vendor_id = 0x10DE;
+    else if (StrStrIA (vendor, "Intel"))  vendor_id = 0x8086;
+    else if (StrStrIA (vendor, "ATI") ||
+             StrStrIA (vendor, "AMD"))    vendor_id = 0x1002;
+  }
+
+  if (vendor_id != 0)
+  {
+    SK_ComPtr <IDXGIAdapter> pAdapter;
+
+    for ( UINT idx = 0 ;
+            SUCCEEDED ( pFactory7->EnumAdapterByGpuPreference ( idx,
+                          DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                       __uuidof (IDXGIAdapter),
+                                           (void **)&pAdapter.p ) ) ;
+          ++idx, pAdapter.Release () )
+    {
+      DXGI_ADAPTER_DESC  adapter_desc = { };
+      pAdapter->GetDesc (&adapter_desc);
+
+      if (adapter_desc.VendorId == vendor_id)
+      {
+        SK_LOG0 ( ( L" GL vendor '%hs' matches '%ws'",
+                      vendor, adapter_desc.Description ),
+                    L"  GLDX11  " );
+
+        return pAdapter;
+      }
+    }
+  }
+
+  SK_LOG0 ( ( L" Could not tell which adapter the GL context runs on, "
+              L"using the default adapter" ), L"  GLDX11  " );
+
+  return nullptr;
+}
+
 HRESULT
 SK_GL_CreateInteropSwapChain ( IDXGIFactory2         *pFactory,
                                ID3D11Device          *pDevice, HWND               hWnd,
@@ -2362,6 +2497,12 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
             }
           }
 
+          SK_ComPtr <IDXGIAdapter> pGLAdapter =
+            SK_GL_FindAdapterForCurrentContext (pFactory7);
+
+          if (pGLAdapter != nullptr)
+            pAdapter [0] = pGLAdapter;
+
           D3D_FEATURE_LEVEL        levels [] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
                                                  D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
           D3D_FEATURE_LEVEL featureLevel;
@@ -2371,8 +2512,9 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
 
           hr =
             D3D11CreateDevice_Import (
-              nullptr,//pAdapter [0].p,
-                D3D_DRIVER_TYPE_HARDWARE,
+              pGLAdapter.p,
+                pGLAdapter != nullptr ? D3D_DRIVER_TYPE_UNKNOWN
+                                      : D3D_DRIVER_TYPE_HARDWARE,
                   nullptr,
                     D3D11_CREATE_DEVICE_SINGLETHREADED |
                     D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
@@ -4198,7 +4340,19 @@ SK_HookGL (LPVOID)
         wgl_swap_multiple_buffers =
       (wglSwapMultipleBuffers_pfn)SK_GetProcAddress (local_gl, "wglSwapMultipleBuffers");
 
-    HWND hWndDummy =
+    const bool bHaveWGL =
+      wgl_choose_pixel_format != nullptr && wgl_create_context != nullptr &&
+      wgl_make_current        != nullptr && wgl_delete_context != nullptr &&
+      wgl_get_proc_address    != nullptr;
+
+    if (! bHaveWGL)
+    {
+      SK_LOG0 ( ( L"Real OpenGL32.dll functions are missing, skipping "
+                  L"the dummy context (no extension hooks)" ),
+                  L" OpenGL32 " );
+    }
+
+    HWND hWndDummy = (! bHaveWGL) ? nullptr :
       CreateWindowW ( L"STATIC", nullptr, 0, 0, 0, 0, 0,
                         nullptr, nullptr, nullptr, 0 );
 
@@ -4649,11 +4803,42 @@ wglChoosePixelFormat ( HDC                     hDC,
 {
   WaitForInit_GL ();
 
+
+  // As a game's local OpenGL32.dll, gdi32's ChoosePixelFormat comes here, and the
+  //   call is dispatched to the ICD. No ICD has been seen calling back into this
+  //     function, but Intel's calls back into wglCreateContext (#419), so nested
+  //       calls go straight to the system OpenGL32.dll, without overrides.
+  static thread_local bool in_choose_pixel_format = false;
+
+  if (in_choose_pixel_format)
+  {
+    return
+      wgl_choose_pixel_format != nullptr ?
+      wgl_choose_pixel_format (hDC, ppfd) : 0;
+  }
+
+  in_choose_pixel_format = true;
+
+  struct reset_on_return_s {
+    ~reset_on_return_s (void) { in_choose_pixel_format = false; }
+  } reset_on_return;
+
+
   SK_LOG0 ( ( L"[%08x (tid=%04x)]  wglChoosePixelFormat "
               L"(hDC=%x)",
               SK_TLS_Bottom ()->render->gl->current_hwnd,
               SK_Thread_GetCurrentId (   ), hDC ),
               L" OpenGL32 " );
+
+  if (ppfd == nullptr)
+  {
+    if (wgl_choose_pixel_format == nullptr)
+      return FALSE;
+
+    SK_LOGi0 (L" -> No PFD, passing through to wglChoosePixelFormat (...)");
+
+    return wgl_choose_pixel_format (hDC, ppfd);
+  }
 
   int ret = 0;
 
@@ -4710,6 +4895,7 @@ wglChoosePixelFormat ( HDC                     hDC,
     pfd.cDepthBits   = cDepthBits;
 
     ret =
+      wgl_choose_pixel_format == nullptr ? 0 :
       wgl_choose_pixel_format (hDC, &pfd);
 
     if (ret != 0)
@@ -4742,6 +4928,7 @@ wglChoosePixelFormat ( HDC                     hDC,
 #endif
 
   ret =
+    wgl_choose_pixel_format == nullptr ? 0 :
     wgl_choose_pixel_format (hDC, ppfd);
 
   return ret;
@@ -4761,6 +4948,22 @@ wglSetPixelFormat ( HDC                    hDC,
               SK_TLS_Bottom ()->render->gl->current_hwnd,
               SK_Thread_GetCurrentId (   ), hDC, iPixelFormat, SK_GetCallerName ().c_str () ),
               L" OpenGL32 " );
+
+  if (wgl_set_pixel_format == nullptr)
+  {
+    SK_LOGi0 (L"No function pointer for wglSetPixelFormat, cannot continue!");
+
+    return 0;
+  }
+
+  // Some GDI / SetPixelFormat call paths reach this hook with no PFD,
+  //   we cannot log or override these calls, so pass them through.
+  if (ppfd == nullptr)
+  {
+    SK_LOGi0 (L" -> No PFD, passing through to wglSetPixelFormat (...)");
+
+    return wgl_set_pixel_format (hDC, iPixelFormat, ppfd);
+  }
 
   int iPixelFormatOverride = iPixelFormat;
 
@@ -4959,6 +5162,14 @@ wglCreateContext (HDC hDC)
 {
   WaitForInit_GL ();
 
+  // Intel's ICD (igxelpicd64.dll) has been seen calling opengl32!wglCreateContext
+  //   from inside the wglCreateContextAttribsARB call made below (3.2 compatibility
+  //     attribs), which lands back here and recursed until the stack overflowed (#419).
+  static thread_local bool in_create_context = false;
+
+  if (in_create_context)
+    return wgl_create_context (hDC);
+
   SK_LOG0 ( ( L"[%08x (tid=%04x)]  wglCreateContext "
               L"(hDC=%x)\t[%ws]",
               SK_TLS_Bottom ()->render->gl->current_hwnd,
@@ -4968,6 +5179,7 @@ wglCreateContext (HDC hDC)
   HGLRC  hglrc = nullptr;
 
   if (wgl_create_context_attribs != nullptr) {
+    in_create_context = true;
     static const int                                debug_attribs [] = { WGL_CONTEXT_MAJOR_VERSION_ARB, 3,
                                                                          WGL_CONTEXT_MINOR_VERSION_ARB, 2,
                                                                          WGL_CONTEXT_PROFILE_MASK_ARB,  WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB,
@@ -4978,7 +5190,18 @@ wglCreateContext (HDC hDC)
                                                                            WGL_CONTEXT_PROFILE_MASK_ARB,  WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB,
                                                                            0, 0 };
          hglrc = wgl_create_context_attribs ( hDC, 0, config.render.gl.debug.enable ? debug_attribs : default_attribs );
-  } else hglrc =         wgl_create_context ( hDC );
+    in_create_context = false;
+
+    if (hglrc == nullptr)
+    {
+      SK_LOG0 ( ( L" >> wglCreateContextAttribsARB failed (GetLastError=%x), "
+                  L"falling back to wglCreateContext", GetLastError () ),
+                  L" OpenGL32 " );
+    }
+  }
+
+  if (hglrc == nullptr)
+    hglrc = wgl_create_context ( hDC );
 
   if (config.render.gl.debug.enable && glDebugMessageCallbackARB != nullptr)
   {

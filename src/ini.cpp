@@ -1370,7 +1370,7 @@ iSK_INI::write (const wchar_t* fname)
     return;
 
   std::wstring outbuf;
-               outbuf.reserve (65536);
+               outbuf.reserve (262144);
 
   for ( auto& it : ordered_sections )
   {
@@ -1426,7 +1426,8 @@ iSK_INI::write (const wchar_t* fname)
 
   if (orig_file)
   {
-    std::wstring log_name (fname);
+    static thread_local std::wstring log_name;
+                                     log_name = fname;
 
     SK_ConcealUserDir (log_name.data ());
 

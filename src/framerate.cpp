@@ -282,6 +282,8 @@ void SK_LatentSync_EndSwap (void) noexcept
                  sampled_swaps;
 }
 
+struct scanline_target_s;
+extern scanline_target_s __scanline;
 
 struct scanline_target_s {
   LARGE_INTEGER qpc_t0 = { 0L, 0UL };
@@ -424,7 +426,9 @@ CreateWaitableTimerW_Detour ( _In_opt_ LPSECURITY_ATTRIBUTES lpTimerAttributes,
   SK_LOG_FIRST_EXTERNAL_CALL
 
   static DWORD high_res_flag =
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION;
+    config.render.framerate.force_high_res_timers
+    ? CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+    : 0x0;
 
   SK_RunOnce (sk::NVAPI::nvwgf2umx = // 32-bit and 64-bit versions
    (HMODULE)((uintptr_t)SK_GetModuleHandle (L"nvwgf2umx.dll") |
@@ -465,7 +469,7 @@ CreateWaitableTimerW_Detour ( _In_opt_ LPSECURITY_ATTRIBUTES lpTimerAttributes,
   auto hRet =
     CreateWaitableTimerExW_Original ( lpTimerAttributes,
                                       lpTimerName, override_flags,
-                                        TIMER_ALL_ACCESS );
+                                        SYNCHRONIZE | TIMER_MODIFY_STATE );
 
   if (! SK_IsHandleValid (hRet))
   {
@@ -476,7 +480,7 @@ CreateWaitableTimerW_Detour ( _In_opt_ LPSECURITY_ATTRIBUTES lpTimerAttributes,
 
     if (SK_IsHandleValid (hRet))
     {
-      high_res_flag = 0;
+      //high_res_flag = 0;
 
       SK_LOGi0 (L"Waitable Timer Upgrade Unsupported!");
     }
@@ -495,7 +499,9 @@ CreateWaitableTimerA_Detour ( _In_opt_ LPSECURITY_ATTRIBUTES lpTimerAttributes,
   SK_LOG_FIRST_EXTERNAL_CALL
 
   static DWORD high_res_flag =
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION;
+    config.render.framerate.force_high_res_timers
+    ? CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+    : 0x0;
 
   SK_RunOnce (sk::NVAPI::nvwgf2umx = // 32-bit and 64-bit versions
    (HMODULE)((uintptr_t)SK_GetModuleHandle (L"nvwgf2umx.dll") |
@@ -535,7 +541,7 @@ CreateWaitableTimerA_Detour ( _In_opt_ LPSECURITY_ATTRIBUTES lpTimerAttributes,
   auto hRet =
     CreateWaitableTimerExA_Original ( lpTimerAttributes,
                                       lpTimerName, override_flags,
-                                        TIMER_ALL_ACCESS );
+                                        SYNCHRONIZE | TIMER_MODIFY_STATE );
 
   if (! SK_IsHandleValid (hRet))
   {
@@ -546,7 +552,7 @@ CreateWaitableTimerA_Detour ( _In_opt_ LPSECURITY_ATTRIBUTES lpTimerAttributes,
 
     if (SK_IsHandleValid (hRet))
     {
-      high_res_flag = 0;
+      //high_res_flag = 0;
 
       SK_LOGi0 (L"Waitable Timer Upgrade Unsupported!");
     }
@@ -1845,7 +1851,8 @@ SK_D3D9_GetTimingDevice (void)
                       D3DADAPTER_DEFAULT,
                         D3DDEVTYPE_HAL,
                           hwnd,
-                            D3DCREATE_HARDWARE_VERTEXPROCESSING,
+                            D3DCREATE_HARDWARE_VERTEXPROCESSING |
+                            D3DCREATE_FPU_PRESERVE,
                               &pparams,
                                 nullptr,
                                   &pDev9Ex )
@@ -2616,7 +2623,7 @@ SK::Framerate::Limiter::wait (void) noexcept
       // Prefer high-resolution timer when available, but this won't be available in WINE or Windows 8.1
       timer_wait.Attach (
         SK_CreateWaitableTimerEx ( nullptr, nullptr,
-           CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS )
+           CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, SYNCHRONIZE | TIMER_MODIFY_STATE )
                         );
     }
 
@@ -4489,21 +4496,22 @@ SK_FramerateLimit_Factory ( IUnknown *pSwapChain_,
     return nullptr;
 
 #if 0
-  if (! SK_Framerate_ValidateSwapChain (pSwapChain_))
-    return nullptr;
+  SK_ComPtr <IDXGISwapChain> pUnwrap;
 
-  // Prefer to reference SwapChains we wrap by their wrapped pointer
-  SK_ComQIPtr <IDXGISwapChain> pSwapChain (pSwapChain_);
-  SK_ComPtr   <IDXGISwapChain> pUnwrap;
+  if (SK_Framerate_ValidateSwapChain (pSwapChain_))
+  {
+    // Prefer to reference SwapChains we wrap by their wrapped pointer
+    SK_ComQIPtr <IDXGISwapChain> pSwapChain (pSwapChain_);
 
-  UINT size = sizeof (LPVOID);
+    UINT size = sizeof (LPVOID);
 
-  if (pSwapChain.p != nullptr)
-      pSwapChain.p->GetPrivateData (IID_IUnwrappedDXGISwapChain, &size, (void *)&pUnwrap.p);
+    if (pSwapChain.p != nullptr)
+        pSwapChain.p->GetPrivateData (IID_IUnwrappedDXGISwapChain, &size, (void *)&pUnwrap.p);
 
-  if ( pUnwrap != nullptr &&
-       pUnwrap != pSwapChain_ )
-     pSwapChain_ = pUnwrap;
+    if ( pUnwrap != nullptr &&
+         pUnwrap != pSwapChain_ )
+       pSwapChain_ = pUnwrap;
+  }
 #endif
 
   SK_RunOnce (
@@ -5007,7 +5015,7 @@ SK_Framerate_WaitUntilQPC (LONGLONG llQPC, HANDLE& hTimer) noexcept
   if ((LONG_PTR)hTimer < 0)
   {             hTimer = SK_HasHighResWaitableTimer ?
     SK_CreateWaitableTimerEx ( nullptr, nullptr,
-       CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS ) :
+       CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, SYNCHRONIZE | TIMER_MODIFY_STATE ) :
     SK_CreateWaitableTimer   ( nullptr, FALSE, nullptr );
   }
 

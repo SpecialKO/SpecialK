@@ -1948,6 +1948,13 @@ SK_D3D11_UpdateSubresource_Impl (
 bool
 SK_D3D11_IsDirectCopyCompatible (DXGI_FORMAT src, DXGI_FORMAT dst) noexcept
 {
+  // Depth/Stencil format compatibility is complicated, we will skip any such
+  //   tests and assume all is valid since SK does not manipulate depth/stencil.
+  if (DirectX::IsDepthStencil (src) || DirectX::IsDepthStencil (dst))
+  {
+    return true;
+  }
+
   if (                        src  ==                        dst ||
                                   DirectX::MakeSRGB (src) == dst ||
                                   DirectX::MakeSRGB (dst) == src ||
@@ -2339,6 +2346,45 @@ SK_D3D11_CopySubresourceRegion_Impl (
 #pragma endregion CacheStagingMappedResources
 }
 
+// Logs each distinct ResolveSubresource (...) combination once (up to a limit),
+//   and whether SK will leave it alone or deduce its own resolve format.
+static void
+SK_D3D11_LogResolve ( const D3D11_TEXTURE2D_DESC& srcDesc,
+                      const D3D11_TEXTURE2D_DESC& dstDesc,
+                            DXGI_FORMAT           Format,
+                            bool                  bSKManipulated ) noexcept
+{
+  static constexpr size_t _MaxUniqueResolves = 64;
+
+  struct resolve_key_s {
+    DXGI_FORMAT src, dst, requested;
+    UINT        samples;
+    BOOL        manipulated;
+  } const key = { srcDesc.Format, dstDesc.Format, Format,
+                  srcDesc.SampleDesc.Count, bSKManipulated };
+
+  const uint32_t hash =
+    safe_crc32c (0x0, &key, sizeof (key));
+
+  static std::mutex                    lock;
+  static std::unordered_set <uint32_t> seen;
+  {
+    std::scoped_lock <std::mutex> _ (lock);
+
+    if (seen.size () >= _MaxUniqueResolves || (! seen.emplace (hash).second))
+      return;
+  }
+
+  SK_LOGi0 (
+    L"ResolveSubresource: Src=(%ux%u) %hs x%u, Dst=(%ux%u) %hs, Requested=%hs -> %ws",
+      srcDesc.Width, srcDesc.Height, SK_DXGI_FormatToStr (srcDesc.Format).data (),
+      srcDesc.SampleDesc.Count,
+      dstDesc.Width, dstDesc.Height, SK_DXGI_FormatToStr (dstDesc.Format).data (),
+                                     SK_DXGI_FormatToStr (Format).data (),
+      bSKManipulated ? L"SK-manipulated surface, deducing resolve format"
+                     : L"passed through unchanged" );
+}
+
 void
 STDMETHODCALLTYPE
 SK_D3D11_ResolveSubresource_Impl (
@@ -2417,8 +2463,34 @@ SK_D3D11_ResolveSubresource_Impl (
       }
 #endif
 
-      //if ( FAILED (SK_D3D11_CheckResourceFormatManipulation (pDstTex, dstDesc.Format))
-      //  || FAILED (SK_D3D11_CheckResourceFormatManipulation (pSrcTex, texDesc.Format)) )
+      // Only second-guess the game's resolve format if Special K is responsible
+      //   for the surfaces having different formats than the game expects.
+      //
+      //  * Rewriting a valid call (e.g. a Unity MSAA resolve of TYPELESS targets
+      //      using an explicit format) changes the result: Terra Invicta's video
+      //        portraits lost their alpha (SpecialK issue #384).
+      auto _IsSwapChainSurface = [](ID3D11Texture2D* pTex) -> bool
+      {
+        UINT        size            = sizeof (DXGI_FORMAT);
+        DXGI_FORMAT swapChainFormat = DXGI_FORMAT_UNKNOWN;
+
+        return SUCCEEDED (
+          pTex->GetPrivateData (SKID_DXGI_SwapChainBackbufferFormat, &size, &swapChainFormat)
+        );
+      };
+
+      const bool bSwapChainSurface =
+        _IsSwapChainSurface (pDstTex) || _IsSwapChainSurface (pSrcTex);
+
+      const bool bSKManipulated =
+        bSwapChainSurface                                                            ||
+        FAILED (SK_D3D11_CheckResourceFormatManipulation (pDstTex, dstDesc.Format)) ||
+        FAILED (SK_D3D11_CheckResourceFormatManipulation (pSrcTex, texDesc.Format)) ||
+        __SK_HDR_16BitSwap || __SK_HDR_10BitSwap;
+
+      SK_D3D11_LogResolve ( texDesc, dstDesc, Format, bSKManipulated );
+
+      if (bSKManipulated)
       {
         // Deduce FP / UNORM Resolve Format when game thinks the resources have a
         //   different format than SK has assigned them...
@@ -2553,7 +2625,15 @@ SK_D3D11_CopyResource_Impl (
           pSrcTex->GetDesc (&srcDesc);
           pDstTex->GetDesc (&dstDesc);
 
-          bool bSupportsDirectCopy =
+          // We cannot do anything about Depth/Stencil mismatches, nor are we able to correctly
+          //   detect all of the valid castable formats... so ignore Depth/Stencil stuff.
+          const bool bDepthStencilOperation =
+            ((srcDesc.BindFlags & D3D11_BIND_DEPTH_STENCIL) == D3D11_BIND_DEPTH_STENCIL) ||
+            ((dstDesc.BindFlags & D3D11_BIND_DEPTH_STENCIL) == D3D11_BIND_DEPTH_STENCIL) ||
+                                                DirectX::IsDepthStencil (srcDesc.Format) ||
+                                                DirectX::IsDepthStencil (dstDesc.Format);
+
+          bool bSupportsDirectCopy = bDepthStencilOperation ||
             SK_D3D11_AreTexturesDirectCopyable (&srcDesc, &dstDesc);
 
           // If does not support direct copy and one of the textures is a SwapChain backbuffer
@@ -7543,17 +7623,39 @@ HookD3D11 (LPVOID user)
       // Versioned functions may or may not actually exist discretely depending on
       //   the implementation... so it's necessary to check if the vftable entries
       //     for GetImmediateContext<n> are the same as GetImmediateContext.
-      auto _AreVFtablePtrsSame = [](void **ppInterface0, int idx0,
-                                    void **ppInterface1, int idx1) -> bool
+      //
+      //  * They may also be the same as each other, but not GetImmediateContext,
+      //      so check against every function that has been hooked so far.
+      auto _GetVFtablePtr = [](void **ppInterface, int idx) -> void*
       {
         return
-          (*(void***)*ppInterface0)[idx0] ==
-          (*(void***)*ppInterface1)[idx1];
+          (*(void***)*ppInterface)[idx];
+      };
+
+      std::vector <void *> hooked_funcs = {
+        _GetVFtablePtr ((void **)pHooks->ppDevice, 27), // CreateDeferredContext
+        _GetVFtablePtr ((void **)pHooks->ppDevice, 40)  // GetImmediateContext
+      };
+
+      // Returns false if the function is already hooked, otherwise remembers it;
+      //   only call this if the function is going to be hooked.
+      auto _ShouldHookFunc = [&](void **ppInterface, int idx) -> bool
+      {
+        void* pFunc =
+          _GetVFtablePtr (ppInterface, idx);
+
+        if (std::find (hooked_funcs.cbegin (),
+                       hooked_funcs.cend   (), pFunc) != hooked_funcs.cend ())
+          return false;
+
+        hooked_funcs.push_back (pFunc);
+
+        return true;
       };
 
       if (pDev1 != nullptr)
       {
-        if (! _AreVFtablePtrsSame ((void **)&pDev1.p, 43, (void **)pHooks->ppDevice, 40) && !SK_IsCurrentGame (SK_GAME_ID::FarCry3))
+        if (!SK_IsCurrentGame (SK_GAME_ID::FarCry3) && _ShouldHookFunc ((void **)&pDev1.p, 43))
         {
           DXGI_VIRTUAL_HOOK ( &pDev1, 43,
                                 "ID3D11Device1::GetImmediateContext1",
@@ -7562,7 +7664,7 @@ HookD3D11 (LPVOID user)
                                                  D3D11Dev_GetImmediateContext1_pfn );
         }
 
-        if (! _AreVFtablePtrsSame ((void **)&pDev1.p, 44, (void **)pHooks->ppDevice, 27))
+        if (_ShouldHookFunc ((void **)&pDev1.p, 44))
         {
           DXGI_VIRTUAL_HOOK ( &pDev1, 44,
                                 "ID3D11Device1::CreateDeferredContext1",
@@ -7574,7 +7676,7 @@ HookD3D11 (LPVOID user)
 
       if (pDev2 != nullptr)
       {
-        if (! _AreVFtablePtrsSame ((void **)&pDev2.p, 50, (void **)pHooks->ppDevice, 40) && !SK_IsCurrentGame (SK_GAME_ID::FarCry3))
+        if (!SK_IsCurrentGame (SK_GAME_ID::FarCry3) && _ShouldHookFunc ((void **)&pDev2.p, 50))
         {
           DXGI_VIRTUAL_HOOK ( IID_PPV_ARGS_Helper (&pDev2), 50,
                                 "ID3D11Device2::GetImmediateContext2",
@@ -7583,7 +7685,7 @@ HookD3D11 (LPVOID user)
                                                  D3D11Dev_GetImmediateContext2_pfn );
         }
 
-        if (! _AreVFtablePtrsSame ((void **)&pDev2.p, 51, (void **)pHooks->ppDevice, 27))
+        if (_ShouldHookFunc ((void **)&pDev2.p, 51))
         {
           DXGI_VIRTUAL_HOOK ( IID_PPV_ARGS_Helper (&pDev2), 51,
                                 "ID3D11Device2::CreateDeferredContext2",
@@ -7619,7 +7721,7 @@ HookD3D11 (LPVOID user)
                                    D3D11Dev_CreateRenderTargetView1_Original,
                                    D3D11Dev_CreateRenderTargetView1_pfn );
 
-        if (! _AreVFtablePtrsSame ((void **)&pDev3.p, 61, (void **)pHooks->ppDevice, 40))
+        if (_ShouldHookFunc ((void **)&pDev3.p, 61))
         {
           DXGI_VIRTUAL_HOOK ( IID_PPV_ARGS_Helper (&pDev3), 61,
                                 "ID3D11Device3::GetImmediateContext3",
@@ -7628,7 +7730,7 @@ HookD3D11 (LPVOID user)
                                                  D3D11Dev_GetImmediateContext3_pfn );
         }
 
-        if (! _AreVFtablePtrsSame ((void **)&pDev3.p, 62, (void **)pHooks->ppDevice, 27))
+        if (_ShouldHookFunc ((void **)&pDev3.p, 62))
         {
           DXGI_VIRTUAL_HOOK ( IID_PPV_ARGS_Helper (&pDev3), 62,
                                 "ID3D11Device3::CreateDeferredContext3",
@@ -8260,15 +8362,25 @@ D3D11CreateDeviceAndSwapChain_Detour (IDXGIAdapter          *pAdapter,
       if (bUndesirableDriver)
       {
         SK_LOGi0 ( L"==> D3D11CreateDeviceAndSwapChain: Ignoring D3D11 device with an undesirable"
-                   L" driver (WARP, Reference, or Microsoft Basic Render Driver)" );
+                   L" driver (WARP, Reference, or Microsoft Basic Render Driver); DriverType=%d, Adapter=%p",
+                     DriverType, pAdapter );
       }
+
+      // Pass the request through as-is; only a NULL adapter with an UNKNOWN
+      //   driver type (invalid) is turned into a hardware device.
+      //
+      //  * Turning WARP into HARDWARE here silently moved software devices,
+      //      such as the Media Foundation video processor's (msvproc.dll),
+      //        onto the GPU instead of ignoring them.
+      const bool bInvalidDriverType =
+        (pAdapter == nullptr && DriverType == D3D_DRIVER_TYPE_UNKNOWN);
 
       return
         D3D11CreateDeviceAndSwapChain_Import ( pAdapter,
-                                                 pAdapter == nullptr ? D3D_DRIVER_TYPE_HARDWARE
-                                                                     : DriverType,
-                                                   pAdapter == nullptr ? nullptr
-                                                                       : Software,
+                                                 bInvalidDriverType ? D3D_DRIVER_TYPE_HARDWARE
+                                                                    : DriverType,
+                                                   bInvalidDriverType ? nullptr
+                                                                      : Software,
                                                      Flags,
                                                        pFeatureLevels,
                                                          FeatureLevels,

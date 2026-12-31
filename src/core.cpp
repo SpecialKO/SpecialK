@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -559,6 +557,9 @@ void SK_FetchBuiltinSounds (bool strict_integrity_check)
       []( const std::vector <uint8_t>&& data,
           const std::wstring_view       file ) -> bool
       {
+        if (data.empty ())
+          return true;
+
         std::filesystem::path
                     full_path (file);
 
@@ -970,16 +971,19 @@ SK_InitFinishCallback (void)
 
     ~MemoryManager (void)
     {
+      // The command processor owns registered variables (std::unique_ptr), and
+      //   RemoveVariable (...) destroys them; deleting them here as well was a
+      //     double-free that crashed some games on exit (0xC0000409 / 0xC0000005).
       if (working_set_var != nullptr)
       {
-        cp->RemoveVariable ("Memory.WorkingSet");
-        delete working_set_var;
+        if (! cp->RemoveVariable ("Memory.WorkingSet"))
+          delete working_set_var;
       }
 
       if (vram_scale_var != nullptr)
       {
-        cp->RemoveVariable ("DXGI.VRAMBudgetScale");
-        delete vram_scale_var;
+        if (! cp->RemoveVariable ("DXGI.VRAMBudgetScale"))
+          delete vram_scale_var;
       }
     }
 
@@ -1307,6 +1311,11 @@ DllThread (LPVOID user)
   // Unreal Engine primarily requires this during FMVs.
   if (! config.window.allow_ghosting)
     DisableProcessWindowsGhosting ();
+
+  // The crash handler and shutdown code use these, but must not load DLLs.
+  //
+  //  * Do this here because the loader lock is not held, unlike in BasicInit (...)
+  SK_DWM_BindImports ();
 
   if (config.compatibility.init_on_separate_thread && (! config.compatibility.init_sync_for_streamline))
                                                    //&& (! config.compatibility.init_sync_for_reshade))
@@ -3085,6 +3094,9 @@ SK_ShutdownCore (const wchar_t* backend)
   {
     //SK_LOGi0 (L"Wait Could Deadlock!");
   }
+
+  if (game_window.hWnd != 0)
+    SK_DWM_HideWindow (game_window.hWnd);
 
   SK_Inject_BroadcastExitNotify ();
   SK_DisableApplyQueuedHooks    ();
@@ -5197,6 +5209,86 @@ DWORD SK_GetParentProcessId (void) // By Napalm @ NetCore2K
 
   return
     (DWORD)-1;
+}
+
+// Path of a process that is still running, or an empty string if it has exited,
+//   cannot be opened, or was created after ullCreatedBefore (FILETIME).
+static std::wstring
+SK_GetLiveProcessPath (DWORD dwPid, ULONGLONG ullCreatedBefore)
+{
+  SK_AutoHandle hProcess (
+    OpenProcess ( PROCESS_QUERY_LIMITED_INFORMATION,
+                    FALSE, dwPid )
+  );
+
+  if (! hProcess.isValid ())
+    return { };
+
+  FILETIME ftCreate = { }, ftExit = { },
+           ftKernel = { }, ftUser = { };
+
+  if (! GetProcessTimes (hProcess, &ftCreate, &ftExit, &ftKernel, &ftUser))
+    return { };
+
+  // PID was recycled, this is an unrelated process
+  if (ULARGE_INTEGER { ftCreate.dwLowDateTime, ftCreate.dwHighDateTime }.QuadPart > ullCreatedBefore)
+    return { };
+
+  // Not limited to MAX_PATH, launchers may be installed to a long path
+  std::wstring path (32768, L'\0');
+  DWORD        dwLen =
+    static_cast <DWORD> (path.size ());
+
+  if (! QueryFullProcessImageNameW (hProcess, 0, path.data (), &dwLen))
+    return { };
+
+  path.resize        (dwLen);
+  path.shrink_to_fit ();
+
+  return path;
+}
+
+// Fully qualified path to the executable that launched this process, or an
+//   empty string if it cannot be determined.
+//
+//  * Some launchers (i.e. Genshin Impact's HYP.exe) exit before Special K is
+//      loaded into the game. Windows remembers nothing but the PID at that
+//        point, so use the path the launcher recorded when the global hook
+//          was loaded into it.
+//
+//  * The result is cached on first call.
+const wchar_t*
+SK_GetParentProcessPath (void)
+{
+  static const std::wstring parent_path = []()->std::wstring
+  {
+    const DWORD dwParentPid =
+      SK_GetParentProcessId ();
+
+    if (dwParentPid == 0 || dwParentPid == (DWORD)-1)
+      return { };
+
+    FILETIME ftCreate = { }, ftExit = { },
+             ftKernel = { }, ftUser = { };
+
+    if (! GetProcessTimes (SK_GetCurrentProcess (), &ftCreate, &ftExit, &ftKernel, &ftUser))
+      return { };
+
+    // A parent cannot be newer than its child
+    const ULONGLONG ullCreated =
+      ULARGE_INTEGER { ftCreate.dwLowDateTime, ftCreate.dwHighDateTime }.QuadPart;
+
+    std::wstring path =
+      SK_GetLiveProcessPath (dwParentPid, ullCreated);
+
+    if (path.empty ())
+        path = SK_Inject_GetSeenProcessPath (dwParentPid, ullCreated);
+
+    return path;
+  } ();
+
+  return
+    parent_path.c_str ();
 }
 
 // Timeout after 500 ms

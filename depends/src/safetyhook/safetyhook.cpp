@@ -1475,7 +1475,17 @@ bool TrapManager::is_destructed = false;
 void find_me() {
 }
 
+// SK: Only one thread may change page protection at a time.
+//
+//   Trampolines for unrelated hooks share pages; if two threads overlap, one saves the other's temporary
+//     PAGE_READWRITE as the original protection, and the page is never made executable again.
+//
+//   * This cannot be TrapManager::mutex, trap_handler needs that while pages are not executable.
+static std::mutex protect_mutex;
+
 void trap_threads(uint8_t* from, uint8_t* to, size_t len, const std::function<void()>& run_fn) {
+    std::scoped_lock protect_lock{protect_mutex};
+
     MEMORY_BASIC_INFORMATION find_me_mbi{};
     MEMORY_BASIC_INFORMATION from_mbi{};
     MEMORY_BASIC_INFORMATION to_mbi{};

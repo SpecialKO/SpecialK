@@ -1,4 +1,4 @@
-/*
+﻿/*
  *  MinHook - The Minimalistic API Hooking Library for x64/x86
  *  Copyright (C) 2009-2016 Tsuda Kageyu.
  *  All rights reserved.
@@ -35,8 +35,8 @@
     #define MEMORY_SLOT_SIZE 32
 #endif
 
-VOID   InitializeBuffer(VOID);
-VOID   UninitializeBuffer(VOID);
-LPVOID AllocateBuffer(LPVOID pOrigin);
-VOID   FreeBuffer(LPVOID pBuffer);
-BOOL   IsExecutableAddress(LPVOID pAddress);
+VOID   InitializeBuffer    (VOID);
+VOID   UninitializeBuffer  (VOID);
+LPVOID AllocateBuffer      (LPVOID pOrigin, ULONG_PTR minAddr, ULONG_PTR maxAddr);
+VOID   FreeBuffer          (LPVOID pBuffer);
+BOOL   IsExecutableAddress (LPVOID pAddress);

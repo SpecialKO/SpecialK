@@ -945,7 +945,7 @@ SK_D3D11_DumpTexture2D ( _In_ ID3D11Texture2D* pTex, uint32_t crc32c )
       {
         std::wstring
         wszSubDir =           SK_D3D11_GetDebugNameW (pTex) .empty () ?
-           SK_UTF8ToWideChar (SK_D3D11_GetDebugNameA (pTex)) :
+           SK_ANSIToWideChar (SK_D3D11_GetDebugNameA (pTex)) :
                               SK_D3D11_GetDebugNameW (pTex);
 
         if (wszSubDir.length ())
@@ -1040,7 +1040,7 @@ SK_D3D11_DumpTexture2D ( _In_ ID3D11Texture2D* pTex, uint32_t crc32c )
                   "ArraySize:      %02u",
                   wszOutName, SK_D3D11_HasDebugName  (pTex)           ?
                               SK_D3D11_GetDebugNameW (pTex) .empty () ?
-           SK_UTF8ToWideChar (SK_D3D11_GetDebugNameA (pTex)).c_str () :
+           SK_ANSIToWideChar (SK_D3D11_GetDebugNameA (pTex)).c_str () :
                               SK_D3D11_GetDebugNameW (pTex) .c_str () :
                               L"<Unknown>",
                     crc32c,
@@ -3032,7 +3032,13 @@ SK_D3D11_PopulateResourceList (bool refresh)
     textures->dumped_textures.clear ();
     textures->dumped_texture_bytes = 0;
 
-    textures->injectable_textures.clear ();
+    // Do not clear injectable_textures; it must stay in sync with tex_hashes.
+    //
+    //   SK_D3D11_AddTexHash (...) skips textures that are already hashed, and
+    //     would never make them injectable again.
+    // 
+    //textures->injectable_textures.clear ();
+
     textures->injectable_texture_bytes = 0;
 
     SK_D3D11_EnumeratedMipmapCache->clear ();

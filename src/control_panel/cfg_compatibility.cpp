@@ -179,15 +179,16 @@ SK::ControlPanel::Compatibility::Draw (void)
       ImGui::Columns    ( 2 );
 
       static bool has_dgvoodoo2 =
-        GetFileAttributesA (
-          SK_FormatString ( R"(%ws\PlugIns\ThirdParty\dgVoodoo\d3dimm.dll)",
+        GetFileAttributesW (
+          SK_FormatStringW ( LR"(%ws\PlugIns\ThirdParty\dgVoodoo\d3dimm.dll)",
                               SK_GetInstallPath ()
                           ).c_str ()
         ) != INVALID_FILE_ATTRIBUTES;
 
       static std::string dgvoodoo2_install_path =
-          SK_FormatString ( R"(%ws\PlugIns\ThirdParty\dgVoodoo)",
-                              SK_GetInstallPath () );
+        SK_WideCharToUTF8 (
+          SK_FormatStringW ( LR"(%ws\PlugIns\ThirdParty\dgVoodoo)",
+                               SK_GetInstallPath () ) );
 
       auto Tooltip_dgVoodoo2 = []
       {
@@ -319,6 +320,14 @@ SK::ControlPanel::Compatibility::Draw (void)
 
       if (ImGui::IsItemHovered ())
         ImGui::SetTooltip ("Play Metal Gear Solid Alert Sound and Log Crashes in logs/crash.log");
+
+      if (config.system.handle_crashes)
+      {
+        ImGui::Checkbox ("Write Crash Minidumps",         &config.system.write_minidumps);
+
+        if (ImGui::IsItemHovered ())
+          ImGui::SetTooltip ("Dump game memory as needed to debug crashes in logs/crash/<timestamp>/crash.dmp");
+      }
 
       ImGui::Checkbox  ("ReHook LoadLibrary",             &config.compatibility.rehook_loadlibrary);
 

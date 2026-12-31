@@ -569,8 +569,8 @@ SK_Bypass_CRT (LPVOID)
           {
             SK_Inject_SwitchToGlobalInjector ();
 
-            temp_dll = SK_UTF8ToWideChar (
-                         SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+            temp_dll = std::wstring (
+                         SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                            SK_GetInstallPath (),
 #ifdef _M_IX86
                              32
@@ -606,8 +606,8 @@ SK_Bypass_CRT (LPVOID)
           {
             SK_Inject_SwitchToGlobalInjector ();
 
-            temp_dll = SK_UTF8ToWideChar (
-                         SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+            temp_dll = std::wstring (
+                         SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                            SK_GetInstallPath (),
 #ifdef _M_IX86
                              32
@@ -663,8 +663,9 @@ SK_Bypass_CRT (LPVOID)
           else
           {
             SK_Inject_SwitchToGlobalInjector ();
-            temp_dll = SK_UTF8ToWideChar (
-                         SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+
+            temp_dll = std::wstring (
+                         SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                            SK_GetInstallPath (),
 #ifdef _M_IX86
                              32
@@ -691,8 +692,9 @@ SK_Bypass_CRT (LPVOID)
           else
           {
             SK_Inject_SwitchToGlobalInjector ();
-            temp_dll = SK_UTF8ToWideChar (
-                         SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+
+            temp_dll = std::wstring (
+                         SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                            SK_GetInstallPath (),
 #ifdef _M_IX86
                              32
@@ -719,8 +721,9 @@ SK_Bypass_CRT (LPVOID)
           else
           {
             SK_Inject_SwitchToGlobalInjector ();
-            temp_dll = SK_UTF8ToWideChar (
-                         SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+
+            temp_dll = std::wstring (
+                         SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                            SK_GetInstallPath (),
 #ifdef _M_IX86
                              32
@@ -757,8 +760,9 @@ SK_Bypass_CRT (LPVOID)
             else
             {
               SK_Inject_SwitchToGlobalInjector ();
-              temp_dll = SK_UTF8ToWideChar (
-                           SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+
+              temp_dll = std::wstring (
+                           SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                              SK_GetInstallPath (),
 #ifdef _M_IX86
                                32
@@ -787,8 +791,8 @@ SK_Bypass_CRT (LPVOID)
             {
               SK_Inject_SwitchToGlobalInjector ();
 
-              temp_dll = SK_UTF8ToWideChar (
-                           SK_FormatString ( R"(%ws\SpecialK%lu.dll)",
+              temp_dll = std::wstring (
+                           SK_FormatStringW ( LR"(%ws\SpecialK%lu.dll)",
                              SK_GetInstallPath (),
 #ifdef _M_IX86
                                32
@@ -1031,7 +1035,7 @@ SK_COMPAT_FixUpFullscreen_DXGI (bool Fullscreen)
     if (SK_GetCurrentGameID () == SK_GAME_ID::WorldOfFinalFantasy)
     {
       ShowCursor    (TRUE);
-      ( SK_GetForegroundWindow (), SW_HIDE );
+      ShowWindow    ( SK_GetForegroundWindow (), SW_HIDE );
       MessageBox    ( SK_GetForegroundWindow (),
                         L"Please re-configure this game to run in windowed mode",
                           L"Special K Conflict",
@@ -1193,5 +1197,195 @@ SK_COMPAT_ApplyHIDAttachFixUps (void)
     SK_SendInput (1, &input, sizeof (INPUT));
                       input.mi.dwFlags = MOUSEEVENTF_LEFTUP   | MOUSEEVENTF_ABSOLUTE;
     SK_SendInput (1, &input, sizeof (INPUT));
+  }
+}
+
+bool
+SK_COMPAT_IsIncompatibleWinHTTP (void)
+{
+  static bool incompatible = false;
+
+  SK_RunOnce (
+    wchar_t               wszWorkingDir [MAX_PATH + 2] = {};
+    wchar_t               wszSystemDir  [MAX_PATH + 2] = {};
+    GetSystemDirectoryW  (wszSystemDir,  MAX_PATH);
+    GetCurrentDirectoryW (               MAX_PATH,
+                          wszWorkingDir);
+
+    std::error_code ec;
+
+    if (  std::filesystem::exists     (std::filesystem::path (wszWorkingDir) / L"winhttp.dll", ec) &&
+        ! std::filesystem::equivalent (std::filesystem::path (wszSystemDir)  / L"winhttp.dll",
+                                       std::filesystem::path (wszWorkingDir) / L"winhttp.dll", ec))
+    {
+      incompatible = true;
+    }
+  );
+
+  return incompatible;
+}
+
+// WinINet delay-loads winhttp.dll by name, and the loader satisfies that using
+//   whichever winhttp.dll was loaded first. Proxy DLLs (i.e. BepInEx) usually do
+//     not export the undocumented functions WinINet needs, so InternetOpen fails.
+//
+//  * Point WinINet's imports at the system's DLL; the proxy itself is unaffected.
+//
+//  * WinINet never recovers from a failed InternetOpen, even one made by the game,
+//      so this should be called as early as possible.
+bool
+SK_COMPAT_FixWinINetImports (void)
+{
+  static std::atomic_bool finished = false;
+
+  if (finished)
+    return true;
+
+  // Do not load the system's DLL until something else has loaded a winhttp.dll,
+  //   or a proxy that is loaded by name later on would never be loaded at all.
+  //
+  //  * Without a proxy, WinINet finds the system's DLL on its own.
+  if (SK_GetModuleHandleW (L"winhttp.dll") == nullptr)
+    return true;
+
+  wchar_t           wszSystemWinHTTP [MAX_PATH + 2] = {};
+  SK_PathCombineW ( wszSystemWinHTTP,
+                      SK_GetSystemDirectory (), L"winhttp.dll" );
+
+  // This reference is intentionally never released
+  const HMODULE hModSystem  = SK_LoadLibraryW     (wszSystemWinHTTP);
+  const HMODULE hModWinINet = SK_GetModuleHandleW (L"wininet.dll");
+
+  if (hModSystem == nullptr || hModWinINet == nullptr)
+  {
+    SK_LOGi0 (L"Unable to load WinHTTP (%p) or WinINet (%p)", hModSystem, hModWinINet);
+    return false;
+  }
+
+  // The system's DLL was loaded first, WinINet will use it without any help.
+  if (SK_GetModuleHandleW (L"winhttp.dll") == hModSystem)
+  {
+    finished = true;
+    return true;
+  }
+
+  auto pBase = reinterpret_cast <uint8_t *>          (hModWinINet);
+  auto pDOS  = reinterpret_cast <IMAGE_DOS_HEADER *> (pBase);
+  auto pNT   = reinterpret_cast <IMAGE_NT_HEADERS *> (pBase + pDOS->e_lfanew);
+
+  const auto& dir =
+    pNT->OptionalHeader.DataDirectory [IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+
+  if (dir.VirtualAddress == 0 || dir.Size == 0)
+    return true;
+
+  // Only guards page protection; never held while calling into the loader
+  static SRWLOCK lock = SRWLOCK_INIT;
+
+  int patched = 0,
+      failed  = 0;
+
+  for ( auto pDesc = reinterpret_cast <IMAGE_DELAYLOAD_DESCRIPTOR *> (pBase + dir.VirtualAddress);
+             pDesc->DllNameRVA != 0;
+           ++pDesc )
+  {
+    if (_stricmp (reinterpret_cast <const char *> (pBase + pDesc->DllNameRVA), "winhttp.dll") != 0)
+      continue;
+
+    auto pIAT = reinterpret_cast <IMAGE_THUNK_DATA *> (pBase + pDesc->ImportAddressTableRVA);
+    auto pINT = reinterpret_cast <IMAGE_THUNK_DATA *> (pBase + pDesc->ImportNameTableRVA);
+
+    for ( ; pINT->u1.AddressOfData != 0; ++pINT, ++pIAT )
+    {
+      const char* szFunc =
+        IMAGE_SNAP_BY_ORDINAL (pINT->u1.Ordinal) ?
+          reinterpret_cast <const char *> (IMAGE_ORDINAL (pINT->u1.Ordinal)) :
+          reinterpret_cast <IMAGE_IMPORT_BY_NAME *> (pBase + pINT->u1.AddressOfData)->Name;
+
+      const FARPROC pfnSystem =
+        SK_GetProcAddress (hModSystem, szFunc);
+
+      DWORD dwOldProtect = 0;
+
+      AcquireSRWLockExclusive (&lock);
+
+      if ( pfnSystem != nullptr &&
+             VirtualProtect (pIAT, sizeof (*pIAT), PAGE_READWRITE, &dwOldProtect) )
+      {
+        InterlockedExchangePointer (
+          reinterpret_cast <PVOID *> (&pIAT->u1.Function),
+          reinterpret_cast <PVOID>   (pfnSystem)
+        );
+
+        VirtualProtect (pIAT, sizeof (*pIAT), dwOldProtect, &dwOldProtect);
+
+        ++patched;
+      }
+
+      else
+        ++failed;
+
+      ReleaseSRWLockExclusive (&lock);
+    }
+  }
+
+  finished = (failed == 0);
+
+  SK_LOGi0 ( L"Proxy winhttp.dll detected; redirected %d WinINet import(s) to %ws (%d failed)",
+               patched, wszSystemWinHTTP, failed );
+
+  return
+    (failed == 0);
+}
+
+HINTERNET
+SK_COMPAT_InternetOpen (const wchar_t* wszAgent)
+{
+  const bool fixed =
+    SK_COMPAT_FixWinINetImports ();
+
+  const HINTERNET hInetRoot =
+    InternetOpenW (wszAgent, INTERNET_OPEN_TYPE_DIRECT, nullptr, nullptr, 0x00);
+
+  if (hInetRoot == nullptr)
+  {
+    const DWORD dwLastError =
+      GetLastError ();
+
+    SK_LOGi0 ( L"InternetOpen (\"%ws\") failed, error=%lu (WinHTTP imports %ws)",
+                 wszAgent, dwLastError, fixed ? L"OK" : L"not OK" );
+
+    SetLastError (dwLastError);
+  }
+
+  return hInetRoot;
+}
+
+#include <imgui/font_awesome.h>
+
+void
+SK_COMPAT_WarnIfIncompatibleWinHTTP (void)
+{
+  if (SK_COMPAT_IsIncompatibleWinHTTP ())
+  {
+    if (SK_GetModuleHandleW (SK_RunLHIfBitness (64, L"galaxy64.dll",
+                                                    L"galaxy.dll")))
+    {
+      SK_RunOnce (
+        SK_ImGui_CreateNotification (
+          "WinHTTP.Conflict", SK_ImGui_Toast::Warning,
+            "A mod is using winhttp.dll, which prevents GOG Galaxy "
+            "(and parts of Special K) from working!\r\n"
+            "\r\n"
+            "\t " ICON_FA_INFO_CIRCLE
+               "  Use an alternate injection DLL, or GOG achievements"
+                " will not work.\r\n",
+            "Incompatible Injection DLL",
+              30000, SK_ImGui_Toast::ShowCaption |
+                     SK_ImGui_Toast::ShowTitle   |
+                     SK_ImGui_Toast::ShowOnce    |
+                     SK_ImGui_Toast::UseDuration );
+      );
+    }
   }
 }

@@ -198,6 +198,7 @@ const wchar_t* __stdcall
                SK_GetRootPath               (void);
 const wchar_t* SK_GetHostApp                (void);
 const wchar_t* SK_GetHostPath               (void);
+const wchar_t* SK_GetParentProcessPath      (void); // Empty string if unknown
 const wchar_t* SK_GetBlacklistFilename      (void);
 
 bool           SK_GetDocumentsDir           (_Out_opt_ wchar_t* buf, _Inout_ uint32_t* pdwLen);
@@ -217,7 +218,8 @@ bool           SK_GetUserProfileDir         (wchar_t*       buf, uint32_t* pdwLe
 bool           SK_IsTrue                    (const wchar_t* string);
 bool           SK_IsAdmin                   (void);
 void           SK_ElevateToAdmin            (const wchar_t* wszCmd     = nullptr,
-                                             bool           bRestart   = true);
+                                             bool           bRestart   = true,
+                                             DWORD          dwWaitTime = 0UL);
 void           SK_RestartGame               (const wchar_t* wszDLL     = nullptr,
                                              const wchar_t* wszFailMsg = nullptr);
 int            SK_MessageBox                (std::wstring caption,
@@ -395,8 +397,13 @@ SK_GetBitness (void)
 
 // Avoid the C++ stdlib and use CPU interlocked instructions instead, so this
 //   is safe to use even by parts of the DLL that run before the CRT initializes
-#define SK_RunOnce(x) do { static volatile LONG __once = TRUE; \
-               if (InterlockedCompareExchange (&__once, FALSE, TRUE)) { x; } } while (0)
+//
+//  * A plain load is tested first, so that once the code has run, subsequent
+//      calls cost a single (uncontended, shared) read instead of a locked RMW
+//      that takes exclusive ownership of the cache line on every invocation.
+#define SK_RunOnce(x) do { static volatile LONG __once = TRUE;            \
+               if (ReadAcquire (&__once) &&                               \
+                   InterlockedCompareExchange (&__once, FALSE, TRUE)) { x; } } while (0)
 static inline auto
         SK_RunOnceEx =
               [](auto x){ static std::once_flag the_wuncler;
@@ -514,6 +521,12 @@ int SK_ImGui_DismissNotification (const char* szID);
 
 void
 SK_ImGui_DrawNotifications (void);
+
+int
+__stdcall
+SKX_CreateNotification ( const char* szID,    int   iType,
+                         const char* szTitle, const char* szText,
+                              DWORD  dwMilliseconds );
 
 #define SK_ReleaseAssertEx(_expr,_msg,_file,_line,_func) {                \
   if (! (_expr)) [[unlikely]]                                             \

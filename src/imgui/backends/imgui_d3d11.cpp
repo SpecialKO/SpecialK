@@ -14,6 +14,7 @@
 
 #include <imgui/imgui.h>
 #include <imgui/backends/imgui_d3d11.h>
+#include <ReShade/reshade.hpp>
 #include <SpecialK/render/dxgi/dxgi_backend.h>
 #include <SpecialK/render/dxgi/dxgi_swapchain.h>
 #include <SpecialK/render/dxgi/dxgi_util.h>
@@ -108,6 +109,25 @@ struct SK_ImGui_D3D11_BackbufferResourceIsolation {
 
   int                       VertexBufferSize        = 5000,
                             IndexBufferSize         = 10000;
+
+  // By the time the static _Frame array is destroyed, the D3D11 device may
+  //   already have been released.
+  //
+  //  * We cannot rely on the ComPtr destructor to release our resources
+  //      during DLL unload. Detach them rather than trying to release.
+  //
+  ~SK_ImGui_D3D11_BackbufferResourceIsolation (void) noexcept
+  {
+    if (ReadAcquire (&__SK_DLL_Ending))
+    {
+      std::ignore = pBackBuffer.Detach            ();
+      std::ignore = pRenderTargetView.Detach      ();
+      std::ignore = pRenderTargetView_sRGB.Detach ();
+      std::ignore = pUnorderedAccessView.Detach   ();
+      std::ignore = snipping.pScreenCopy.Detach   ();
+      std::ignore = snipping.pScreenView.Detach   ();
+    }
+  }
 } _Frame [_MAX_BACKBUFFERS];
 
 SK_LazyGlobal <SK_ImGui_D3D11Ctx>  _imgui_d3d11;
@@ -310,24 +330,32 @@ ImGui_ImplDX11_RenderDrawData (ImDrawData* draw_data)
 
   if (pSwapDev.p != pDevice)
   {
-    device_swap_mismatch = true;
+    // Swapping between unrecognized D3D11 devices would generally crash the game,
+    //   allow it when using OpenGL-IK + ReShade.
+    static const bool expect_transience =
+      (SK_GL_OnD3D11 && reshade::internal::get_reshade_module_handle ());
 
-    SK_RunOnce (
-      SK_ImGui_Warning (
-        L"Unexpected D3D11 Device encountered during ImGui Draw"
-      )
-    );
+    if (! expect_transience)
+    {
+      device_swap_mismatch = true;
 
-    SK_ComPtr <ID3D11DeviceContext>   pDevCtx_;
-    pSwapDev.p->GetImmediateContext (&pDevCtx_.p);
+      SK_RunOnce (
+        SK_ImGui_Warning (
+          L"Unexpected D3D11 Device encountered during ImGui Draw"
+        )
+      );
 
-    ImGui_ImplDX11_CreateDeviceObjects (pSwapChain, pSwapDev, pDevCtx_);
+      SK_ComPtr <ID3D11DeviceContext>   pDevCtx_;
+      pSwapDev.p->GetImmediateContext (&pDevCtx_.p);
 
-    pDevice = pSwapDev;
-    pDevCtx = pDevCtx_;
+      ImGui_ImplDX11_CreateDeviceObjects (pSwapChain, pSwapDev, pDevCtx_);
 
-    if (! _P->pBackBuffer.p)
-      return;
+      pDevice = pSwapDev;
+      pDevCtx = pDevCtx_;
+
+      if (! _P->pBackBuffer.p)
+        return;
+    }
   }
 
   // This thread and all commands coming from it are currently related to the
@@ -2248,6 +2276,66 @@ void  SK_HDR_SnapshotSwapchain (void);
 bool  ImGui_DX11Startup        (IDXGISwapChain* pSwapChain);
 
 void
+SK_D3D11_RenderCtx::process_hdr_early (HWND hWnd)
+{
+  std::scoped_lock lock(_ctx_lock);
+
+  if ( (! reshade_presents_first) || frames_.empty ()       ||
+       _pSwapChain.p == nullptr   || _pDeviceCtx.p == nullptr )
+  {
+    return;
+  }
+
+  SK_RenderBackend& rb =
+    SK_GetCurrentRenderBackend ();
+
+  if (! (rb.isHDRCapable () && rb.isHDRActive ()))
+    return;
+
+  DXGI_SWAP_CHAIN_DESC               swapDesc = { };
+  if (FAILED (_pSwapChain->GetDesc (&swapDesc)) || swapDesc.OutputWindow != hWnd)
+    return;
+
+  if (! SK_D3D11_EnsureMatchingDevices (_pSwapChain, _pDevice))
+    return;
+
+  SK_TLS *pTLS =
+    SK_TLS_Bottom ();
+
+  if (! pTLS)
+    return;
+
+  // Do not state track our own activity
+  SK_ScopedBool auto_bool0 (&rb.in_present_call);
+                             rb.in_present_call = false;
+  SK_ScopedBool auto_bool1 (&pTLS->imgui->drawing);
+                             pTLS->imgui->drawing = TRUE;
+  SK_ScopedBool auto_bool2 (&pTLS->texture_management.injection_thread);
+                             pTLS->texture_management.injection_thread = TRUE;
+
+  auto flag_result =
+    SK_ImGui_FlagDrawing_OnD3D11Ctx (
+      SK_D3D11_GetDeviceContextHandle (_pDeviceCtx)
+    );
+
+  SK_ScopedBool auto_bool3 (flag_result.first);
+                           *flag_result.first = flag_result.second;
+
+  D3DX11_STATE_BLOCK sblock = { };
+  auto *sb =        &sblock;
+
+  CreateStateblock (_pDeviceCtx, sb);
+
+  _pDeviceCtx->OMSetRenderTargetsAndUnorderedAccessViews (0, nullptr, nullptr, 0, 0, nullptr, nullptr);
+
+  SK_HDR_SnapshotSwapchain ();
+
+  ApplyStateblock (_pDeviceCtx, sb);
+
+  hdr_processed_early = true;
+}
+
+void
 SK_D3D11_RenderCtx::present (IDXGISwapChain* pSwapChain)
 {
   std::scoped_lock lock(_ctx_lock);
@@ -2286,10 +2374,20 @@ SK_D3D11_RenderCtx::present (IDXGISwapChain* pSwapChain)
 
   CreateStateblock (_pDeviceCtx, sb);
 
+  const bool bHDRProcessedEarly =
+    std::exchange (hdr_processed_early, false);
+
+  reshade_presents_first =
+    config.reshade.is_addon && SK_ReShadeAddOn_HasPresentedThisFrame (_pSwapChain);
+
+  // If ReShade's Present hook ran before SK's, then its effects and overlay are already in
+  //   the backbuffer; rendering effects now would post-process ReShade's overlay.
+  const bool bDrawReShade =
+    config.reshade.is_addon && (! reshade_presents_first);
+
   auto _DrawAllReShadeEffects = [&](bool draw_first)
   {
-    if ( config.reshade.is_addon   &&
-         config.reshade.draw_first == draw_first )
+    if (bDrawReShade && config.reshade.draw_first == draw_first)
     {
       SK_ComQIPtr <IDXGISwapChain1>         pSwapChain1 (_pSwapChain.p);
       SK_ReShadeAddOn_RenderEffectsD3D11Ex (pSwapChain1.p, _Frame [0].pRenderTargetView.p,
@@ -2346,7 +2444,7 @@ SK_D3D11_RenderCtx::present (IDXGISwapChain* pSwapChain)
         SK_DXGI_LinearizeSRGB (_pSwapChain);
     }
 
-    if (hdr_mode)
+    if (hdr_mode && (! bHDRProcessedEarly))
     {
       // Last-ditch effort to get the HDR post-process done before the UI.
       SK_HDR_SnapshotSwapchain ();

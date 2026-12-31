@@ -54,6 +54,10 @@ reshade::api::effect_runtime*
      SK_ReShadeAddOn_GetRuntimeForHWND      (HWND hWnd) noexcept;
 reshade::api::effect_runtime*
      SK_ReShadeAddOn_GetRuntimeForSwapChain (IDXGISwapChain* pSwapChain) noexcept;
+
+// True if ReShade's own Present hook has already drawn effects -and- its overlay this frame
+bool SK_ReShadeAddOn_HasPresentedThisFrame  (IDXGISwapChain* pSwapChain) noexcept;
+
 void SK_ReShadeAddOn_CleanupRTVs            (reshade::api::effect_runtime *runtime, bool must_wait = false);
 
 reshade::api::effect_runtime*

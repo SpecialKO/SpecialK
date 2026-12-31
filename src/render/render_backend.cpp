@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -71,9 +69,14 @@ SK_RenderBackend&
 __stdcall
 SK_WarmupRenderBackends (void) noexcept
 {
-  static SK_RenderBackend __SK_RBkEnd;
-  g_pRenderBackend     = &__SK_RBkEnd;
-  return                  __SK_RBkEnd;
+  // Intentionally never destroyed: its destructor releases the game's device,
+  //   SwapChain and DirectComposition device, but as a static that would run
+  //     during DLL_PROCESS_DETACH, after d3d11.dll / dxgi.dll / the display
+  //       driver have already detached, and could crash or hang on exit.
+  static SK_RenderBackend* __SK_RBkEnd =
+    new SK_RenderBackend ();
+  g_pRenderBackend     =  __SK_RBkEnd;
+  return                 *__SK_RBkEnd;
 }
 
 void
@@ -418,6 +421,46 @@ SK_BootDDraw (void)
 //  DXGI (D3D10+)
 //
 //////////////////////////////////////////////////////////////////////////
+// DXGI start-up: 0 not begun, 1 running (SK_HookDXGI), 2 done (D3D11CreateDevice hooked)
+static volatile LONG __SK_DXGI_Booted = FALSE;
+
+// While another thread runs Special K's DXGI start-up, waits until it is done.  Its imports
+//   (CreateDXGIFactory2_Import) are set at its start, ~13 ms before D3D11CreateDevice is hooked: a
+//     game thread let through on them alone can make its D3D11 device unhooked (NieR:Automata then
+//       fails with "Graphic::Startup() FAILED", 2026-12-21).  Bounded, in case that thread waits on
+//         something this one holds (the loader lock)
+void
+SK_DXGI_WaitForBoot (DWORD dwTimeoutMs)
+{
+  if (ReadAcquire (&__SK_DXGI_Booted) != 1)
+    return;
+
+  SK_TLS *pTLS =
+    SK_TLS_Bottom ();
+
+  // The thread running it (its own factory calls)
+  if (pTLS != nullptr && pTLS->render->d3d11->ctx_init_thread)
+    return;
+
+  const DWORD dwStart =
+    SK_timeGetTime ();
+
+  while (ReadAcquire (&__SK_DXGI_Booted) == 1)
+  {
+    if (SK_timeGetTime () - dwStart > dwTimeoutMs)
+    {
+      SK_LOGi0 (L"DXGI start-up on another thread has taken %lu ms; this thread goes on (tid=%x)",
+                  dwTimeoutMs, GetCurrentThreadId ());
+      return;
+    }
+
+    SK_Sleep (1);
+  }
+
+  SK_LOGi0 ( L"Waited %lu ms for the DXGI start-up on another thread (tid=%x)",
+               SK_timeGetTime () - dwStart, GetCurrentThreadId () );
+}
+
 void
 SK_BootDXGI (void)
 {
@@ -450,7 +493,7 @@ SK_BootDXGI (void)
           config.apis.dxgi.d3d12.hook ))
     return;
 
-  static volatile LONG __booted = FALSE;
+  volatile LONG& __booted = __SK_DXGI_Booted;
 
   if (InterlockedCompareExchangeAcquire (&__booted, TRUE, FALSE) == FALSE)
   {
@@ -636,6 +679,157 @@ PFN_vkCreateSemaphore                      vkCreateSemaphore_SK                 
 PFN_vkWaitSemaphores                       vkWaitSemaphores_SK                             = nullptr;
 PFN_vkGetSemaphoreCounterValue             vkGetSemaphoreCounterValue_SK                   = nullptr;
 
+// Read-only view of a structure in a Vulkan pNext chain
+struct VkExtension {
+  VkStructureType sType;
+  const void*     pNext;
+
+  VkExtension* getFirstInstanceOf (VkStructureType type)
+  {
+    for (VkExtension* pInstance = this     ;
+                      pInstance != nullptr ;
+                      pInstance =
+        (VkExtension*)pInstance->pNext )
+    {
+      if (pInstance->sType == type)
+        return pInstance;
+    }
+
+    return nullptr;
+  }
+};
+
+// Changes to application-owned structures in a pNext chain that are only
+//   valid for the duration of one call into the driver; the destructor (or
+//     restore) puts the application's values back.
+class SK_VK_ChainPatch {
+public:
+ ~SK_VK_ChainPatch (void) { restore (); }
+
+  void setPtr (const void** ppField, const void* pValue)
+  {
+    if (count < _countof (ptrs))
+    {
+      ptrs [count++] = { ppField, *ppField };
+                                  *ppField = pValue;
+    }
+  }
+
+  void setBool (VkBool32* pField, VkBool32 value)
+  {
+    if (bool_count < _countof (bools))
+    {
+      bools [bool_count++] = { pField, *pField };
+                                       *pField = value;
+    }
+  }
+
+  // Removes the first structure of the given type that follows pHead; pHead
+  //   itself is expected to be SK's own copy of the base structure.
+  bool unlink (VkExtension* pHead, VkStructureType type)
+  {
+    for (VkExtension* pPrev = pHead    ;
+                      pPrev != nullptr &&
+                      pPrev->pNext != nullptr ;
+                      pPrev = (VkExtension *)pPrev->pNext)
+    {
+      auto pNode =
+        (const VkExtension *)pPrev->pNext;
+
+      if (pNode->sType == type)
+      {
+        if (pPrev == pHead)
+          pHead->pNext = pNode->pNext; // SK's own copy, nothing to restore
+        else
+          setPtr (&pPrev->pNext, pNode->pNext);
+
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  void restore (void)
+  {
+    while (     count > 0) { auto& p = ptrs  [--count];      *p.first = p.second; }
+    while (bool_count > 0) { auto& b = bools [--bool_count]; *b.first = b.second; }
+  }
+
+private:
+  std::pair <const void**, const void*> ptrs  [4] = { };
+  std::pair <VkBool32*,    VkBool32>    bools [4] = { };
+  size_t                                count      = 0;
+  size_t                                bool_count = 0;
+};
+
+// Device extensions and features that were actually enabled on a VkDevice,
+//   SK may only chain the structures belonging to these when they are.
+struct SK_VK_DeviceState {
+  bool low_latency2 = false; // VK_NV_low_latency2
+  bool present_id   = false; // VK_KHR_present_id + presentId feature
+  bool timeline     = false; // timelineSemaphore feature
+  bool fse          = false; // VK_EXT_full_screen_exclusive
+};
+
+// The instance has what VK_EXT_full_screen_exclusive needs on the device:
+//   VK_KHR_surface, VK_KHR_get_surface_capabilities2 and physical device
+//     properties2 (Vulkan 1.1 or VK_KHR_get_physical_device_properties2).
+static bool SK_VK_InstanceSupportsFSE = false;
+
+static SRWLOCK                                          SK_VK_DeviceStateLock = SRWLOCK_INIT;
+static std::unordered_map <VkDevice, SK_VK_DeviceState> SK_VK_DeviceStates;
+
+static void
+SK_VK_SetDeviceState (VkDevice device, const SK_VK_DeviceState& state)
+{
+  AcquireSRWLockExclusive (&SK_VK_DeviceStateLock);
+  SK_VK_DeviceStates [device] = state;
+  ReleaseSRWLockExclusive (&SK_VK_DeviceStateLock);
+}
+
+// Devices that were not created through SK's hook report nothing enabled
+static SK_VK_DeviceState
+SK_VK_GetDeviceState (VkDevice device)
+{
+  SK_VK_DeviceState state;
+
+  AcquireSRWLockShared (&SK_VK_DeviceStateLock);
+  if (const auto it  = SK_VK_DeviceStates.find (device);
+                 it != SK_VK_DeviceStates.cend ())
+    state = it->second;
+  ReleaseSRWLockShared (&SK_VK_DeviceStateLock);
+
+  return state;
+}
+
+// Set once the game supplies its own VkPresentIdKHR; submissions are then
+//   tagged with the id the game's next present is expected to use.
+static volatile LONG     SK_VK_GameUsesPresentIds  = FALSE;
+static volatile uint64_t SK_VK_LastNativePresentId = 0;
+
+// Id of the last present SK instrumented. VkPresentIdKHR requires the ids
+//   sent for a swapchain to be strictly increasing, which SK_GetFramesDrawn
+//     is not (it does not advance on every Vulkan present).
+static volatile uint64_t SK_VK_LastPresentId       = 0;
+
+// The id of the present that the work currently being recorded or submitted
+//   belongs to (i.e. the next one).
+static uint64_t
+SK_VK_GetSubmissionPresentId (void)
+{
+  if (ReadAcquire (&SK_VK_GameUsesPresentIds) != FALSE)
+    return ReadULong64Acquire (&SK_VK_LastNativePresentId) + 1;
+
+  // No Man's Sky is thoroughly broken if we use SK_VK_LastPresentId
+  if (config.render.vk.use_dxgi_present_ids)
+  {
+    return SK_GetFramesDrawn ();
+  }
+
+  return ReadULong64Acquire (&SK_VK_LastPresentId) + 1;
+}
+
 VkResult
 VKAPI_CALL
 SK_VK_EnumerateInstanceExtensionProperties (
@@ -688,9 +882,13 @@ SK_VK_EnumerateDeviceExtensionProperties (
 
       if (! config.nvidia.dlss.allow_flip_metering)
       {
-        // Erase this extension by duplicating the prior extension...
+        // Erase this extension by moving the last extension into its place...
         if (strcmp (property->extensionName, "VK_NV_present_metering") == 0)
-        {   memcpy (property, (property + (*pPropertyCount)-- - 1), sizeof (VkExtensionProperties));
+        {
+          *property = pProperties [--(*pPropertyCount)];
+
+          // The extension that was just moved here has not been checked yet
+          --i;
 
           SK_RunOnce (
             SK_LOGi0 (
@@ -759,38 +957,257 @@ SK_VK_CreateDevice (
   const VkAllocationCallbacks* pAllocator,
         VkDevice*              pDevice )
 {
-  SK_LOG_FIRST_CALL
-
-  std::vector <const char*> extns;
-
-  for (auto i = 0u ; i < pCreateInfo->enabledExtensionCount ; ++i)
+  if (sk::NVAPI::nv_hardware)
   {
-    extns.push_back (pCreateInfo->ppEnabledExtensionNames [i]);
+    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState ())
+    {
+      const auto ret = config.apis.d3d9.native_dxvk == SK_Enabled
+      ? IDYES
+      : SK_MessageBox (
+          L"Enable Special K VulkanBridge?\r\n\r\n\t(Required for some Vulkan games)",
+          L"Game is Using Native Vulkan", MB_YESNOCANCEL | MB_ICONQUESTION
+        );
+
+      if (ret == IDYES)
+      {
+        config.apis.NvAPI.vulkan_bridge = SK_Enabled;
+
+        if (! SK_NvAPI_GetVulkanBridgeState ())
+        {
+          config.utility.save_async   (    );
+          SK_NvAPI_EnableVulkanBridge (TRUE);
+          SK_RestartGame              (    );
+        }
+      }
+
+      else if (ret == IDNO)
+      {
+        config.apis.NvAPI.vulkan_bridge = SK_Disabled;
+        config.utility.save_async ();
+
+        if (SK_NvAPI_GetVulkanBridgeState ())
+        {
+          SK_RestartGame ();
+        }
+      }
+    }
   }
 
-  extns.push_back ("VK_NV_low_latency2");
-  extns.push_back ("VK_KHR_present_id");
-  extns.push_back ("VK_KHR_timeline_semaphore");
-  extns.push_back ("VK_KHR_swapchain");
+  SK_LOG_FIRST_CALL
+
+  if (pCreateInfo == nullptr)
+    return vkCreateDevice_Original (physicalDevice, pCreateInfo, pAllocator, pDevice);
+
+  auto _HasName = [](const std::vector <const char*>& names, const char* name)
+  {
+    return std::any_of (names.cbegin (), names.cend (),
+      [&](const char* n) { return n != nullptr && strcmp (n, name) == 0; });
+  };
+
+  const std::vector <const char*> app_extns (
+    pCreateInfo->ppEnabledExtensionNames,
+    pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount
+  );
+
+  // Only ask for extensions the device supports, so that adding SK's
+  //   extensions does not make device creation fail.
+  std::vector <const char*>           supported_extns;
+  std::vector <VkExtensionProperties> supported_props;
+
+  auto vkEnumerateDeviceExtensionProperties_SK =
+    vkEnumerateDeviceExtensionProperties_Original != nullptr ?
+    vkEnumerateDeviceExtensionProperties_Original            :
+    (PFN_vkEnumerateDeviceExtensionProperties)vkGetInstanceProcAddr_SK (
+           SK_Reflex_VkInstance, "vkEnumerateDeviceExtensionProperties" );
+
+  uint32_t                                                                       prop_count = 0;
+  if ( vkEnumerateDeviceExtensionProperties_SK != nullptr &&
+       vkEnumerateDeviceExtensionProperties_SK (physicalDevice, nullptr, &prop_count, nullptr) == VK_SUCCESS )
+  {
+    supported_props.resize (prop_count);
+
+    if ( VK_SUCCESS ==
+           vkEnumerateDeviceExtensionProperties_SK (physicalDevice, nullptr, &prop_count, supported_props.data ()) )
+    {
+      supported_props.resize (prop_count);
+
+      for ( const auto& prop : supported_props )
+        supported_extns.push_back (prop.extensionName);
+    }
+  }
+
+  std::vector <const char*> extns (app_extns);
+
+  auto _EnableExtension = [&](const char* name) -> bool
+  {
+    if (_HasName (app_extns, name)) return true;
+    if (_HasName (extns,     name)) return true;
+
+    if (! _HasName (supported_extns, name))
+      return false;
+
+    extns.push_back (name);
+    return true;
+  };
+
+  // Which of the features SK needs does the device support?
+  VkPhysicalDeviceTimelineSemaphoreFeatures
+    timeline_support                     = { };
+    timeline_support.sType               = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+  VkPhysicalDevicePresentIdFeaturesKHR
+    present_id_support                   = { };
+    present_id_support.sType             = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+    present_id_support.pNext             = &timeline_support;
+  VkPhysicalDeviceFeatures2
+    features2                            = { };
+    features2.sType                      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features2.pNext                      = &present_id_support;
+
+  auto vkGetPhysicalDeviceFeatures2_SK =
+    (PFN_vkGetPhysicalDeviceFeatures2)vkGetInstanceProcAddr_SK (SK_Reflex_VkInstance, "vkGetPhysicalDeviceFeatures2");
+  if (vkGetPhysicalDeviceFeatures2_SK == nullptr)
+      vkGetPhysicalDeviceFeatures2_SK =
+    (PFN_vkGetPhysicalDeviceFeatures2)vkGetInstanceProcAddr_SK (SK_Reflex_VkInstance, "vkGetPhysicalDeviceFeatures2KHR");
+
+  if (vkGetPhysicalDeviceFeatures2_SK != nullptr)
+      vkGetPhysicalDeviceFeatures2_SK (physicalDevice, &features2);
+  else
+  { // Can't ask; vkCreateDevice fails if they are not supported, and
+    //   the fallback below then creates the device as the game asked.
+    timeline_support.timelineSemaphore = VK_TRUE;
+    present_id_support.presentId       = VK_TRUE;
+  }
 
   VkDeviceCreateInfo _CreateInfo = *pCreateInfo;
+  SK_VK_ChainPatch   chain_patch;
+
+  // Turns a VkBool32 device feature on in the create info; reuses the game's
+  //   structure if it chained one (duplicate sTypes are not allowed).
+  auto _EnableFeature = [&]( VkStructureType type, size_t offset,
+                             VkExtension*    pOwnStruct,
+                             VkStructureType alt_type   = VK_STRUCTURE_TYPE_MAX_ENUM,
+                             size_t          alt_offset = 0 ) -> bool
+  {
+    auto pBase = (VkExtension *)&_CreateInfo;
+
+    VkExtension* pExisting =                                          pBase->getFirstInstanceOf (type);
+    if (        pExisting == nullptr && alt_type != VK_STRUCTURE_TYPE_MAX_ENUM)
+    {           pExisting =                                           pBase->getFirstInstanceOf (alt_type);
+      if (      pExisting != nullptr) offset = alt_offset;
+    }
+
+    if (pExisting != nullptr)
+    {
+      auto pFeature =
+        (VkBool32 *)((uint8_t *)pExisting + offset);
+
+      if (*pFeature == VK_TRUE)
+        return true;
+
+      chain_patch.setBool (pFeature, VK_TRUE);
+      return true;
+    }
+
+    pOwnStruct->pNext  = _CreateInfo.pNext;
+    _CreateInfo.pNext  = pOwnStruct;
+
+    return true;
+  };
+
+  VkPhysicalDevicePresentIdFeaturesKHR
+    present_id_features                   = { };
+    present_id_features.sType             = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+    present_id_features.presentId         = VK_TRUE;
+  VkPhysicalDeviceTimelineSemaphoreFeatures
+    timeline_features                     = { };
+    timeline_features.sType               = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    timeline_features.timelineSemaphore   = VK_TRUE;
+
+  SK_VK_DeviceState state;
+
+  const bool swapchain =
+    _EnableExtension (VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+
+  // VkPhysicalDeviceVulkan12Features may already be in the chain, in which
+  //   case VkPhysicalDeviceTimelineSemaphoreFeatures must not be added.
+  state.timeline =
+    timeline_support.timelineSemaphore                          &&
+    _EnableExtension (VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) &&
+    _EnableFeature   (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+              offsetof (VkPhysicalDeviceVulkan12Features,          timelineSemaphore),
+                        (VkExtension *)&timeline_features,
+                      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+              offsetof (VkPhysicalDeviceTimelineSemaphoreFeatures, timelineSemaphore));
+
+  state.present_id =
+    swapchain && present_id_support.presentId                   &&
+    _EnableExtension (VK_KHR_PRESENT_ID_EXTENSION_NAME)         &&
+    _EnableFeature   (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+              offsetof (VkPhysicalDevicePresentIdFeaturesKHR, presentId),
+                        (VkExtension *)&present_id_features);
+
+  // VK_NV_low_latency2 requires VK_KHR_present_id and timeline semaphores
+  state.low_latency2 =
+    state.present_id && state.timeline &&
+    _EnableExtension (VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+
+  // SK disallows Fullscreen Exclusive through this extension; SK_VK_CreateInstance
+  //   added the instance extensions it depends on if the game did not.
+  state.fse =
+    _HasName (app_extns, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME) ||
+    ( swapchain && SK_VK_InstanceSupportsFSE &&
+      _EnableExtension (VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME) );
 
   _CreateInfo.ppEnabledExtensionNames =                         extns.data ();
   _CreateInfo.enabledExtensionCount   = static_cast <uint32_t> (extns.size ());
 
-  if ( VK_SUCCESS == vkCreateDevice_Original (physicalDevice, &_CreateInfo, pAllocator, pDevice) )
-  {
-    SK_Reflex_VkDevice  =  *pDevice;
-    SK_VK_HookFirstDevice (*pDevice);
+  auto result =
+    vkCreateDevice_Original (physicalDevice, &_CreateInfo, pAllocator, pDevice);
 
-    return VK_SUCCESS;
+  chain_patch.restore ();
+
+  if (VK_SUCCESS != result)
+  {
+    SK_LOGi0 (
+      L"vkCreateDevice (...) failed with SK's extensions (%d), retrying with "
+      L"the game's create info...", result );
+
+    result =
+      vkCreateDevice_Original (physicalDevice, pCreateInfo, pAllocator, pDevice);
+
+    // Only what the game enabled on its own is available now
+    auto pBase =
+      (VkExtension *)pCreateInfo;
+
+    auto pPresentId = (const VkPhysicalDevicePresentIdFeaturesKHR *)
+      pBase->getFirstInstanceOf (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR);
+    auto pVk12      = (const VkPhysicalDeviceVulkan12Features *)
+      pBase->getFirstInstanceOf (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
+    auto pTimeline  = (const VkPhysicalDeviceTimelineSemaphoreFeatures *)
+      pBase->getFirstInstanceOf (VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES);
+
+    state.present_id =
+      _HasName (app_extns, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+          pPresentId != nullptr && pPresentId->presentId == VK_TRUE;
+    state.timeline =
+      (pVk12     != nullptr && pVk12->timelineSemaphore     == VK_TRUE) ||
+      (pTimeline != nullptr && pTimeline->timelineSemaphore == VK_TRUE);
+    state.low_latency2 =
+      _HasName (app_extns, VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+    state.fse =
+      _HasName (app_extns, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
   }
 
-  auto result =
-    vkCreateDevice_Original (physicalDevice, pCreateInfo, pAllocator, pDevice);
-
-  if ( VK_SUCCESS == result )
+  if (VK_SUCCESS == result)
   {
+    SK_LOGi0 (
+      L"Vulkan Device Features: VK_NV_low_latency2=%d, presentId=%d, "
+      L"timelineSemaphore=%d, VK_EXT_full_screen_exclusive=%d",
+        state.low_latency2, state.present_id,
+        state.timeline,     state.fse );
+
+    SK_VK_SetDeviceState (*pDevice, state);
+
     SK_Reflex_VkDevice  =  *pDevice;
     SK_VK_HookFirstDevice (*pDevice);
   }
@@ -808,6 +1225,12 @@ SK_VK_CreateSwapchainKHR (
 {
   SK_LOG_FIRST_CALL
 
+  if (pCreateInfo == nullptr)
+    return vkCreateSwapchainKHR_Original (device, pCreateInfo, pAllocator, pSwapchain);
+
+  const auto dev_state =
+    SK_VK_GetDeviceState (device);
+
   VkSwapchainLatencyCreateInfoNV
     reflex_info                   = { };
     reflex_info.sType             = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV;
@@ -817,15 +1240,68 @@ SK_VK_CreateSwapchainKHR (
     fse_info.sType                = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT;
     fse_info.fullScreenExclusive  = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
 
-  const void *pNext =     pCreateInfo->pNext;
   auto _CreateInfoCopy = *pCreateInfo;
+  auto pBaseStruct     = (VkExtension *)&_CreateInfoCopy;
 
-         fse_info.pNext = (void *)pNext;
-  _CreateInfoCopy.pNext =     &fse_info;
+  SK_VK_ChainPatch chain_patch;
 
-  SK_LOG0 (
-    ( L"Disabling Fullscreen Exclusive" ), L" VulkanIK "
-  );
+  // VkSurfaceFullScreenExclusiveInfoEXT may only be chained when the game
+  //   enabled VK_EXT_full_screen_exclusive on the device.
+  if (dev_state.fse)
+  {
+    if (auto pGameFSE = (VkSurfaceFullScreenExclusiveInfoEXT *)
+          pBaseStruct->getFirstInstanceOf (VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT))
+    {
+      const wchar_t* wszFullscreenExclusive = L"";
+
+      switch (pGameFSE->fullScreenExclusive)
+      {
+        case VK_FULL_SCREEN_EXCLUSIVE_DEFAULT_EXT:                wszFullscreenExclusive = L"Default";                break;
+        case VK_FULL_SCREEN_EXCLUSIVE_ALLOWED_EXT:                wszFullscreenExclusive = L"Allowed";                break;
+        case VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT:             wszFullscreenExclusive = L"Disallowed";             break;
+        case VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT: wszFullscreenExclusive = L"Application Controlled"; break;
+        default:                                                  wszFullscreenExclusive = L"Other";                  break;
+      }
+
+      if (pGameFSE->fullScreenExclusive == VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT)
+      {
+        SK_LOG0 (
+          ( L"Game Explicitly Disabled Fullscreen Exclusive Mode; no action necessary." ),
+            L" VulkanIK "
+        );
+      }
+
+      else
+      {
+        SK_LOG0 (
+          ( L"Disabling Fullscreen Exclusive (overriding %ws)", wszFullscreenExclusive ),
+            L" VulkanIK "
+        );
+
+               fse_info.pNext = const_cast <void *> (_CreateInfoCopy.pNext);
+        _CreateInfoCopy.pNext =       &fse_info;
+      }
+    }
+
+    else
+    {
+      SK_LOG0 (
+        ( L"Disabling Fullscreen Exclusive" ),
+          L" VulkanIK "
+      );
+
+             fse_info.pNext = const_cast <void *> (_CreateInfoCopy.pNext);
+      _CreateInfoCopy.pNext =       &fse_info;
+    }
+  }
+
+  else
+  {
+    SK_LOG0 (
+      ( L"Unable to Disable Fullscreen Exclusive !!" ),
+        L" VulkanIK "
+    );
+  }
 
   const wchar_t* wszPresentMode = L"";
 
@@ -881,25 +1357,55 @@ SK_VK_CreateSwapchainKHR (
     SK_LOGi0 ("Vulkan Present Mode Override: %ws", wszPresentMode);
   }
 
+  bool latency_mode_enabled = false;
+
   if (SK_VK_HasLowLatency2)
   {
     SK_VK_HookFirstDevice (device);
 
-    SK_LOGi0 (L"Enabling VK_NV_low_latency2...");
+    // VkSwapchainLatencyCreateInfoNV is only valid when VK_NV_low_latency2
+    //   was enabled on the device.
+    if (dev_state.low_latency2)
+    {
+      SK_LOGi0 (L"Enabling VK_NV_low_latency2...");
 
-    reflex_info.pNext =     fse_info.pNext;
-       fse_info.pNext = &reflex_info;
+      if (auto pGameReflexInfo = (VkSwapchainLatencyCreateInfoNV *)
+            pBaseStruct->getFirstInstanceOf (VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV))
+      {
+        if (pGameReflexInfo->latencyModeEnable != VK_TRUE)
+          chain_patch.setBool (&pGameReflexInfo->latencyModeEnable, VK_TRUE);
+      }
+
+      else
+      {
+              reflex_info.pNext = const_cast <void *> (_CreateInfoCopy.pNext);
+        _CreateInfoCopy.pNext   =    &reflex_info;
+      }
+
+      latency_mode_enabled = true;
+    }
   }
 
   auto ret =
     vkCreateSwapchainKHR_Original (device, &_CreateInfoCopy, pAllocator, pSwapchain);
 
+  chain_patch.restore ();
+
   if (SUCCEEDED (ret))
   {
-    if (*pSwapchain != SK_Reflex_VkSwapchain)
+    const bool new_swapchain =
+      (*pSwapchain != SK_Reflex_VkSwapchain);
+
+    if (new_swapchain)
     {
       SK_Reflex_VkDevice    =      device;
       SK_Reflex_VkSwapchain = *pSwapchain;
+    }
+
+    // SK's Reflex sleep signals a timeline semaphore, which is only valid
+    //   with the timelineSemaphore feature enabled.
+    if (new_swapchain && dev_state.timeline)
+    {
 
       VkSemaphoreCreateInfo
         create_info       = {                                     };
@@ -920,10 +1426,26 @@ SK_VK_CreateSwapchainKHR (
            vkGetSemaphoreCounterValue_SK =
       (PFN_vkGetSemaphoreCounterValue)vkGetDeviceProcAddr_SK (device, "vkGetSemaphoreCounterValue");
 
+      // Devices created for Vulkan 1.0/1.1 only expose timeline semaphores through
+      //   VK_KHR_timeline_semaphore (which SK enables), so the core 1.2 names
+      //     resolve to nullptr and SK's Reflex sleep would never run.
+      if ( vkWaitSemaphores_SK == nullptr)
+           vkWaitSemaphores_SK =
+      (PFN_vkWaitSemaphores)vkGetDeviceProcAddr_SK           (device, "vkWaitSemaphoresKHR"          );
+      if ( vkGetSemaphoreCounterValue_SK == nullptr)
+           vkGetSemaphoreCounterValue_SK =
+      (PFN_vkGetSemaphoreCounterValue)vkGetDeviceProcAddr_SK (device, "vkGetSemaphoreCounterValueKHR");
+
       vkCreateSemaphore_SK (device, &create_info, nullptr, &SK_Reflex_VkSemaphore);
     }
 
-    if (SK_VK_HasLowLatency2)
+    else if (new_swapchain)
+    {
+      // A semaphore from another device can't be used with this swapchain
+      SK_Reflex_VkSemaphore = 0;
+    }
+
+    if (latency_mode_enabled)
     {
       config.nvidia.reflex.vulkan_supported = true;
     }
@@ -945,7 +1467,7 @@ static volatile uint64_t renderbatch_frame = 0;
 
 VkResult
 VKAPI_CALL
-SK_VK_BeginCommandBuffer(
+SK_VK_BeginCommandBuffer (
   VkCommandBuffer                 commandBuffer,
   const VkCommandBufferBeginInfo* pBeginInfo)
 {
@@ -957,7 +1479,7 @@ SK_VK_BeginCommandBuffer(
     if (! bUseOldReflex)
     {
       const auto frame_id =
-        SK_GetFramesDrawn ();
+        SK_VK_GetSubmissionPresentId ();
 
       auto last_batched_frame =
         ReadULong64Acquire (&renderbatch_frame);
@@ -983,6 +1505,52 @@ SK_VK_BeginCommandBuffer(
     vkBeginCommandBuffer_Original (commandBuffer, pBeginInfo);
 }
 
+// VkLatencySubmissionPresentIdNV extends VkSubmitInfo / VkSubmitInfo2 (not
+//   VkPresentInfoKHR); tag each submission that has none with the id of the
+//     present it belongs to. Returns nullptr if pSubmits can be used as-is.
+template <typename _SubmitInfo>
+static const _SubmitInfo*
+SK_VK_TagSubmissionsWithPresentId (uint32_t submitCount, const _SubmitInfo* pSubmits)
+{
+  if (submitCount == 0 || pSubmits == nullptr)
+    return nullptr;
+
+  if (! SK_VK_HasLowLatency2 || config.nvidia.reflex.native)
+    return nullptr; // A game using Reflex tags its own submissions
+
+  static bool bUseOldReflex =
+    SK_IsModuleLoaded (L"NvLowLatencyVk.dll");
+
+  if (bUseOldReflex || ! SK_VK_GetDeviceState (SK_Reflex_VkDevice).low_latency2)
+    return nullptr;
+
+  thread_local std::vector <_SubmitInfo>                    submits;
+  thread_local std::vector <VkLatencySubmissionPresentIdNV> present_ids;
+
+  submits.assign     (pSubmits, pSubmits + submitCount);
+  present_ids.resize (submitCount);
+
+  const uint64_t id =
+    SK_VK_GetSubmissionPresentId ();
+
+  for ( uint32_t i = 0 ; i < submitCount ; ++i )
+  {
+    if (((VkExtension *)&pSubmits [i])->getFirstInstanceOf (VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV) != nullptr)
+      continue;
+
+    auto& present_id =
+      present_ids [i];
+
+    present_id           = {                                                };
+    present_id.sType     = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV;
+    present_id.presentID = id;
+    present_id.pNext     = const_cast <void *> (submits [i].pNext);
+    submits [i].pNext    = &present_id;
+  }
+
+  return submits.data ();
+}
+
 VkResult
 VKAPI_CALL
 SK_VK_QueueSubmit2 (
@@ -999,7 +1567,7 @@ SK_VK_QueueSubmit2 (
     if (! bUseOldReflex)
     {
       const auto frame_id =
-        SK_GetFramesDrawn ();
+        SK_VK_GetSubmissionPresentId ();
 
       auto last_batched_frame =
         ReadULong64Acquire (&renderbatch_frame);
@@ -1020,6 +1588,9 @@ SK_VK_QueueSubmit2 (
       }
     }
   }
+
+  if (auto pTaggedSubmits = SK_VK_TagSubmissionsWithPresentId (submitCount, pSubmits))
+    return vkQueueSubmit2_Original (queue, submitCount, pTaggedSubmits, fence);
 
   return
     vkQueueSubmit2_Original (queue, submitCount, pSubmits, fence);
@@ -1041,7 +1612,7 @@ SK_VK_QueueSubmit (
     if (! bUseOldReflex)
     {
       const auto frame_id =
-        SK_GetFramesDrawn ();
+        SK_VK_GetSubmissionPresentId ();
 
       auto last_batched_frame =
         ReadULong64Acquire (&renderbatch_frame);
@@ -1062,6 +1633,9 @@ SK_VK_QueueSubmit (
       }
     }
   }
+
+  if (auto pTaggedSubmits = SK_VK_TagSubmissionsWithPresentId (submitCount, pSubmits))
+    return vkQueueSubmit_Original (queue, submitCount, pTaggedSubmits, fence);
 
   return
     vkQueueSubmit_Original (queue, submitCount, pSubmits, fence);
@@ -1108,103 +1682,48 @@ SK_Reflex_WaitOnSemaphore (VkDevice device, VkSemaphore semaphore, uint64_t valu
   }
 }
 
-struct VkExtension {
-  VkStructureType sType;
-  const void*     pNext;
-
-  VkExtension* getFirstInstanceOf (VkStructureType type)
-  {
-    if (sType == type)
-      return this;
-
-    else
-    {
-      if (pNext != nullptr)
-      {
-        return
-          ((VkExtension *)pNext)->getFirstInstanceOf (type);
-      }
-
-      return nullptr;
-    }
-  }
-
-  bool removeFrom (VkExtension* pBase)
-  {
-    if (pBase == this)
-      return false;
-
-    for (VkExtension* pInstance = pBase    ;
-                      pInstance != nullptr ;
-                      pInstance =
-        (VkExtension*)pInstance->pNext )
-    {
-      if (pInstance->pNext == this)
-      {
-        pInstance->pNext = pNext;
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  void insertInto (VkExtension* pBase, bool front = true)
-  {
-    if (front)
-    {
-             pNext = pBase->pNext;
-      pBase->pNext = this;
-    }
-
-    else
-    {
-      for (VkExtension* pInstance = pBase    ;
-                        pInstance != nullptr ;
-                        pInstance =
-          (VkExtension*)pInstance->pNext )
-      {
-        if (pInstance->pNext == nullptr)
-        {
-          pInstance->pNext = this;
-          break;
-        }
-      }
-    }
-  }
-};
-
 VkResult
 VKAPI_CALL
 SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
   SK_LOG_FIRST_CALL
 
-  SK_ReleaseAssert (pPresentInfo->swapchainCount == 1);
+  // Presenting to more than one swapchain at once is legal, but SK's Reflex
+  //   code only tracks one swapchain; pass these through as they are.
+  if (pPresentInfo == nullptr || pPresentInfo->swapchainCount != 1)
+  {
+    SK_RunOnce (
+      SK_LOGi0 (L"Not instrumenting a present to %d swapchains",
+                  pPresentInfo != nullptr ? pPresentInfo->swapchainCount : 0)
+    );
 
-  uint64_t id = SK_GetFramesDrawn ();
+    return
+      vkQueuePresentKHR_Original (queue, pPresentInfo);
+  }
 
-  if (VkPresentIdKHR *pNativePresentId =
-     (VkPresentIdKHR *)((VkExtension *)pPresentInfo)->getFirstInstanceOf (VK_STRUCTURE_TYPE_PRESENT_ID_KHR))
+  // Never change the game's VkPresentInfoKHR, SK's structures go in a copy
+  VkPresentInfoKHR present_info = *pPresentInfo;
+  auto             pBaseStruct  = (VkExtension *)&present_info;
+  SK_VK_ChainPatch chain_patch;
+
+  uint64_t id = SK_VK_GetSubmissionPresentId ();
+
+  auto pNativePresentId = (const VkPresentIdKHR *)
+    pBaseStruct->getFirstInstanceOf (VK_STRUCTURE_TYPE_PRESENT_ID_KHR);
+
+  if (pNativePresentId != nullptr && pNativePresentId->pPresentIds != nullptr
+                                  && pNativePresentId->pPresentIds [0] != 0)
   {
     id =
-      (pNativePresentId)->pPresentIds [0];
+      pNativePresentId->pPresentIds [0];
+
+    WriteULong64Release (&SK_VK_LastNativePresentId, id);
+    WriteRelease        (&SK_VK_GameUsesPresentIds,  TRUE);
 
     SK_RunOnce (
       SK_LOGi0 (L"Game provided a native present id (%llu)", id)
     );
   }
-
-  VkLatencySubmissionPresentIdNV
-    latency_present_id           = {                                                };
-    latency_present_id.sType     = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV;
-    latency_present_id.presentID = id;
-
-  VkPresentIdKHR
-    present_id                = {                              };
-    present_id.sType          = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
-    present_id.swapchainCount = 1;
-    present_id.pPresentIds    = &id;
 
   static bool bUseOldReflex =
     SK_IsModuleLoaded (L"NvLowLatencyVk.dll");
@@ -1215,25 +1734,33 @@ SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
     marker.presentID = id;
     marker.marker    = VK_LATENCY_MARKER_SIMULATION_START_NV;
 
-  auto pPresentConfigNV = (VkSetPresentConfigNV *)
-    ((VkExtension *)pPresentInfo)->getFirstInstanceOf (VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV);
-
-  if (pPresentConfigNV != nullptr)
+  // Take VkSetPresentConfigNV out of the chain for this call (instead of
+  //   changing its sType); the game's chain is restored afterwards.
+  if (auto pPresentConfigNV = (const VkSetPresentConfigNV *)
+        pBaseStruct->getFirstInstanceOf (VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV))
   {
-    SK_LOGi0 (L"Ignoring VkSetPresentConfigNV w/ numFramesPerBatch=%d", pPresentConfigNV->numFramesPerBatch);
+    SK_RunOnce (
+      SK_LOGi0 (L"Ignoring VkSetPresentConfigNV w/ numFramesPerBatch=%d", pPresentConfigNV->numFramesPerBatch)
+    );
 
-    pPresentConfigNV->sType                 = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    pPresentConfigNV->presentConfigFeedback = 0;
+    chain_patch.unlink (pBaseStruct, VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV);
   }
+
+  VkPresentIdKHR
+    present_id                = {                              };
+    present_id.sType          = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+    present_id.swapchainCount = 1;
+    present_id.pPresentIds    = &id;
 
   if ((! bUseOldReflex) && SK_VK_HasLowLatency2)
   {
-    auto pBaseStruct       = (VkExtension *)pPresentInfo;
-    auto pPresentId        = (VkExtension *)&present_id;
-    auto pLatencyPresentId = (VkExtension *)&latency_present_id;
-
-    pPresentId->insertInto        (pBaseStruct);
-    pLatencyPresentId->insertInto (pBaseStruct);
+    // Use the game's VkPresentIdKHR if it has one, a second one is invalid,
+    //   and only add SK's when the presentId feature is enabled.
+    if (pNativePresentId == nullptr && SK_VK_GetDeviceState (SK_Reflex_VkDevice).present_id)
+    {
+         present_id.pNext = present_info.pNext;
+      present_info.pNext  = &present_id;
+    }
 
     if (id == 0) {
       SK_VK_SetLatencyMarker (marker, VK_LATENCY_MARKER_SIMULATION_START_NV);
@@ -1250,7 +1777,13 @@ SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
   }
 
   auto ret =
-    vkQueuePresentKHR_Original (queue, pPresentInfo);
+    vkQueuePresentKHR_Original (queue, &present_info);
+
+  chain_patch.restore ();
+
+  // The next present gets a new id, whether or not this one succeeded
+  if (pNativePresentId == nullptr)
+    WriteULong64Release (&SK_VK_LastPresentId, id);
 
   if (bUseOldReflex)
     return ret;
@@ -1260,8 +1793,9 @@ SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
     SK_VK_SetLatencyMarker (marker, VK_LATENCY_MARKER_PRESENT_END_NV);
   }
 
-  if (VK_SUCCESS == ret && vkLatencySleepNV_Original != nullptr &&
-                           vkWaitSemaphores_SK       != nullptr && SK_Reflex_VkSemaphore != 0)
+  if (VK_SUCCESS == ret && vkLatencySleepNV_Original     != nullptr &&
+                           vkWaitSemaphores_SK           != nullptr &&
+                           vkGetSemaphoreCounterValue_SK != nullptr && SK_Reflex_VkSemaphore != 0)
   {
     if (SK_VK_HasLowLatency2)
     {
@@ -1313,41 +1847,354 @@ SK_VK_QueuePresentKHR (VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
   return ret;
 }
 
+static VKAPI_ATTR VkBool32 VKAPI_CALL
+SK_VK_DebugUtilsMessengerCallback (
+        VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
+        VkDebugUtilsMessageTypeFlagsEXT        messageTypes,
+  const VkDebugUtilsMessengerCallbackDataEXT*  pCallbackData,
+        void*                                  pUserData )
+{
+  std::ignore = pUserData;
+
+  if (pCallbackData == nullptr)
+    return VK_FALSE;
+
+  const wchar_t* wszSeverity =
+    (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)   ? L"Error"   :
+    (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) ? L"Warning" :
+    (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT)    ? L"Info"    :
+    (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT) ? L"Verbose" :
+                                                                          L"Unknown";
+
+  wchar_t wszType [64] = { };
+
+  if (messageTypes & VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT)                wcscat (wszType, L"General|");
+  if (messageTypes & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT)             wcscat (wszType, L"Validation|");
+  if (messageTypes & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT)            wcscat (wszType, L"Performance|");
+  if (messageTypes & VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT) wcscat (wszType, L"DeviceAddress|");
+
+  if (size_t len = wcslen (wszType); len > 0)
+    wszType [len - 1] = L'\0';
+
+  SK_LOGs0 ( L"VkDebugMsg",
+             L"[%ws] [%ws] (%hs : %d) %hs",
+               wszSeverity, wszType,
+               pCallbackData->pMessageIdName != nullptr ?
+               pCallbackData->pMessageIdName            : "",
+               pCallbackData->messageIdNumber,
+               pCallbackData->pMessage       != nullptr ?
+               pCallbackData->pMessage                  : "" );
+
+  // Never abort the call that triggered the message
+  return VK_FALSE;
+}
+
+static VkDebugUtilsMessengerCreateInfoEXT
+SK_VK_GetDebugMessengerCreateInfo (void)
+{
+  VkDebugUtilsMessengerCreateInfoEXT ci = { };
+
+  ci.sType           = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+  ci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT    |
+                       VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+  ci.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT     |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT  |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+  ci.pfnUserCallback = SK_VK_DebugUtilsMessengerCallback;
+
+  return ci;
+}
+
+static void
+SK_VK_InstallDebugMessenger (VkInstance instance, const VkAllocationCallbacks* pAllocator)
+{
+  if (instance == VK_NULL_HANDLE || vkGetInstanceProcAddr_SK == nullptr)
+    return;
+
+  auto vkCreateDebugUtilsMessengerEXT_SK =
+    (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr_SK (
+                      instance, "vkCreateDebugUtilsMessengerEXT" );
+
+  if (vkCreateDebugUtilsMessengerEXT_SK == nullptr)
+  {
+    SK_LOGi0 (L"vkCreateDebugUtilsMessengerEXT unavailable; no Vulkan debug output.");
+    return;
+  }
+
+  const VkDebugUtilsMessengerCreateInfoEXT ci =
+    SK_VK_GetDebugMessengerCreateInfo ();
+
+  // Intentionally never destroyed (test code); one messenger per instance.
+  VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+  VkResult                 result    =
+    vkCreateDebugUtilsMessengerEXT_SK (instance, &ci, pAllocator, &messenger);
+
+  SK_LOGi0 ( L"vkCreateDebugUtilsMessengerEXT (...) on VkInstance %p: %d",
+               instance, result );
+}
+
+static constexpr const char* SK_VK_ValidationLayerName =
+  "VK_LAYER_KHRONOS_validation";
+
+static bool
+SK_VK_IsInstanceLayerAvailable (const char* szLayerName)
+{
+  if (vkGetInstanceProcAddr_SK == nullptr)
+    return false;
+
+  auto vkEnumerateInstanceLayerProperties_SK =
+    (PFN_vkEnumerateInstanceLayerProperties)vkGetInstanceProcAddr_SK (
+                      nullptr, "vkEnumerateInstanceLayerProperties" );
+
+  if (vkEnumerateInstanceLayerProperties_SK == nullptr)
+    return false;
+
+  uint32_t                           count = 0;
+  std::vector <VkLayerProperties>    props;
+
+  if (vkEnumerateInstanceLayerProperties_SK (&count, nullptr) != VK_SUCCESS)
+    return false;
+
+  props.resize (count);
+
+  if (vkEnumerateInstanceLayerProperties_SK (&count, props.data ()) != VK_SUCCESS)
+    return false;
+
+  props.resize (count);
+
+  return
+    std::any_of (props.cbegin (), props.cend (),
+      [&](const VkLayerProperties& prop)
+      { return strcmp (prop.layerName, szLayerName) == 0; });
+}
+
+// Configures VK_LAYER_KHRONOS_validation through VK_EXT_layer_settings (chained
+//   into VkInstanceCreateInfo::pNext). Setting storage is static because it must
+//   outlive the call to vkCreateInstance.
+static VkLayerSettingsCreateInfoEXT
+SK_VK_GetValidationLayerSettings (void)
+{
+  static const char*    report_flags [] = { "info", "warn", "perf", "error" };
+  static const VkBool32 vk_true         = VK_TRUE;
+  static const VkBool32 vk_false        = VK_FALSE;
+
+  static const VkLayerSettingEXT settings [] = {
+    // Report every message category (default is only "error, warn")
+    { SK_VK_ValidationLayerName, "report_flags",
+        VK_LAYER_SETTING_TYPE_STRING_EXT,
+          static_cast <uint32_t> (std::size (report_flags)), report_flags },
+
+    // Do not suppress repeated messages after duplicate_message_limit
+    //{ SK_VK_ValidationLayerName, "enable_message_limit",
+    //    VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &vk_false },
+
+    { SK_VK_ValidationLayerName, "validate_best_practices",
+        VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &vk_true },
+
+    { SK_VK_ValidationLayerName, "validate_best_practices_nvidia",
+        VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &vk_true },
+  };
+
+  VkLayerSettingsCreateInfoEXT ci = { };
+
+  ci.sType        = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT;
+  ci.settingCount = static_cast <uint32_t> (std::size (settings));
+  ci.pSettings    = settings;
+
+  return ci;
+}
+
 VkResult
 SK_VK_CreateInstance (
   const VkInstanceCreateInfo*  pCreateInfo,
   const VkAllocationCallbacks* pAllocator,
   VkInstance*                  pInstance )
 {
-  if (sk::NVAPI::nv_hardware && !SK_IsCurrentGame (SK_GAME_ID::DOOMTheDarkAges))
+  SK_LOG_FIRST_CALL
+
+  auto _HasName = [](const std::vector <const char*>& names, const char* name)
   {
-    if (config.apis.NvAPI.vulkan_bridge == -1)
+    return std::any_of (names.cbegin (), names.cend (),
+      [&](const char* n) { return n != nullptr && strcmp (n, name) == 0; });
+  };
+
+  // SK disallows Fullscreen Exclusive with VK_EXT_full_screen_exclusive, which
+  //   needs these instance extensions; add the ones the game did not enable.
+  std::vector <const char*> extns;
+  std::vector <const char*> layers;
+  bool                      can_fse        = false;
+  bool                      debug_utils    = false;
+  bool                      validation     = false;
+  bool                      layer_settings = false;
+
+  if (pCreateInfo != nullptr)
+  {
+    extns.assign (
+      pCreateInfo->ppEnabledExtensionNames,
+      pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount
+    );
+
+    layers.assign (
+      pCreateInfo->ppEnabledLayerNames,
+      pCreateInfo->ppEnabledLayerNames + pCreateInfo->enabledLayerCount
+    );
+
+    auto vkEnumerateInstanceExtensionProperties_SK =
+      vkGetInstanceProcAddr_SK == nullptr ? nullptr :
+      (PFN_vkEnumerateInstanceExtensionProperties)vkGetInstanceProcAddr_SK (
+                        nullptr, "vkEnumerateInstanceExtensionProperties" );
+
+    // pLayerName == nullptr: extensions from the implementation and implicit layers
+    auto _EnumerateExtensions = [&](const char* pLayerName)
     {
-      const auto ret =
-        SK_MessageBox (
-          L"Enable Special K VulkanBridge?\r\n\r\n\t(Required for some Vulkan games)",
-          L"Game is Using Native Vulkan", MB_YESNOCANCEL | MB_ICONQUESTION
-        );
+      std::vector <VkExtensionProperties> props;
+      uint32_t                            count = 0;
 
-      if (ret == IDYES)
+      if ( vkEnumerateInstanceExtensionProperties_SK != nullptr &&
+           vkEnumerateInstanceExtensionProperties_SK (pLayerName, &count, nullptr) == VK_SUCCESS )
       {
-        config.apis.NvAPI.vulkan_bridge = 1;
-        SK_NvAPI_EnableVulkanBridge  (TRUE);
-        SK_RestartGame               (    );
+        props.resize (count);
+
+        if (vkEnumerateInstanceExtensionProperties_SK (pLayerName, &count, props.data ()) == VK_SUCCESS)
+          props.resize (count);
+        else
+          props.clear ();
       }
 
-      else if (ret == IDNO)
+      return props;
+    };
+
+    std::vector <VkExtensionProperties> supported_props =
+      _EnumerateExtensions (nullptr);
+    std::vector <const char*>           supported;
+
+    for ( const auto& prop : supported_props )
+      supported.push_back (prop.extensionName);
+
+    auto _EnableExtension = [&](const char* name) -> bool
+    {
+      if (_HasName (extns, name))
+        return true;
+
+      if (! _HasName (supported, name))
+        return false;
+
+      extns.push_back (name);
+      return true;
+    };
+
+    const uint32_t api_version =
+      pCreateInfo->pApplicationInfo != nullptr ?
+      pCreateInfo->pApplicationInfo->apiVersion : VK_API_VERSION_1_0;
+
+    can_fse =
+      _HasName (extns, VK_KHR_SURFACE_EXTENSION_NAME) &&
+      ( VK_API_VERSION_MAJOR (api_version) > 1 || VK_API_VERSION_MINOR (api_version) >= 1 ||
+        _EnableExtension (VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) ) &&
+        _EnableExtension (VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+
+    if (config.render.vk.debug.enable)
+    {
+      debug_utils =
+        _EnableExtension (VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+
+      if (! debug_utils)
+        SK_LOGi0 (L"VK_EXT_debug_utils is not supported; no Vulkan debug output.");
+
+      validation =
+        _HasName (layers, SK_VK_ValidationLayerName) ||
+        SK_VK_IsInstanceLayerAvailable (SK_VK_ValidationLayerName);
+
+      if (validation)
       {
-        config.apis.NvAPI.vulkan_bridge = 0;
-        SK_RestartGame               (    );
+        if (! _HasName (layers, SK_VK_ValidationLayerName))
+          layers.push_back (SK_VK_ValidationLayerName);
+
+        // VK_EXT_layer_settings is implemented by the validation layer itself,
+        //   so it is listed among the layer's extensions, not the loader's.
+        std::vector <VkExtensionProperties> layer_props =
+          _EnumerateExtensions (SK_VK_ValidationLayerName);
+
+        layer_settings =
+          std::any_of (layer_props.cbegin (), layer_props.cend (),
+            [](const VkExtensionProperties& prop)
+            { return strcmp (prop.extensionName, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME) == 0; });
+
+        if (layer_settings && ! _HasName (extns, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME))
+          extns.push_back (VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+
+        SK_LOGi0 ( L"Enabling %hs (VK_EXT_layer_settings: %ws)",
+                     SK_VK_ValidationLayerName,
+                     layer_settings ? L"supported" : L"unsupported, using layer defaults" );
       }
+
+      else
+        SK_LOGi0 (L"%hs is not installed; no Vulkan validation.", SK_VK_ValidationLayerName);
     }
   }
 
-  SK_LOG_FIRST_CALL
+  VkResult result = VK_ERROR_INITIALIZATION_FAILED;
 
-  auto result =
-    vkCreateInstance_Original (pCreateInfo, pAllocator, pInstance);
+  // Chained into pNext so that messages emitted during vkCreateInstance and
+  //   vkDestroyInstance are also captured.
+  VkDebugUtilsMessengerCreateInfoEXT debug_ci =
+    SK_VK_GetDebugMessengerCreateInfo ();
+  VkLayerSettingsCreateInfoEXT       settings_ci =
+    SK_VK_GetValidationLayerSettings  ();
+
+  const bool modified =
+    pCreateInfo != nullptr &&
+    ( extns.size  () != pCreateInfo->enabledExtensionCount ||
+      layers.size () != pCreateInfo->enabledLayerCount     || debug_utils );
+
+  if (modified)
+  {
+    VkInstanceCreateInfo _CreateInfo = *pCreateInfo;
+
+    _CreateInfo.ppEnabledExtensionNames =                         extns.data  ();
+    _CreateInfo.enabledExtensionCount   = static_cast <uint32_t> (extns.size  ());
+    _CreateInfo.ppEnabledLayerNames     =                         layers.data ();
+    _CreateInfo.enabledLayerCount       = static_cast <uint32_t> (layers.size ());
+
+    if (layer_settings)
+    {
+      settings_ci.pNext = _CreateInfo.pNext;
+      _CreateInfo.pNext = &settings_ci;
+    }
+
+    if (debug_utils)
+    {
+      debug_ci.pNext    = _CreateInfo.pNext;
+      _CreateInfo.pNext = &debug_ci;
+    }
+
+    result =
+      vkCreateInstance_Original (&_CreateInfo, pAllocator, pInstance);
+
+    if (VK_SUCCESS != result)
+    {
+      SK_LOGi0 (
+        L"vkCreateInstance (...) failed with SK's layers/extensions (%d), "
+        L"retrying with the game's create info...", result );
+
+      can_fse     = false;
+      debug_utils = false;
+    }
+  }
+
+  if (VK_SUCCESS != result)
+  {
+    result =
+      vkCreateInstance_Original (pCreateInfo, pAllocator, pInstance);
+  }
+
+  if (VK_SUCCESS == result)
+    SK_VK_InstanceSupportsFSE = can_fse;
+
+  if (VK_SUCCESS == result && debug_utils && pInstance != nullptr)
+    SK_VK_InstallDebugMessenger (*pInstance, pAllocator);
 
   if (VK_SUCCESS == result && pInstance != nullptr)
   {
@@ -1749,7 +2596,9 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
     }
 
     // Opt-in to Auto-Low Latency the first time this is seen
-    if (capable && active && config.render.framerate.present_interval != 0)
+    //   (Not before the refresh rate is known, or after the window is gone and the primary display is assumed)
+    if (capable && active && config.render.framerate.present_interval != 0 &&
+          display.signal.timing.vsync_freq.Denominator != 0 && IsWindow (game_window.hWnd))
     {
       bool bRefreshRateChanged = false;
       bool bDisplayChanged     = false;
@@ -1787,12 +2636,13 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
              (config.render.framerate.last_refresh_rate *
               config.render.framerate.last_refresh_rate) / 3600.0 );
 
-          if ( ( config.render.framerate.target_fps <=  config.render.framerate.last_refresh_rate + 0.1f && 
-                 config.render.framerate.target_fps >=  config.render.framerate.last_refresh_rate - 0.1f )
-            || ( config.render.framerate.target_fps <= dVRROptimalFPS + 0.1f &&
-                 config.render.framerate.target_fps >= dVRROptimalFPS - 0.1f ) 
-            || ( config.render.framerate.target_fps <= dVRROptimalFPS - 0.01 * dVRROptimalFPS + 0.1f &&
-                 config.render.framerate.target_fps >= dVRROptimalFPS - 0.01 * dVRROptimalFPS - 0.1f ) )
+          // Snap framerate limits close to screen refres to exactly screen refresh, or those at VRR max or higher.
+          //   (Older versions set AutoVRR limits to 0.5% or 1% below VRR max)
+          if ( ( config.render.framerate.target_fps <=  config.render.framerate.last_refresh_rate + 0.5f && 
+                 config.render.framerate.target_fps >=  config.render.framerate.last_refresh_rate - 0.5f ) 
+            || ( config.render.framerate.target_fps >= dVRROptimalFPS - 0.1 )
+            || ( fabs (config.render.framerate.target_fps - dVRROptimalFPS * 0.995) < 0.1 )
+            || ( fabs (config.render.framerate.target_fps - dVRROptimalFPS * 0.990) < 0.1 ) )
           {
             // Re-apply AutoVRR
             if ( config.render.framerate.auto_low_latency.triggered ||
@@ -1801,10 +2651,11 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
               config.render.framerate.auto_low_latency.triggered = false;
               config.render.framerate.auto_low_latency.waiting   = true;
             }
+
+            // Only clear limits that are about to be recalculated, any other limit is the user's own
+            __target_fps = 0.0f;
           }
         }
-
-        __target_fps = 0.0f;
       }
 
       if (config.render.framerate.auto_low_latency.waiting)
@@ -1847,13 +2698,10 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
       double dVRROptimalFPS =
         (dRefreshRate - (dRefreshRate * dRefreshRate) / (3600.0));
 
-      dVRROptimalFPS =
-        dVRROptimalFPS - 0.005 * dVRROptimalFPS - 0.0015f;
-
       if (config.render.framerate.auto_low_latency.waiting)
       {
         if (__target_fps == 0.0f ||
-            __target_fps > dVRROptimalFPS)
+            __target_fps > dVRROptimalFPS + 0.05)
         {
           SK_ImGui_CreateNotification (
             "Framerate.AutoVRR", SK_ImGui_Toast::Info,
@@ -1882,7 +2730,7 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
       //   user, rather than doing anything automatically...
 #if 1
       // Trigger AutoVRR because framerate limit is too high
-      if (__target_fps > dVRROptimalFPS)
+      if (__target_fps > dVRROptimalFPS + 0.05)
       {
         SK_RunOnce ({
           config.render.framerate.auto_low_latency.waiting = true;
@@ -3822,8 +4670,77 @@ DXGIColorSpaceToStr (DXGI_COLOR_SPACE_TYPE space) noexcept;
 #define HFSC_IEEE_OUI                  0xc45dd8
 #define FSR_IEEE_OUI                       0x1a
 
-//\x1A\x00\x00\x01\x01
-//0x1A00000101
+#pragma pack (push, 1)
+typedef struct HF_VSDB
+{
+  // Byte 0: CTA-861 data block header
+  uint8_t length                 : 5; // Bytes following this one
+  uint8_t tag                    : 3; // 3 = Vendor-Specific Data Block
+
+  // Bytes 1-3: HDMI Forum OUI C4-5D-D8, stored LSB first
+  uint8_t oui [3];                    // { 0xD8, 0x5D, 0xC4 }
+
+  // Byte 4
+  uint8_t version;                    // 1
+
+  // Byte 5
+  uint8_t max_tmds_char_rate;         // x 5 MHz; 0 = max is <= 340 MHz
+
+  // Byte 6
+  uint8_t osd_disparity_3d       : 1;
+  uint8_t dual_view_3d           : 1;
+  uint8_t independent_view_3d    : 1;
+  uint8_t lte_340mcsc_scramble   : 1; // Scrambling at <= 340 Mcsc
+  uint8_t ccbpci                 : 1; // Color Content Bits Per Component Indication
+  uint8_t cable_status           : 1;
+  uint8_t rr_capable             : 1; // SCDC Read Request
+  uint8_t scdc_present           : 1;
+
+  // Byte 7
+  uint8_t dc_30bit_420           : 1; // 10 bpc 4:2:0
+  uint8_t dc_36bit_420           : 1; // 12 bpc 4:2:0
+  uint8_t dc_48bit_420           : 1; // 16 bpc 4:2:0
+  uint8_t uhd_vic                : 1;
+  uint8_t max_frl_rate           : 4; // See HF_FRL_RATE
+
+  // ---- Optional from here on: check length ----
+
+  // Byte 8 (length >= 8)
+  uint8_t fapa_start_location    : 1;
+  uint8_t allm                   : 1; // Auto Low Latency Mode
+  uint8_t fva                    : 1; // Fast VActive (Quick Frame Transport)
+  uint8_t neg_mvrr               : 1; // Negative Mvrr values
+  uint8_t cinema_vrr             : 1; // Deprecated
+  uint8_t m_delta                : 1;
+  uint8_t qms                    : 1; // Quick Media Switching
+  uint8_t fapa_end_extended      : 1;
+
+  // Byte 9 (length >= 10 for the complete VRR range)
+  uint8_t vrr_min                : 6; // Hz; 0 = no VRR
+  uint8_t vrr_max_hi             : 2; // Bits 9:8 of VRRmax
+
+  // Byte 10
+  uint8_t vrr_max_lo;                 // Bits 7:0 of VRRmax
+
+  // Byte 11 (length >= 13 for the complete DSC info)
+  uint8_t dsc_10bpc              : 1;
+  uint8_t dsc_12bpc              : 1;
+  uint8_t dsc_16bpc              : 1;
+  uint8_t dsc_all_bpp            : 1;
+  uint8_t qms_tfr_min            : 1;
+  uint8_t qms_tfr_max            : 1;
+  uint8_t dsc_native_420         : 1;
+  uint8_t dsc_1p2                : 1; // VESA DSC 1.2a supported
+
+  // Byte 12
+  uint8_t dsc_max_slices         : 4; // Encoded, not a literal count
+  uint8_t dsc_max_frl_rate       : 4; // See HF_FRL_RATE
+
+  // Byte 13
+  uint8_t dsc_total_chunk_kbytes : 6; // Bytes = 1024 * (1 + value)
+  uint8_t reserved               : 2;
+} HF_VSDB;
+#pragma pack (pop)
 
 inline uint8_t blockType_MonitorDescriptor (uint8_t* block) noexcept
 {
@@ -3978,13 +4895,17 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
                 // HDMI Forum Sink Capabilities (the normal one)
                 if (block [i + 1] == HFSC_DATA_BLOCK)
                 {
-                  auto vrr_range =
-                    SK_EDID_GetMonitorVRRRange (&block [i]);
-
-                  if (vrr_range.first != vrr_range.second)
+                  if (size >= 10) // VRR Range is optional; stored in bytes 9 and 10.
                   {
-                    return
-                      { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                    auto vrr_range =
+                      SK_EDID_GetMonitorVRRRange (&block [i + HFSC_HEADER_SIZE]);
+
+                    if (vrr_range.first != vrr_range.second &&
+                        vrr_range.first != 0) // If min VRR Range is 0, VRR is Unsupported
+                    {
+                      return
+                        { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                    }
                   }
                 }
               } break;
@@ -4002,13 +4923,17 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
                   // HDMI Forum Sink Capabilities (as part of VSDB)
                   case HFSC_IEEE_OUI:
                   {
-                    auto vrr_range =
-                      SK_EDID_GetMonitorVRRRange (&block [i + HFSC_HEADER_SIZE], oui);
-
-                    if (vrr_range.first != vrr_range.second)
+                    if (size >= 10) // VRR Range is optional; stored in bytes 9 and 10.
                     {
-                      return
-                        { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                      auto vrr_range =
+                        SK_EDID_GetMonitorVRRRange (&block [i + HFSC_HEADER_SIZE], oui);
+
+                      if (vrr_range.first != vrr_range.second &&
+                          vrr_range.first != 0) // If min VRR Range is 0, VRR is Unsupported
+                      {
+                        return
+                          { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                      }
                     }
                   } break;
                   case FSR_IEEE_OUI:
@@ -4075,6 +5000,7 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
 
       case DISPLAY_DESCRIPTOR_RANGE_LIMITS:
       {
+#if 0
         uint16_t range_min = 0,
                  range_max = 0;
 
@@ -4090,6 +5016,7 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
           return
             { range_min, range_max, "Variable Refresh" };
         }
+#endif
 
         block += DISPLAY_DESCRIPTOR_DATA_SIZE;
       } break;
@@ -4144,16 +5071,6 @@ SK_RenderBackend_V2::decodeEDIDForName (uint8_t *edid, size_t length) const
 
   uint8_t *end =
     &edid [length - 1];
-
-#if 0
-  int byte_idx = 0;
-
-  while (block < end)
-  {
-    dll_log->Log (L"Byte %lu : %u", byte_idx++, (uint32_t) (*block));
-    ++block;
-  }
-#endif
 
   while (block < end)
   {
@@ -4423,7 +5340,8 @@ SK_RBkEnd_UpdateMonitorName ( SK_RenderBackend_V2::output_s& display,
           auto vrr_caps =
             rb.decodeEDIDForVRRCaps (EDID_Data.get (), sizeofEDID);
 
-          if (vrr_caps.min_refresh != vrr_caps.max_refresh)
+          if (vrr_caps.min_refresh != vrr_caps.max_refresh &&
+              vrr_caps.min_refresh != 0)
           {
             display.vrr.min_refresh = vrr_caps.min_refresh;
             display.vrr.max_refresh = vrr_caps.max_refresh;
@@ -4530,7 +5448,8 @@ SK_RBkEnd_UpdateMonitorName ( SK_RenderBackend_V2::output_s& display,
               auto vrr_caps =
                 rb.decodeEDIDForVRRCaps (EDID_Data.get (), sizeofEDID);
 
-              if (vrr_caps.min_refresh != vrr_caps.max_refresh)
+              if (vrr_caps.min_refresh != vrr_caps.max_refresh &&
+                  vrr_caps.min_refresh != 0)
               {
                 display.vrr.min_refresh = vrr_caps.min_refresh;
                 display.vrr.max_refresh = vrr_caps.max_refresh;
@@ -5323,7 +6242,8 @@ SK_RenderBackend_V2::updateOutputTopology (void)
 
             display.nvapi.monitor_caps = monitor_caps;
             display.nvapi.vrr_enabled  = vrr_info.bIsVRREnabled;
-            display.nvapi.true_gsync   = monitor_caps.data.caps.isTrueGsync ? 1 : 0;
+            display.nvapi.true_gsync   = monitor_caps.data.caps.supportVRR &&
+                                         monitor_caps.data.caps.isTrueGsync ? 1 : 0;
           }
         }
 

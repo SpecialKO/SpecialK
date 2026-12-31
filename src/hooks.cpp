@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -192,7 +190,7 @@ SK_Hook_PredictTarget (       sk_hook_cache_record_s &cache,
       ini->get_section (wszSectionName);
 
     std::wstring wide_symbol (
-      SK_UTF8ToWideChar (cache.target.symbol_name)
+      SK_ANSIToWideChar (cache.target.symbol_name)
     );
 
     if (hook_cfg.contains_key (wide_symbol.c_str ()))
@@ -231,7 +229,7 @@ SK_Hook_RemoveTarget (       sk_hook_cache_record_s &cache,
     iSK_INISection& hook_cfg =
       ini->get_section (wszSectionName);
 
-    hook_cfg.remove_key (SK_UTF8ToWideChar (cache.target.symbol_name).c_str ());
+    hook_cfg.remove_key (SK_ANSIToWideChar (cache.target.symbol_name).c_str ());
 
   // The INI parser can take as many as 1-2 ms to complete this operation,
   //    so don't bother immediately flushing.
@@ -298,7 +296,7 @@ SK_Hook_CacheTarget (       sk_hook_cache_record_s &cache,
     //  SK_MakePrettyAddress (cache.target.target_addr).c_str (),
     //                        cache.hits ),
     //           L"Hook Cache" );
-    std::wstring wide_symbol (SK_UTF8ToWideChar (szSymbol));
+    std::wstring wide_symbol (SK_ANSIToWideChar (szSymbol));
     std::wstring serialized  (cache.target.serialize_ini ());
 
     if (cache.active && wszSectionName)
@@ -374,6 +372,29 @@ SKX_IsHotPatchableAddr (LPVOID addr)
   return disasm.len > 2 && (disasm.flags & ( F_ERROR | F_IMM16 | F_IMM8 )) == 0;
 }
 
+// Addresses in the DLL's shared data segment come from a different process,
+//   where the target DLL may have been loaded at a different base address.
+//
+//  * The address is only valid if it is still the same offset into the same DLL.
+static bool
+SK_Hook_IsGlobalTargetValid (const sk_hook_target_s& global_target)
+{
+  if (SK_GetModuleFromAddr (global_target.addr) == nullptr)
+    return false;
+
+  sk_hook_cache_record_s
+    resolved             = { };
+    resolved.target.addr = global_target.addr;
+
+  SK_Hook_ResolveTarget (resolved);
+
+  return
+    resolved.target.offset     == global_target.offset     &&
+    resolved.target.image_size == global_target.image_size &&
+    0 == _wcsicmp ( resolved.target.module_path,
+                      global_target.module_path );
+}
+
 
 sk_hook_cache_enablement_s
 SK_Hook_PreCacheModule ( const wchar_t             *wszModuleName,
@@ -413,6 +434,22 @@ SK_Hook_PreCacheModule ( const wchar_t             *wszModuleName,
 
         if (SK_Modules->LoadLibraryLL (it->target.module_path))
         {
+          if (! SK_Hook_IsGlobalTargetValid ((*it_global)->target))
+          {
+            SK_LOG0 ( ( L"Discarding global address for '%50hs' :: '%72s'"
+                        L" { Expected '%s' + %Ixh }",
+                                    it->target.symbol_name,
+              SK_MakePrettyAddress (    target_addr).c_str (),
+                 SK_ConcealUserDir (
+                      std::wstring ((*it_global)->target.module_path).data ()),
+                                    (*it_global)->target.offset ),
+                        L"Hook Cache" );
+
+            ++it_global;
+
+            continue;
+          }
+
           // If hot-patched, then don't bother
           if (! SKX_IsHotPatchableAddr (target_addr))
           {
@@ -786,7 +823,29 @@ SK_ValidateVFTableAddress ( const wchar_t *wszHookName,
 { 
   HMODULE hModVFTable = SK_GetModuleFromAddr (pVFTable);
   HMODULE hModVFAddr  = SK_GetModuleFromAddr (pVFAddr);
-  
+
+  const HMODULE hModAppHelp =
+    SK_GetModuleHandle (L"apphelp.dll");
+
+  if (hModAppHelp != nullptr)
+  {
+    // Windows compatibility shims replace individual VFTable entries, and may not do
+    //   so for every instance; hooks on a shim could miss calls from other instances.
+    if (hModVFAddr == hModAppHelp)
+    {
+      SK_LOGi0 (
+        L"VFTable Entry for '%ws' is a Windows compatibility shim (apphelp.dll); "
+        L"calls that bypass the shim will not be hooked!", wszHookName
+      );
+
+      return false;
+    }
+
+    // Only the table's first entry is shimmed, this one is the normal function.
+    if (hModVFTable == hModAppHelp)
+      return true;
+  }
+
   if (hModVFTable != hModVFAddr)
   {
     SK_LOGi0 (
@@ -800,6 +859,123 @@ SK_ValidateVFTableAddress ( const wchar_t *wszHookName,
   }
 
   return true;
+}
+
+// Looks up the function a VFTable entry had before anything patched it.
+//
+//   The original pointer is read from the DLL that owns the VFTable (on disk),
+//     and rebased to wherever that DLL is currently loaded.
+//
+//  * Returns nullptr if the original function cannot be determined.
+void*
+__stdcall
+SK_GetOriginalVFTableEntry ( void  **ppVFTable,
+                             DWORD   dwIndex )
+{
+  HMODULE hModVFTable =
+    SK_GetModuleFromAddr (ppVFTable);
+
+  // VFTable was dynamically allocated
+  if (hModVFTable == nullptr)
+    return nullptr;
+
+  const auto* pBase =
+    reinterpret_cast <const uint8_t *> (hModVFTable);
+
+  const auto* pLoadedNt =
+    reinterpret_cast <const IMAGE_NT_HEADERS *> (
+      pBase + reinterpret_cast <const IMAGE_DOS_HEADER *> (pBase)->e_lfanew
+    );
+
+  SK_AutoHandle hFile (
+    CreateFileW ( SK_GetModuleFullName (hModVFTable).c_str (),
+                    GENERIC_READ,  FILE_SHARE_READ | FILE_SHARE_DELETE,
+                      nullptr,     OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL, nullptr )
+  );
+
+  if (! hFile.isValid ())
+    return nullptr;
+
+  auto _ReadAt = [&](LONGLONG offset, void* pDest, DWORD dwSize) -> bool
+  {
+    LARGE_INTEGER liOffset = { };
+                  liOffset.QuadPart = offset;
+    DWORD         dwRead   = 0;
+
+    return
+      SetFilePointerEx (hFile.m_h, liOffset, nullptr, FILE_BEGIN) &&
+      ReadFile         (hFile.m_h, pDest, dwSize, &dwRead, nullptr) &&
+                                          dwSize == dwRead;
+  };
+
+  IMAGE_DOS_HEADER dos = { };
+  IMAGE_NT_HEADERS nt  = { };
+
+  if (! (_ReadAt (0,            &dos, sizeof (dos)) && dos.e_magic  == IMAGE_DOS_SIGNATURE &&
+         _ReadAt (dos.e_lfanew, &nt,  sizeof (nt))  && nt.Signature == IMAGE_NT_SIGNATURE))
+    return nullptr;
+
+  // The file may have been replaced (i.e. Windows Update) since it was loaded
+  if ( nt.OptionalHeader.Magic       != pLoadedNt->OptionalHeader.Magic       ||
+       nt.OptionalHeader.SizeOfImage != pLoadedNt->OptionalHeader.SizeOfImage ||
+       nt.OptionalHeader.CheckSum    != pLoadedNt->OptionalHeader.CheckSum    ||
+       nt.FileHeader.TimeDateStamp   != pLoadedNt->FileHeader.TimeDateStamp )
+    return nullptr;
+
+  std::vector <IMAGE_SECTION_HEADER>
+    sections (nt.FileHeader.NumberOfSections);
+
+  if ( sections.empty () ||
+       (! _ReadAt ( static_cast <LONGLONG> (dos.e_lfanew) +
+                      FIELD_OFFSET (IMAGE_NT_HEADERS, OptionalHeader) +
+                                 nt.FileHeader.SizeOfOptionalHeader,
+                      sections.data (),
+                        static_cast <DWORD> (sections.size () *
+                                             sizeof (IMAGE_SECTION_HEADER)) )) )
+    return nullptr;
+
+  const uintptr_t entry_rva =
+    reinterpret_cast <uintptr_t> (&ppVFTable [dwIndex]) -
+    reinterpret_cast <uintptr_t> (pBase);
+
+  uintptr_t func_va = 0;
+
+  for (const auto& section : sections)
+  {
+    if ( entry_rva                      >= section.VirtualAddress &&
+         entry_rva + sizeof (uintptr_t) <= static_cast <uintptr_t> (section.VirtualAddress) +
+                                                                    section.SizeOfRawData )
+    {
+      if (! _ReadAt ( static_cast <LONGLONG> (section.PointerToRawData) +
+                                 (entry_rva - section.VirtualAddress),
+                        &func_va, sizeof (func_va) ))
+        return nullptr;
+
+      break;
+    }
+  }
+
+  // Pointers in the file are relative to the DLL's preferred base address
+  if (func_va <= nt.OptionalHeader.ImageBase)
+    return nullptr;
+
+  const uintptr_t func_rva =
+    func_va - static_cast <uintptr_t> (nt.OptionalHeader.ImageBase);
+
+  for (const auto& section : sections)
+  {
+    if ( (section.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0 &&
+         func_rva >= section.VirtualAddress                     &&
+         func_rva <  static_cast <uintptr_t> (section.VirtualAddress) +
+                                              section.Misc.VirtualSize )
+    {
+      return
+        const_cast <uint8_t *> (pBase + func_rva);
+    }
+  }
+
+  return nullptr;
 }
 
 MH_STATUS
@@ -935,7 +1111,7 @@ SK_CreateDLLHook ( const wchar_t  *pwszModule, const char  *pszProcName,
     //
     //SK_ValidateHookAddress (
     //  pwszModule,
-    //    SK_UTF8ToWideChar (proc_name).c_str (),
+    //    SK_ANSIToWideChar (proc_name).c_str (),
     //      hModTest,
     //        pFuncAddr );
 
@@ -977,6 +1153,49 @@ SK_QueueDisableDLLHook ( const wchar_t *pwszModule,
 
   return
     MH_QueueDisableHook (pFuncAddr);
+}
+
+// If other software has hot-patched a function (short jump at its entry point,
+//   to a long jump written into the padding above it), returns the address of
+//     that long jump; otherwise returns nullptr.
+//
+//  * MinHook needs 5 bytes at the entry point, or 5 bytes of unused padding above
+//      it. A hot-patched function has neither, but its long jump can be hooked.
+static void*
+SK_Hook_FindHotPatchJump (void* pFuncAddr) noexcept
+{
+  __try
+  {
+    const auto* pEntry =
+      static_cast <const uint8_t *> (pFuncAddr);
+
+    // JMP rel8
+    if (pEntry == nullptr || pEntry [0] != 0xEB)
+      return nullptr;
+
+    const int offset =
+      2 + static_cast <int8_t> (pEntry [1]);
+
+    // Only consider jumps into the padding immediately above the function
+    if (offset > -5 || offset < -16)
+      return nullptr;
+
+    const uint8_t* pJump =
+      pEntry + offset;
+
+    const bool long_jump =
+      (pJump [0] == 0xE9) ||                                       // JMP rel32
+      (pJump [0] == 0xFF && pJump [1] == 0x25 && offset <= -6);    // JMP [mem]
+
+    if (long_jump)
+      return const_cast <uint8_t *> (pJump);
+  }
+
+  __except (EXCEPTION_EXECUTE_HANDLER)
+  {
+  }
+
+  return nullptr;
 }
 
 MH_STATUS
@@ -1050,6 +1269,37 @@ SK_CreateDLLHook2 ( const wchar_t  *pwszModule, const char  *pszProcName,
       MH_CreateHook ( pFuncAddr,
                         pDetour,
                           ppOriginal );
+
+    // Something else (e.g. DxWrapper) may have hot-patched this function already,
+    //   hook its long jump instead and that software's hook will run after ours.
+    if (status == MH_ERROR_UNSUPPORTED_FUNCTION)
+    {
+      if (void *pHotPatch  = SK_Hook_FindHotPatchJump (pFuncAddr);
+                pHotPatch != nullptr)
+      {
+        const MH_STATUS hotpatch_status =
+          MH_CreateHook ( pHotPatch,
+                            pDetour,
+                              ppOriginal );
+
+        if ( hotpatch_status == MH_OK ||
+             hotpatch_status == MH_ERROR_ALREADY_CREATED )
+        {
+          // The hook must be enabled / removed using this address
+          pFuncAddr = pHotPatch;
+          status    = hotpatch_status;
+
+          if (status == MH_OK)
+          {
+            SK_LOGi0 (
+              L"Function '%hs' in '%ws' was already hot-patched by other "
+              L"software; chaining hook at %p.", pszProcName, pwszModule,
+                                                 pHotPatch
+            );
+          }
+        }
+      }
+    }
   }
 
 
@@ -1134,7 +1384,7 @@ SK_CreateDLLHook2 ( const wchar_t  *pwszModule, const char  *pszProcName,
     //
     //SK_ValidateHookAddress (
     //  pwszModule,
-    //    SK_UTF8ToWideChar (proc_name).c_str (),
+    //    SK_ANSIToWideChar (proc_name).c_str (),
     //      hModTest,
     //        pFuncAddr );
 
@@ -1605,6 +1855,12 @@ SK_ApplyQueuedHooks (void)
   const DWORD dwStart =
     SK_timeGetTime ();
 
+  ULONG     ldrState  = LDR_LOCK_LOADER_LOCK_DISPOSITION_INVALID;
+  ULONG_PTR ldrCookie = 0x0;
+
+  if (ReadULongAcquire (&SK_MinHook_HooksEnqueued) > 0)
+    SK_NtLdr_LockLoaderLock (LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY, &ldrState, &ldrCookie);
+
   MH_STATUS status =
     MH_ApplyQueued ();
 
@@ -1615,6 +1871,9 @@ SK_ApplyQueuedHooks (void)
 
   const int lvl =
     SK_IsDebug () ? 0 : 1;
+
+  if (ldrState == LDR_LOCK_LOADER_LOCK_DISPOSITION_LOCK_ACQUIRED)
+    SK_NtLdr_UnlockLoaderLock (0x0, ldrCookie);
 
   SK_LOG ((L" >> %lu ms", SK_timeGetTime () - dwStart), lvl, L" Min Hook ");
 

@@ -100,8 +100,16 @@ NvAPI_SK_DRS_SetSetting (NvDRSSessionHandle hSession, NvDRSProfileHandle hProfil
 {
   if (NvAPI_DRS_SetSettingEx != nullptr)
   {
-    return
-      NvAPI_DRS_SetSettingEx (hSession, hProfile, pSetting, (uintptr_t)0, (uintptr_t)0);
+    // Unnecessary, but am not comfortable calling this function with the undocumented pointer arguments,
+    //   we will fallback to the original function if this fails for any reason.
+    __try {
+      return
+        NvAPI_DRS_SetSettingEx (hSession, hProfile, pSetting, (uintptr_t)0, (uintptr_t)0);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+      SK_LOGi0 (L"Structured Exception during NvAPI_DRS_SetSettingEx (...), "
+                L"falling back to NvAPI_DRS_SetSetting (...).");
+    }
   }
 
   return
@@ -114,9 +122,17 @@ NvAPI_SK_DRS_GetSetting (NvDRSSessionHandle hSession, NvDRSProfileHandle hProfil
 {
   if (NvAPI_DRS_GetSettingEx != nullptr)
   {
-    uint32_t x = 0;
-    return
-      NvAPI_DRS_GetSettingEx (hSession, hProfile, settingId, pSetting, (uintptr_t)&x);
+    // Unnecessary, but am not comfortable calling this function with the undocumented pointer arguments,
+    //   we will fallback to the original function if this fails for any reason.
+    __try {
+      uint32_t x = 0;
+      return
+        NvAPI_DRS_GetSettingEx (hSession, hProfile, settingId, pSetting, (uintptr_t)&x);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+      SK_LOGi0 (L"Structured Exception during NvAPI_DRS_GetSettingEx (...), "
+                L"falling back to NvAPI_DRS_GetSetting (...).");
+    }
   }
 
   return
@@ -129,8 +145,11 @@ NvAPI_SK_DRS_EnumAvailableSettingIds (NvU32 *pSettingIds, NvU32 *pMaxCount)
 {
   if (NvAPI_DRS_EnumAvailableSettingIdsEx != nullptr)
   {
-    return
-      NvAPI_DRS_EnumAvailableSettingIdsEx (pSettingIds, pMaxCount);
+    __try {
+      return
+        NvAPI_DRS_EnumAvailableSettingIdsEx (pSettingIds, pMaxCount);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -143,8 +162,11 @@ NvAPI_SK_DRS_EnumSettings (NvDRSSessionHandle hSession, NvDRSProfileHandle hProf
 {
   if (NvAPI_DRS_EnumSettingsEx != nullptr)
   {
-    return
-      NvAPI_DRS_EnumSettingsEx (hSession, hProfile, startIndex, settingsCount, pSetting);
+    __try {
+      return
+        NvAPI_DRS_EnumSettingsEx (hSession, hProfile, startIndex, settingsCount, pSetting);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -157,8 +179,11 @@ NvAPI_SK_DRS_EnumAvailableSettingValues (NvU32 settingId, NvU32 *pMaxNumValues, 
 {
   if (NvAPI_DRS_EnumAvailableSettingValuesEx != nullptr)
   {
-    return
-      NvAPI_DRS_EnumAvailableSettingValuesEx (settingId, pMaxNumValues, pSettingValues);
+    __try {
+      return
+        NvAPI_DRS_EnumAvailableSettingValuesEx (settingId, pMaxNumValues, pSettingValues);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -171,8 +196,11 @@ NvAPI_SK_DRS_GetSettingNameFromId (NvU32 settingId, NvAPI_UnicodeString* pSettin
 {
   if (NvAPI_DRS_GetSettingNameFromIdEx != nullptr)
   {
-    return
-      NvAPI_DRS_GetSettingNameFromIdEx (settingId, pSettingName);
+    __try {
+      return
+        NvAPI_DRS_GetSettingNameFromIdEx (settingId, pSettingName);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -185,8 +213,11 @@ NvAPI_SK_DRS_DeleteProfileSetting (NvDRSSessionHandle hSession, NvDRSProfileHand
 {
   if (NvAPI_DRS_DeleteProfileSettingEx != nullptr)
   {
-    return
-      NvAPI_DRS_DeleteProfileSettingEx (hSession, hProfile, settingId);
+    __try {
+      return
+        NvAPI_DRS_DeleteProfileSettingEx (hSession, hProfile, settingId);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -199,8 +230,11 @@ NvAPI_SK_DRS_RestoreProfileDefaultSetting (NvDRSSessionHandle hSession, NvDRSPro
 {
   if (NvAPI_DRS_RestoreProfileDefaultSettingEx != nullptr)
   {
-    return
-      NvAPI_DRS_RestoreProfileDefaultSettingEx (hSession, hProfile, settingId);
+    __try {
+      return
+        NvAPI_DRS_RestoreProfileDefaultSettingEx (hSession, hProfile, settingId);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -556,6 +590,23 @@ SK_NvAPI_GetDefaultDisplayId (void)
 #endif
 #define __SK_SUBSYSTEM__ L"  Nv API  "
 
+bool
+SK_NV_DisableVulkanOn12InteropIfNeeded (void)
+{
+  if (config.nvidia.bugs.need_dx11_vk_interop)
+  {
+    SK_RunOnce (
+      SK_LOGi0 (L"Disabling D3D12/Vulkan Interop in favor of D3D11/Vulkan Interop.")
+    );
+
+    config.compatibility.disable_dx12_vk_interop = true;
+
+    return true;
+  }
+
+  return false;
+}
+
 NvAPI_Status
 __cdecl
 NvAPI_Mosaic_GetDisplayViewportsByResolution_Override ( NvU32   displayId,
@@ -763,8 +814,8 @@ SK_NvAPI_CheckColorSupport_SDR (
     colorCheck.data.colorFormat  = (NvU8)formatTest;
     colorCheck.data.bpc          = bpcTest;
 
-  return
-    NvAPI_Disp_ColorControl_Original ( displayId, &colorCheck );
+  return NvAPI_Disp_ColorControl_Original != nullptr                 ?
+         NvAPI_Disp_ColorControl_Original ( displayId, &colorCheck ) : NVAPI_NO_IMPLEMENTATION;
 }
 
 NvAPI_Status
@@ -791,8 +842,8 @@ SK_NvAPI_CheckColorSupport_HDR (
     colorCheck.data.colorFormat  = (NvU8)formatTest;
     colorCheck.data.bpc          =       bpcTest;
 
-  return
-    NvAPI_Disp_ColorControl_Original ( displayId, &colorCheck );
+  return NvAPI_Disp_ColorControl_Original != nullptr                 ? 
+         NvAPI_Disp_ColorControl_Original ( displayId, &colorCheck ) : NVAPI_NO_IMPLEMENTATION;
 }
 
 
@@ -832,11 +883,10 @@ NvAPI_Disp_HdrColorControl_Override ( NvU32              displayId,
 
     if (SK_IsModuleLoaded (L"vulkan-1.dll"))
     {
-      SK_LOGi0 (L"Disabling D3D12/Vulkan Interop in favor of D3D11/Vulkan Interop.");
-
-      config.compatibility.disable_dx12_vk_interop = true;
-
-      return NVAPI_OK;
+      if (SK_NV_DisableVulkanOn12InteropIfNeeded ())
+      {
+        return NVAPI_OK;
+      }
     }
 
     return
@@ -1304,7 +1354,8 @@ NvAPI_Disp_HdrColorControl_Override ( NvU32              displayId,
     colorCheck.cmd     = NV_COLOR_CMD_GET_DEFAULT;
 
     // Fill-in default values if needed...
-    if ( NVAPI_OK == NvAPI_Disp_ColorControl_Original (displayId, &colorCheck) )
+    if ( nullptr  != NvAPI_Disp_ColorControl_Original &&
+         NVAPI_OK == NvAPI_Disp_ColorControl_Original (displayId, &colorCheck) )
     {
       NV_HDR_CAPABILITIES
           hdrCapabilities                                  = { };
@@ -1637,6 +1688,9 @@ SK_RenderBackend_V2::scan_out_s::
                                             NV_BPC          bpc_,
                                             NvU32           display_id )
 {
+  if (NvAPI_Disp_ColorControl_Original == nullptr)
+    return false;
+
   if (display_id == std::numeric_limits <NvU32>::max ())
       display_id = raw.display_id;
 
@@ -1734,6 +1788,9 @@ SK_RenderBackend_V2::scan_out_s::
                                             NV_BPC          bpc_,
                                             NvU32           display_id )
 {
+  if (NvAPI_Disp_ColorControl_Original == nullptr)
+    return false;
+
   if (display_id == std::numeric_limits <NvU32>::max ())
   {
     display_id =
@@ -2256,22 +2313,40 @@ SK_NvAPI_PreInitHDR (void)
   if (NvAPI_Disp_HdrColorControl_Original == nullptr)
   {
 #ifdef _WIN64
+    const wchar_t* nvapi_dll_name = L"nvapi64_impl.dll";
+
     HMODULE hLib =
-      SK_Modules->LoadLibraryLL (L"nvapi64.dll");
+      SK_Modules->LoadLibraryLL (nvapi_dll_name);
+
+    if (hLib == nullptr)
+    {
+      nvapi_dll_name = L"nvapi64.dll";
+      hLib =
+        SK_Modules->LoadLibraryLL (nvapi_dll_name);
+    }
 
     if (hLib)
     {
       GetModuleHandleEx (
-        GET_MODULE_HANDLE_EX_FLAG_PIN, L"nvapi64.dll", &hLib
+        GET_MODULE_HANDLE_EX_FLAG_PIN, nvapi_dll_name, &hLib
       );
 #else
+    const wchar_t* nvapi_dll_name = L"nvapi_impl.dll";
+
     HMODULE hLib =
-      SK_Modules->LoadLibraryLL (L"nvapi.dll");
+      SK_Modules->LoadLibraryLL (nvapi_dll_name);
+
+    if (hLib == nullptr)
+    {
+      nvapi_dll_name = L"nvapi.dll";
+      hLib =
+        SK_Modules->LoadLibraryLL (nvapi_dll_name);
+    }
 
     if (hLib)
     {
       GetModuleHandleEx (
-        GET_MODULE_HANDLE_EX_FLAG_PIN, L"nvapi.dll",   &hLib
+        GET_MODULE_HANDLE_EX_FLAG_PIN, nvapi_dll_name, &hLib
       );
 #endif
 
@@ -2289,7 +2364,7 @@ SK_NvAPI_PreInitHDR (void)
         SK_CreateFuncHook ( L"NvAPI_Disp_HdrColorControl",
                               NvAPI_QueryInterface (891134500),
                               NvAPI_Disp_HdrColorControl_Override,
-    static_cast_p2p <void> (&NvAPI_Disp_HdrColorControl_Original) );
+     static_cast_p2p <void> (&NvAPI_Disp_HdrColorControl_Original) );
 
         SK_CreateFuncHook ( L"NvAPI_Disp_GetHdrCapabilities",
                               NvAPI_QueryInterface (2230495455),
@@ -2500,6 +2575,11 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
   else
     friendly_name = wszAppName; // Not so friendly, but whatever...
 
+  // Replace commas with spaces because NVIDIA's driver reserves commas for delimeters.
+  std::replace ( friendly_name.begin (),
+                 friendly_name.end   (), L',',
+                                         L' ' );
+
   if (! config.apis.NvAPI.enable) {
     nv_hardware = false;
     bLibInit    = TRUE + 1; // Clearly this isn't a boolean; just for looks
@@ -2530,11 +2610,20 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
     //
     static HMODULE hLib = nullptr;
 
-#ifdef _WIN64
-    GetModuleHandleEx (GET_MODULE_HANDLE_EX_FLAG_PIN, L"nvapi64.dll", &hLib);
-#else
-    GetModuleHandleEx (GET_MODULE_HANDLE_EX_FLAG_PIN, L"nvapi.dll",   &hLib);
-#endif
+    const wchar_t* nvapi_dll_name =
+      SK_RunLHIfBitness (64, L"nvapi64_impl.dll",
+                             L"nvapi_impl.dll");
+
+    if (! SK_GetModuleHandleW (nvapi_dll_name))
+    {
+      nvapi_dll_name = SK_RunLHIfBitness (64, L"nvapi64.dll",
+                                              L"nvapi.dll");
+    }
+
+    if (hLib == nullptr)
+    {
+      GetModuleHandleEx (GET_MODULE_HANDLE_EX_FLAG_PIN, nvapi_dll_name, &hLib);
+    }
 
     if (hLib != nullptr)
     {
@@ -2604,6 +2693,16 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
         nv_hardware = false;
       }
 
+      if (NvAPI_Disp_ColorControl_Original == nullptr && (! SK_IsRunDLLInvocation ()))
+      {
+        SK_CreateFuncHook (      L"NvAPI_Disp_ColorControl",
+                                   NvAPI_QueryInterface (2465847309),
+                                   NvAPI_Disp_ColorControl_Override,
+          static_cast_p2p <void> (&NvAPI_Disp_ColorControl_Original) );
+
+        MH_QueueEnableHook (NvAPI_QueryInterface (2465847309));
+      }
+
       if (NvAPI_Disp_HdrColorControl_Original == nullptr && (! SK_IsRunDLLInvocation ()))
       {
         SK_CreateFuncHook (      L"NvAPI_Disp_HdrColorControl",
@@ -2611,7 +2710,7 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
                                    NvAPI_Disp_HdrColorControl_Override,
           static_cast_p2p <void> (&NvAPI_Disp_HdrColorControl_Original) );
 
-             SK_CreateFuncHook ( L"NvAPI_Disp_GetHdrCapabilities",
+        SK_CreateFuncHook (      L"NvAPI_Disp_GetHdrCapabilities",
                                    NvAPI_QueryInterface (2230495455),
                                    NvAPI_Disp_GetHdrCapabilities_Override,
           static_cast_p2p <void> (&NvAPI_Disp_GetHdrCapabilities_Original) );
@@ -2651,8 +2750,7 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
 
         MH_QueueEnableHook (NvAPI_QueryInterface (0x73BF8338));
 
-        SK_CreateDLLHook2 ( SK_RunLHIfBitness (64, L"nvapi64.dll",
-                                                   L"nvapi.dll"),
+        SK_CreateDLLHook2 ( nvapi_dll_name,
                                   "nvapi_QueryInterface",
                                    NvAPI_QueryInterface_Detour,
           static_cast_p2p <void> (&NvAPI_QueryInterface_Original) );
@@ -3088,23 +3186,6 @@ SK_NvAPI_SetAntiAliasingOverride ( const wchar_t** pwszPropertyList )
 
   if (! already_set)
   {
-#if 0
-#ifndef _WIN64
-    HMODULE hLib = SK_Modules->LoadLibraryLL (L"nvapi.dll");
-#else
-    HMODULE hLib = SK_Modules->LoadLibraryLL (L"nvapi64.dll");
-#endif
-#define __NvAPI_RestartDisplayDriver                      0xB4B26B65
-    typedef void* (*NvAPI_QueryInterface_pfn)(unsigned int offset);
-    typedef NvAPI_Status(__cdecl *NvAPI_RestartDisplayDriver_pfn)(void);
-    NvAPI_QueryInterface_pfn          NvAPI_QueryInterface       =
-      (NvAPI_QueryInterface_pfn)SK_GetProcAddress (hLib, "nvapi_QueryInterface");
-    NvAPI_RestartDisplayDriver_pfn NvAPI_RestartDisplayDriver =
-      (NvAPI_RestartDisplayDriver_pfn)NvAPI_QueryInterface (__NvAPI_RestartDisplayDriver);
-
-    NvAPI_RestartDisplayDriver ();
-#endif
-
     NVAPI_CALL (SK_DRS_SaveSettings   (hSession, hProfile));
   } NVAPI_CALL (   DRS_DestroySession (hSession));
 
@@ -3615,12 +3696,6 @@ BOOL SK_NvAPI_SetVRREnablement (BOOL bEnable)
   return bRet;
 }
 
-BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
-{
-  // This is completely undefined on Linux, there is no real DXGI to interop with :)
-  if (config.compatibility.using_wine)
-    return !bEnable;
-
 #define OGL_DX_PRESENT_DEBUG_ID       0x20324987
 #define DISABLE_FULLSCREEN_OPT        0x00000001
 #define ENABLE_DFLIP_ALWAYS           0x00000004
@@ -3637,6 +3712,85 @@ BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
 #define OGL_DX_LAYERED_PRESENT_NATIVE 0x00000000
 #define OGL_DX_LAYERED_PRESENT_DXGI   0x00000001
 #define OGL_DX_LAYERED_PRESENT_AUTO   0x00000002
+
+// True if vulkan-1.dll has created a DXGI factory, which it will only do if
+//   nvidia's interop is active.
+bool SK_VK_ImplicitNvInteropDXGI;
+
+BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
+{
+  // This is completely undefined on Linux, there is no real DXGI to interop with :)
+  if (config.compatibility.using_wine)
+    return FALSE;
+
+  if (! nv_hardware)
+    return FALSE;
+
+  NvAPI_Status       ret       = NVAPI_ERROR;
+  NvDRSSessionHandle hSession  = { };
+
+  NVAPI_CALL (DRS_CreateSession (&hSession));
+  NVAPI_CALL (DRS_LoadSettings  ( hSession));
+
+               NvDRSProfileHandle hProfile       = { };
+  std::unique_ptr    <NVDRS_APPLICATION> app_ptr =
+    std::make_unique <NVDRS_APPLICATION> ();
+  NVDRS_APPLICATION&                     app     =
+                                        *app_ptr;
+
+  NVAPI_SILENT ();
+
+  app.version = NVDRS_APPLICATION_VER;
+  ret         = NVAPI_ERROR;
+
+  NVAPI_CALL2 ( DRS_FindApplicationByName ( hSession,
+                                              (NvU16 *)app_name.c_str (),
+                                                &hProfile,
+                                                  &app ),
+                ret );
+
+  // This is a status check only, if no profile exists, do not create one.
+  if (ret == NVAPI_EXECUTABLE_NOT_FOUND)
+  {
+    NVAPI_CALL (DRS_GetBaseProfile (hSession, &hProfile));
+
+    if (ret != NVAPI_OK)
+    {
+      NVAPI_CALL (DRS_DestroySession (hSession));
+      return FALSE;
+    }
+  }
+
+  NVDRS_SETTING ogl_dx_present_debug_val         = {               };
+                ogl_dx_present_debug_val.version = NVDRS_SETTING_VER;
+
+  NVDRS_SETTING ogl_dx_present_layer_val         = {               };
+                ogl_dx_present_layer_val.version = NVDRS_SETTING_VER;
+
+  // These settings may not exist, and getting back a value of 0 is okay...
+  NVAPI_SILENT  ();
+  NVAPI_CALL    (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_PRESENT_DEBUG_ID,   &ogl_dx_present_debug_val));
+  NVAPI_CALL    (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_LAYERED_PRESENT_ID, &ogl_dx_present_layer_val));
+  NVAPI_VERBOSE ();
+
+  BOOL bRet =
+   (                     ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_DXGI
+                   || (/*ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_AUTO && */ SK_VK_ImplicitNvInteropDXGI)) &&
+   ( !bRequireDXVK || (  ogl_dx_present_debug_val.u32CurrentValue  & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
+                                                                     (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
+                                      ? TRUE
+                                      : FALSE;
+
+  NVAPI_CALL (DRS_DestroySession (hSession));
+
+  return bRet;
+}
+
+BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable, BOOL bRequireDXVK)
+{
+  // This is completely undefined on Linux, there is no real DXGI to interop with :)
+  if (config.compatibility.using_wine)
+    return !bEnable;
 
   static constexpr int uiOptimalInteropFlags =
     ( DISABLE_FULLSCREEN_OPT      | ENABLE_DFLIP_ALWAYS     |
@@ -3669,8 +3823,17 @@ BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
                                                   &app ),
                 ret );
 
-  if (ret != NVAPI_OK && ret != NVAPI_EXECUTABLE_NOT_FOUND)
+  if (ret != NVAPI_OK && ret != NVAPI_EXECUTABLE_NOT_FOUND && ret != NVAPI_NO_IMPLEMENTATION)
     SK_MessageBox (SK_FormatStringW (L"FindApplicationByName Returned %d", ret), L"NVAPI Debug", MB_OK);
+
+  if (ret == NVAPI_NO_IMPLEMENTATION)
+  {
+    SK_MessageBox ( L"Fake (and incomplete) implementation of NVAPI detected, "
+                    L"please remove it before using Special K's Vulkan Bridge.",
+                    L"NVAPI Debug", MB_OK );
+
+    return !bEnable;
+  }
 
   // If no executable exists anywhere by this name, create a profile for it
   //   and then add the executable to it.
@@ -3756,132 +3919,63 @@ BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
 
   if (ogl_dx_present_layer_val.u32CurrentValue != dwLayeredPresent)
   {
-    NVAPI_SET_DWORD (ogl_dx_present_layer_val,         OGL_DX_LAYERED_PRESENT_ID, dwLayeredPresent);
-    NVAPI_CALL    (DRS_SetSetting (hSession, hProfile, &ogl_dx_present_layer_val));
+    NVAPI_SET_DWORD (                                        ogl_dx_present_layer_val, OGL_DX_LAYERED_PRESENT_ID, dwLayeredPresent);
+    NVAPI_CALL      (SK_DRS_SetSetting (hSession, hProfile, &ogl_dx_present_layer_val));
 
     bPendingChanges  = true;
     bRestartRequired = true;
   }
 
-  if (! SK_IsAdmin ())
-  {
-    if (bEnable)
-    {
-      if ((ogl_dx_present_debug_val.u32CurrentValue & (uiOptimalInteropFlags))
-                                                   != (uiOptimalInteropFlags))
-      {
-        if (bPendingChanges)
-          NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
-
-        NVAPI_CALL (DRS_DestroySession (hSession));
-
-        std::wstring wszCommand =
-          SK_FormatStringW (
-            L"rundll32.exe \"%ws\", RunDLL_NvAPI_SetDWORD %x %x %ws",
-              SK_GetModuleFullName (SK_GetDLL ()).c_str (),
-                OGL_DX_PRESENT_DEBUG_ID, /*ogl_dx_present_debug_val.u32CurrentValue |*/ uiOptimalInteropFlags,
-                  app_name.c_str ()
-                  
-          );
-
-        if ( IDOK ==
-               SK_MessageBox ( L"Special K's Vulkan Bridge Will Be Enabled\r\n\r\tA game restart is required.",
-                               L"NVIDIA Vulkan/DXGI Layer Setup", MB_OKCANCEL | MB_ICONINFORMATION )
-           )
-        {
-          SK_ElevateToAdmin (wszCommand.c_str (), false);
-          bRestartRequired = true;
-        }
-
-        else
-          return FALSE;
-      }
-    }
-
-    else
-    {
-      if ((ogl_dx_present_debug_val.u32CurrentValue & ENABLE_DXVK)
-                                                   == ENABLE_DXVK)
-      {
-        if (bPendingChanges)
-          NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
-
-        NVAPI_CALL (DRS_DestroySession (hSession));
-
-        std::wstring wszCommand =
-          SK_FormatStringW (
-            L"rundll32.exe \"%ws\", RunDLL_NvAPI_SetDWORD %x %x %ws",
-              SK_GetModuleFullName (SK_GetDLL ()).c_str (),
-                OGL_DX_PRESENT_DEBUG_ID, 0x0/*ogl_dx_present_debug_val.u32CurrentValue & ~ENABLE_DXVK*/,
-                  app_name.c_str ()
-                  
-          );
-
-        if ( IDOK ==
-               SK_MessageBox ( L"Special K's Vulkan Bridge Will Be Disabled\r\n\r\tA game restart is required.",
-                               L"NVIDIA Vulkan/DXGI Layer Setup", MB_OKCANCEL | MB_ICONINFORMATION )
-           )
-        {
-          SK_ElevateToAdmin (wszCommand.c_str (), false);
-          bRestartRequired = true;
-        }
-
-        else
-          return TRUE;
-      }
-    }
-  }
-
-  // Highly unlikely that we'll ever reach this point... don't run games as admin! :P
-  if (SK_IsAdmin ())
+  if (hSession != 0)
   {
     NvU32 new_val =
       bEnable ? /*ogl_dx_present_debug_val.u32CurrentValue |*/
                  uiOptimalInteropFlags
               :  0x0/*ogl_dx_present_debug_val.u32CurrentValue &
                (~ENABLE_DXVK)*/;
-      
-    NVAPI_SET_DWORD (ogl_dx_present_debug_val,    OGL_DX_PRESENT_DEBUG_ID, new_val);
-    NVAPI_CALL      (DRS_SetSetting (hSession, hProfile, &ogl_dx_present_debug_val));
 
-    if (ogl_dx_present_debug_val.u32CurrentValue != new_val)
+    NvU32 orig_val =
+      ogl_dx_present_debug_val.u32CurrentValue;
+
+    NVAPI_SET_DWORD (                                        ogl_dx_present_debug_val, OGL_DX_PRESENT_DEBUG_ID, new_val);
+    NVAPI_CALL      (SK_DRS_SetSetting (hSession, hProfile, &ogl_dx_present_debug_val));
+
+    if (new_val != orig_val)
+    {
       bPendingChanges = true;
+
+                                                                                   ogl_dx_present_debug_val.u32CurrentValue++;
+      NVAPI_CALL (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_PRESENT_DEBUG_ID, &ogl_dx_present_debug_val));
+
+      // The API call to set this did not work, so we have to invoke the nuclear option (run command as admin)
+      if (ogl_dx_present_debug_val.u32CurrentValue != new_val && bRequireDXVK)
+      {
+        std::wstring wszCommand =
+          SK_FormatStringW (
+            L"rundll32.exe \"%ws\", RunDLL_NvAPI_SetDWORD %x %x %ws",
+              SK_GetModuleFullName (SK_GetDLL ()).c_str (),
+                OGL_DX_PRESENT_DEBUG_ID, new_val,
+                  app_name.c_str ()
+          );
+
+        SK_ElevateToAdmin (wszCommand.c_str (), false, 5000UL);
+        bRestartRequired = true;
+      }
+    }
+    NVAPI_VERBOSE ();
+
+    if (bPendingChanges)
+      NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
+
+    NVAPI_CALL (DRS_DestroySession (hSession));
   }
-  NVAPI_VERBOSE ();
-
-  if (bPendingChanges)
-    NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
-
-  NVAPI_CALL (DRS_DestroySession (hSession));
 
   if (bRestartRequired)
+  {
     SK_RestartGame ();
+  }
 
   return true;
-}
-
-// On recent NVIDIA drivers since the separation of NvAPI into nvapi64 and nvapi64_impl.dll,
-//   the driver settings API will crash in many Vulkan applications inside driver code...
-//
-//  * Just let NV's driver be flaky, don't have time to deal with this.
-//
-BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
-{
-  BOOL bRet = FALSE;
-
-  __try {
-    bRet =
-      SK_NvAPI_EnableVulkanBridge_Impl (bEnable);
-  }
-
-  __except (EXCEPTION_EXECUTE_HANDLER)
-  {
-    SK_LOGi0 (
-      L"SK_NvAPI_EnableVulkanBridge: Exception %x", GetExceptionCode ()
-    );
-  }
-
-  return bRet;
 }
 
 BOOL SK_NvAPI_GetFastSync (void)
@@ -5082,6 +5176,22 @@ SK_NvAPI_SetAppName (const wchar_t* wszAppName)
   std::replace ( app_name.begin (),
                  app_name.end   (), L'\\',
                                     L'/' );
+
+  // NVIDIA does not support commas in paths, the path must be stripped
+  //   down to just the filename if one exists.
+  if (app_name.find (L',') != std::wstring::npos)
+  {
+    app_name =
+      std::filesystem::path (app_name).filename ().wstring ();
+
+    if (app_name.find (L',') != std::wstring::npos)
+    {
+      SK_LOGi0 (
+        L"Game executable filename contains commas and cannot be used to "
+        L"create an NVIDIA driver profile!"
+      );
+    }
+  }
 }
 
 void
@@ -5184,25 +5294,6 @@ SK_NvAPI_AddLauncherToProf (void)
 
   NVAPI_CALL (SK_DRS_SaveSettings   (hSession, hProfile));
   NVAPI_CALL (   DRS_DestroySession (hSession));
-
-#if 0
-  if (! already_set) {
-#ifdef WIN32
-    HMODULE hLib = SK_LoadLibraryW (L"nvapi.dll");
-#else
-    HMODULE hLib = SK_LoadLibraryW (L"nvapi64.dll");
-#endif
-#define __NvAPI_RestartDisplayDriver                      0xB4B26B65
-    typedef void* (*NvAPI_QueryInterface_pfn)(unsigned int offset);
-    typedef NvAPI_Status(__cdecl *NvAPI_RestartDisplayDriver_pfn)(void);
-    NvAPI_QueryInterface_pfn       NvAPI_QueryInterface       =
-      (NvAPI_QueryInterface_pfn)SK_GetProcAddress (hLib, "nvapi_QueryInterface");
-    NvAPI_RestartDisplayDriver_pfn NvAPI_RestartDisplayDriver =
-      (NvAPI_RestartDisplayDriver_pfn)NvAPI_QueryInterface (__NvAPI_RestartDisplayDriver);
-
-    NvAPI_RestartDisplayDriver ();
-  }
-#endif
 
   return true;
 }

@@ -1327,6 +1327,12 @@ SK_SelfDestruct (void) noexcept
 {
   // Always cleanup PresentMon garbage before self-destructing, since
   //   it has resources outside the game process that need cleaning.
+  //
+  //  * PresentMon's thread sleeps until teardown is signaled, so signal it
+  //      first or SK_ETW_EndTracing (...) will always wait until timeout.
+  if (        __SK_DLL_TeardownEvent != nullptr)
+    SetEvent (__SK_DLL_TeardownEvent);
+
   SK_ETW_EndTracing ();
 
   // Initiate once on the calling thread
@@ -3230,7 +3236,7 @@ SK_IsServiceHost (void)
   static const bool     bSvchost   =
     nullptr != StrStrIW (wszHostApp, L"svchost"             ) ||
     nullptr != StrStrIW (wszHostApp, L"dllhost"             ) ||
-  //nullptr != StrStrIW (wszHostApp, L"sihost"              ) ||
+    nullptr != StrStrIW (wszHostApp, L"sihost"              ) ||
   //nullptr != StrStrIW (wszHostApp, L"pwahelper"           ) ||
     nullptr != StrStrIW (wszHostApp, L"PerfWatson"          ) ||
     nullptr != StrStrIW (wszHostApp, L"DataExchangeHost"    ) ||
@@ -3827,6 +3833,11 @@ SK_RestartGame (const wchar_t* wszDLL, const wchar_t* wszFailMsg)
   // This would make debugging very difficult otherwise :)
   if (SK_IsDebuggerPresent ())
     __debugbreak ();
+
+  if (WaitForSingleObject (config.utility.hSignalAsyncSave, 0) == WAIT_OBJECT_0)
+  {
+    SK_SaveConfig ();
+  }
 
   wchar_t wszShortPath [MAX_PATH + 2] = { };
   wchar_t wszFullname  [MAX_PATH + 2] = { };
@@ -4522,7 +4533,7 @@ SK_WinRing0_Install (void)
 }
 
 void
-SK_ElevateToAdmin (const wchar_t *wszCommand, bool bRestart)
+SK_ElevateToAdmin (const wchar_t *wszCommand, bool bRestart, DWORD dwWaitTime)
 {
   if (wszCommand == nullptr)
       wszCommand = SK_GetFullyQualifiedApp ();
@@ -4559,6 +4570,18 @@ SK_ElevateToAdmin (const wchar_t *wszCommand, bool bRestart)
 
     if (pinfo.hProcess != 0)
     {
+      if (dwWaitTime != 0)
+      {
+        if (WAIT_TIMEOUT == WaitForSingleObject (pinfo.hProcess, dwWaitTime))
+        {
+          SK_MessageBox (
+            L"Command requiring administrator privileges timed out, "
+            L"software may not function as expected.",
+            L"Special K Administrator Command Timed Out", MB_OK
+          );
+        }
+      }
+
       WaitForInputIdle (pinfo.hProcess, 150UL);
 
       SK_CloseHandle (pinfo.hThread);
@@ -5471,6 +5494,20 @@ SK_DescribeHRESULT (HRESULT hr)
     return L"D3DOK_NOAUTOGEN";
 
 
+
+  case S_NOT_RESIDENT:
+    return L"S_NOT_RESIDENT";
+
+  case S_RESIDENT_IN_SHARED_MEMORY:
+    return L"S_RESIDENT_IN_SHARED_MEMORY";
+
+  case S_PRESENT_MODE_CHANGED:
+    return L"S_PRESENT_MODE_CHANGED";
+
+  case S_PRESENT_OCCLUDED:
+    return L"S_PRESENT_OCCLUDED";
+
+
     /* D3D12 */
 
     //case D3D12_ERROR_FILE_NOT_FOUND:
@@ -6056,8 +6093,9 @@ SK_ImportRegistryValue ( const wchar_t *wszPath,
 
     SK_AutoCOMInit auto_com;
 
-    const               wchar_t *wszRegedit                 = L"reg.exe";
-    static thread_local wchar_t  wszCommand [MAX_PATH * 64] = { };
+    const wchar_t*     wszRegedit = L"reg.exe";
+    const std::wstring command    =
+      std::wstring (L"import \"") + wszRegFilePath + L"\"";
 
     SHELLEXECUTEINFO
       sexec_info;
@@ -6065,13 +6103,11 @@ SK_ImportRegistryValue ( const wchar_t *wszPath,
       sexec_info.fMask        = SEE_MASK_NOCLOSEPROCESS;
       sexec_info.hwnd         = SK_GetGameWindow ();
       sexec_info.lpFile       = wszRegedit;
-      sexec_info.lpParameters = wszCommand;
+      sexec_info.lpParameters = command.c_str ();
       sexec_info.lpDirectory  = wszCurrentDir;
       sexec_info.lpVerb       = L"open";
       sexec_info.nShow        = SW_HIDE;
       sexec_info.hInstApp     = nullptr;
-
-    swprintf (wszCommand, L"import \"%ws\"", wszRegFilePath);
 
     if (admin && (! SK_IsAdmin ()))
     {

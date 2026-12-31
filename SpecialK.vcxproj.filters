@@ -3995,6 +3995,9 @@
     <ClCompile Include="src\plugins\unity.cpp">
       <Filter>Source Files\Plugins</Filter>
     </ClCompile>
+    <ClCompile Include="src\plugins\unreal.cpp">
+      <Filter>Source Files\Plugins</Filter>
+    </ClCompile>
     <ClCompile Include="src\storefront\gog.cpp">
       <Filter>Source Files\Storefronts\Galaxy</Filter>
     </ClCompile>
@@ -4032,6 +4035,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\plugins\lords_of_the_fallen2.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\injection\injection_uwp.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

@@ -136,6 +136,11 @@ SK_Xbox_RegisterCallbacks (void)
   if (callbacks_registered)
     return;
 
+  // Only try this once per-frame;  avoid spawning multiple threads per-frame.
+  static uint64_t    lastFrameTried = 0;
+  if (std::exchange (lastFrameTried, SK_GetFramesDrawn ()) == SK_GetFramesDrawn ())
+    return;
+
   SK_LOGi0 (
     L"SK_Xbox_RegisterCallbacks: attempting registration (frame=%llu)",
       SK_GetFramesDrawn ()
@@ -161,21 +166,36 @@ SK_Xbox_RegisterCallbacks (void)
   SK_GameBar_Statics->get_Visible           (         &visible);
   SK_GameBar_Statics->get_IsInputRedirected (&input_redirected);
 
-  if (input_event.value      == 0)
-    SK_GameBar_Statics->add_IsInputRedirectedChanged (input_callback.Get (),           &input_event);
-  if (visibility_event.value == 0)
-    SK_GameBar_Statics->add_VisibilityChanged        (visibility_callback.Get (), &visibility_event);
-
-  if (input_event     .value != 0 &&
-      visibility_event.value != 0)
+  // Move this onto a dedicated thread to avoid potentially deadlocking Unity if we did
+  //   it from the thread that it renders on (pain in the ass engine).
+  SK_Thread_CreateEx ([](LPVOID) -> DWORD
   {
-    callbacks_registered = true;
+    static      std::mutex        add_callback_mutex;
+    auto lock = std::scoped_lock (add_callback_mutex);
 
-    SK_LOGi0 (L"SK_Xbox_RegisterCallbacks: GameBar callbacks registered");
-  }
+    if (! callbacks_registered)
+    {
+      if (input_event.value      == 0)
+        SK_GameBar_Statics->add_IsInputRedirectedChanged (input_callback.Get (),           &input_event);
+      if (visibility_event.value == 0)
+        SK_GameBar_Statics->add_VisibilityChanged        (visibility_callback.Get (), &visibility_event);
 
-  else
-    ++failure_count;
+      if (input_event     .value != 0 &&
+          visibility_event.value != 0)
+      {
+        callbacks_registered = true;
+
+        SK_LOGi0 (L"SK_Xbox_RegisterCallbacks: GameBar callbacks registered");
+      }
+
+      else
+        ++failure_count;
+    }
+
+    SK_Thread_CloseSelf ();
+
+    return 0;
+  }, L"[SK] Xbox Register Callbacks Thread");
 }
 
 boolean

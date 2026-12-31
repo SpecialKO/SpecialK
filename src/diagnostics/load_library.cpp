@@ -465,7 +465,7 @@ SK_TraceLoadLibrary (       HMODULE hCallingMod,
 
   if (hCallingMod != SK_GetDLL ())
   {
-    if ( (! (SK_GetDLLRole () & DLL_ROLE::D3D9)) && config.apis.d3d9.hook &&
+    if ( (SK_IsInjected () || (! (SK_GetDLLRole () & DLL_ROLE::D3D9))) && config.apis.d3d9.hook &&
          ( StrStrI  (lpFileName, SK_TEXT("d3d9.dll"))  ||
            StrStrIW (wszCallingMod,     L"d3d9.dll")   ||
 
@@ -645,7 +645,7 @@ SK_TraceLoadLibrary (       HMODULE hCallingMod,
     for (const auto& callback : plugin_mgr->load_library_fns)
     {
       if (typeid (_T) == typeid (char))
-           callback (SK_UTF8ToWideChar ((const char   *)lpFileName).c_str ());
+           callback (SK_ANSIToWideChar ((const char   *)lpFileName).c_str ());
       else callback (                  (const wchar_t *)lpFileName);
     }
   }
@@ -722,6 +722,30 @@ SK_LoadLibraryExW (
 
   return LoadLibraryExW (lpFileName, hFile, dwFlags);
 }
+
+// Delay-loaded DLLs must not go through SK's own LoadLibrary hooks; those refuse
+//   to load anything during shutdown, and the delay-load helper would then raise
+//     an exception.
+//
+//  * The search order is the same one that static imports use, so that a proxy DLL
+//      in the game's directory (e.g. dwmapi.dll) continues to work.
+static
+FARPROC
+WINAPI
+SK_DelayLoad_NotifyHook (unsigned dliNotify, PDelayLoadInfo pdli)
+{
+  if (dliNotify == dliNotePreLoadLibrary)
+  {
+    return reinterpret_cast <FARPROC> (
+      SK_LoadLibraryExA (pdli->szDll, nullptr, 0x0)
+    );
+  }
+
+  return nullptr;
+}
+
+extern "C"
+const PfnDliHook __pfnDliNotifyHook2 = SK_DelayLoad_NotifyHook;
 
 
 BOOL
@@ -1209,7 +1233,7 @@ LoadLibraryA_Detour (LPCSTR lpFileName)
 
   // Stupidity for idTechLauncher
   if (lpFileName != nullptr)
-    wFileName = SK_UTF8ToWideChar (lpFileName) + std::wstring (L"\0");
+    wFileName = SK_ANSIToWideChar ((const char *)lpFileName) + std::wstring (L"\0");
 
   return
     LoadLibrary_Marshal (
@@ -1526,7 +1550,7 @@ LoadLibraryExA_Detour (
   std::wstring wszFileName;
 
   if (lpFileName != nullptr)
-    wszFileName = SK_UTF8ToWideChar (lpFileName) + std::wstring (L"\0");
+    wszFileName = SK_ANSIToWideChar ((const char *)lpFileName) + std::wstring (L"\0");
 
   return
     LoadLibraryEx_Marshal (

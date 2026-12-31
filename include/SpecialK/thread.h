@@ -262,9 +262,11 @@ using SK_Thread_HybridSpinlock = std::recursive_mutex;//SK_Thread_HybridRecursiv
 #endif
 
 
+// This may not be declared noexcept, because Alertable Sleeps run callbacks
+//   inside this frame that -may- throw an exception.
 DWORD
 WINAPI
-SK_SleepEx (DWORD dwMilliseconds, BOOL bAlertable) throw ();
+SK_SleepEx (DWORD dwMilliseconds, BOOL bAlertable);
 
 DWORD
 WINAPI
@@ -910,7 +912,9 @@ using NtSetInformationThread_pfn = NTSTATUS (NTAPI *)(
   _In_ ULONG                       ThreadInformationLength
 );
 
-DWORD WINAPI SK_DelayExecution         (double dMilliseconds, BOOL bAlertable) noexcept;
+// This may not be declared noexcept, because Alertable Sleeps run callbacks
+//   inside this frame that -may- throw an exception.
+DWORD WINAPI SK_DelayExecution         (double dMilliseconds, BOOL bAlertable);
 BOOL  WINAPI SK_SetThreadIOPriority    (HANDLE hThread,        int ioPriority) noexcept;
 BOOL  WINAPI SK_SetProcessAffinityMask (HANDLE hProcess, DWORD_PTR dwProcessAffinityMask);
 

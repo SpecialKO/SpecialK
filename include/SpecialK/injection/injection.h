@@ -67,12 +67,26 @@ SK_Inject_IsAdminSupported (void) noexcept;
 bool
 SK_Inject_TestWhitelists (const wchar_t* wszExecutable);
 
+// Tests the executable that launched the _current_ process
+bool
+SK_Inject_TestParentWhitelists (void);
+
 bool
 SK_Inject_TestBlacklists (const wchar_t* wszExecutable);
 
+// Path of a process the global hook has been loaded into (blacklisted or not),
+//   even if that process has since exited; empty if there is no record of it.
+//
+//  * Processes created after ullCreatedBefore (FILETIME) are ignored.
+std::wstring
+SK_Inject_GetSeenProcessPath (DWORD dwPid, ULONGLONG ullCreatedBefore);
+
 // Internal use only
 //
+void SK_Inject_RecordSeenProcess        (void);
 void SK_Inject_SpawnUnloadListener      (void);
+void SK_Inject_SpawnUWPListener         (void);
+bool SK_Inject_IsInvadingProcess        (DWORD dwProcessId);
 void SK_Inject_CleanupSharedMemory      (void);
 void SK_Inject_Cleanup32BitRecords      (void);
 void SK_Inject_ReleaseProcess           (void);
@@ -84,6 +98,7 @@ void SK_Inject_BroadcastInjectionNotify (bool force = false);
 
 #define MAX_INJECTED_PROCS        32
 #define MAX_INJECTED_PROC_HISTORY 128
+#define MAX_SEEN_PROCS            256
 #define INJECTION_RECORD_ABI_VER  "1.2.1"
 
 typedef uint64_t AppId64_t;
@@ -230,6 +245,7 @@ bool  SK_Inject_IsHookActive               (void);
 float SK_Inject_GetInjectionDelayInSeconds (void);
 void  SK_Inject_SetFocusWindow             (HWND hWndFocus);
 HWND  SK_Inject_GetFocusWindow             (void);
+void  SK_Inject_InstallDeferredWinEventHook(void);
 void  SK_Inject_ReturnToSKIF               (void);
 void  SK_Inject_PostHeartbeatToSKIF        (void);
 bool  SK_Inject_IsWindowSKIF               (HWND hWnd);

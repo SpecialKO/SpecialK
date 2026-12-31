@@ -494,11 +494,15 @@ SK_TGFix_PlugInCfg (void)
                      sk_download_request_s (
                        pathPlayStation.wstring (),
                          R"(https://sk-data.special-k.info/addon/TalesOfGraces/DualShock4.dds)",
-                         []( const std::vector <uint8_t>&&,
+                         []( const std::vector <uint8_t>&& data,
                              const std::wstring_view )
                           -> bool
                              {
                                fetching_buttons = false;
+
+                               if (data.empty ())
+                                 return true;
+
                                has_buttons      = true;
                                restart_reqs++;
                          
@@ -516,11 +520,15 @@ SK_TGFix_PlugInCfg (void)
                      sk_download_request_s (
                        pathPlayStation.wstring (),
                          R"(https://sk-data.special-k.info/addon/TalesOfGraces/DualSense.dds)",
-                         []( const std::vector <uint8_t>&&,
+                         []( const std::vector <uint8_t>&& data,
                              const std::wstring_view )
                           -> bool
                              {
                                fetching_buttons = false;
+
+                               if (data.empty ())
+                                 return true;
+
                                has_buttons      = true;
                                restart_reqs++;
                          

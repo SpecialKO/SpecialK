@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
 * This file is part of Special K.
 *
 * Special K is free software : you can redistribute it
@@ -33,6 +31,9 @@
 #include <SpecialK/render/d3d9/d3d9_backend.h>
 #include <SpecialK/render/dxgi/dxgi_util.h>
 #include <SpecialK/plugin/plugin_api.h>
+
+#include <dwmapi.h>
+#pragma comment (lib, "dwmapi.lib")
 
 static constexpr int SK_MAX_WINDOW_DIM = 16384;
 
@@ -463,6 +464,8 @@ public:
         {
           if (! config.window.unconfine_cursor)
           {
+            SK_Window_RebaseGameClipRect ();
+
             SK_ClipCursor   (&game_window.cursor_clip);
             SK_AdjustWindow ();
           }
@@ -507,6 +510,8 @@ public:
 
         else
         {
+          SK_Window_RebaseGameClipRect ();
+
           SK_ClipCursor   (&game_window.cursor_clip);
           SK_AdjustWindow ();
         }
@@ -1126,9 +1131,12 @@ SK_Input_ClearKeyboardState (void)
       if (SK_GetCurrentRenderBackend ().windows.sdl ||
           SK_GetCurrentRenderBackend ().windows.unity)
       {
+// It is not clear what game this was referring to, but it is not a good behavior to have :(
+#if 0
         // SDL has issues if we try to block keyboard input in the background.
         if (SK_GetCurrentRenderBackend ().windows.sdl && config.input.keyboard.org_disabled_to_game == SK_InputEnablement::DisabledInBackground)
                                                          config.input.keyboard.org_disabled_to_game  = SK_InputEnablement::Enabled;
+#endif
 
         INPUT inputs [256] = {};
         int   num_inputs   =  0;
@@ -1177,7 +1185,7 @@ SK_Input_ClearKeyboardState (void)
         if (game_window.WndProc_Original != nullptr)
         {
           if (game_window.active || config.window.background_render)
-            game_window.WndProc_Original (game_window.hWnd, WM_SETFOCUS, 0, 0);
+            game_window.CallProc (game_window.hWnd, WM_SETFOCUS, 0, 0);
         }
 
         SK_SendInput (num_inputs, inputs, sizeof (INPUT));
@@ -1210,8 +1218,8 @@ SK_Input_ClearKeyboardState (void)
                                                    (1LL << 30) |
                                                    (1LL << 31));
 
-            game_window.WndProc_Original (game_window.hWnd, WM_KEYUP,    i, lParam);
-            game_window.WndProc_Original (game_window.hWnd, WM_SYSKEYUP, i, lParam);
+            game_window.CallProc (game_window.hWnd, WM_KEYUP,    i, lParam);
+            game_window.CallProc (game_window.hWnd, WM_SYSKEYUP, i, lParam);
           }
 
           if (i == VK_CANCEL)
@@ -1988,7 +1996,7 @@ ClipCursor_Detour (const RECT *lpRect)
 
               if (active)
               {
-                game_window.cursor_clip = _rect;
+                SK_Window_SetGameClipRect (_rect);
               }
 
               else
@@ -2024,15 +2032,15 @@ ClipCursor_Detour (const RECT *lpRect)
       // Mouse cursor movement caused by cursor clipping keeps the cursor in the game, so
       //   this is a valid clip rect.
       else
-        game_window.cursor_clip = _rect;
+        SK_Window_SetGameClipRect (_rect);
     }
   }
 
   else if (! config.window.confine_cursor)
   {
     // Save a nullptr clip rect as an infinite rect
-    game_window.cursor_clip = { LONG_MIN, LONG_MIN,
-                                LONG_MAX, LONG_MAX };
+    SK_Window_SetGameClipRect ({ LONG_MIN, LONG_MIN,
+                                 LONG_MAX, LONG_MAX });
 
     return SK_ClipCursor (nullptr);
   }
@@ -2531,6 +2539,54 @@ SK_IsClipRectFinite (_In_ const tagRECT *lpRect)
   return (! ( SK_IsRectZero       (lpRect) ||
               SK_IsRectInfinite   (lpRect) ||
               SK_IsRectFullscreen (lpRect) ) );
+}
+
+void
+SK_Window_SetGameClipRect (const RECT& rect)
+{
+  game_window.cursor_clip         = rect;
+  game_window.       clip_follows = false;
+
+  // Only a clip rect inside the window is relative to it (a game may also clip to a monitor)
+  if (game_window.hWnd != 0 && SK_IsClipRectFinite (&rect))
+  {
+    RECT  rcWindow = { };
+    POINT origin   = { 0, 0 };
+
+    if ( SK_GetWindowRect (game_window.hWnd, &rcWindow) &&
+         ClientToScreen   (game_window.hWnd, &origin)   &&
+         rect.left  >= rcWindow.left  && rect.top    >= rcWindow.top &&
+         rect.right <= rcWindow.right && rect.bottom <= rcWindow.bottom )
+    {
+      game_window.clip_origin  = origin;
+      game_window.clip_follows = true;
+    }
+  }
+}
+
+void
+SK_Window_RebaseGameClipRect (void)
+{
+  if ((! game_window.clip_follows) || game_window.hWnd == 0)
+    return;
+
+  POINT origin = { 0, 0 };
+
+  if (! ClientToScreen (game_window.hWnd, &origin))
+    return;
+
+  const LONG dx = origin.x - game_window.clip_origin.x,
+             dy = origin.y - game_window.clip_origin.y;
+
+  if (dx != 0 || dy != 0)
+  {
+    OffsetRect (&game_window.cursor_clip, dx, dy);
+
+    game_window.clip_origin = origin;
+
+    SK_LOGi1 ( L"Window moved by (%li, %li); moved the game's cursor clip rect along",
+                 dx, dy );
+  }
 }
 
 BOOL
@@ -3192,7 +3248,13 @@ SK_SetWindowLongPtrA (
   auto dwOldLong =
     SK_GetWindowLongPtrA (hWnd, nIndex);
 
-  if (nIndex == GWLP_WNDPROC)
+  // Only style changes send messages (WM_STYLECHANGING / WM_STYLECHANGED) to the
+  //   window's thread, and only they can deadlock when made from another thread.
+  //     Everything else (GWLP_WNDPROC, GWLP_USERDATA, extra window bytes, ...) has
+  //       to be in place before we return; games subclass a window and then store
+  //         the object their new WndProc reads back with GWLP_USERDATA, and the
+  //           window thread can deliver messages to that WndProc right away.
+  if (nIndex != GWL_STYLE && nIndex != GWL_EXSTYLE)
   {
     if (SetWindowLongPtrA_Original != nullptr)
       return SetWindowLongPtrA_Original (hWnd, nIndex, dwNewLong);
@@ -3311,7 +3373,8 @@ SK_SetWindowLongPtrW (
   auto dwOldLong =
     SK_GetWindowLongPtrW (hWnd, nIndex);
 
-  if (nIndex == GWLP_WNDPROC)
+  // See SK_SetWindowLongPtrA: only style changes are deferred
+  if (nIndex != GWL_STYLE && nIndex != GWL_EXSTYLE)
   {
     if (SetWindowLongPtrW_Original != nullptr)
       return SetWindowLongPtrW_Original (hWnd, nIndex, dwNewLong);
@@ -4211,35 +4274,8 @@ SK_AdjustClipRect (void)
         clip = game_window.actual.window;
       }
 
-      // TODO: Transform clip rectangle using existing rectangle
-      //
-      else
-      {
-        SK_LOG2 ( ( L"Need to transform original clip rect..." ),
-                    L"Cursor Mgr" );
-
-      ////SK_ReleaseAssert (SK_Window_HasBorder () == !config.window.borderless);
-        //
-        //if (! SK_Window_HasBorder ())
-        //{
-        //  clip.left   = game_window.actual.window.left + game_window.actual.client.left;
-        //  clip.top    = game_window.actual.window.top  + game_window.actual.client.top;
-        //  clip.right  = game_window.actual.window.left + game_window.actual.client.right;
-        //  clip.bottom = game_window.actual.window.top  + game_window.actual.client.bottom;
-        //}
-        //
-        //else
-        //{
-        //  clip.left   = game_window.actual.window.left;
-        //  clip.top    = game_window.actual.window.top;
-        //  clip.right  = game_window.actual.window.right;
-        //  clip.bottom = game_window.actual.window.bottom;
-        //}
-      }
-
       DescribeClipRect (L"OUT ", &clip);
 
-      //if (! wm_dispatch->moving_windows.count (game_window.hWnd))
       if (SK_IsGameWindowActive ())
           SK_ClipCursor (&clip);
       else
@@ -4316,6 +4352,12 @@ SK_AdjustWindow (void)
   {
     SK_LOG4 ( (L" > SK_AdjustWindow (Windowed)"),
              L"Window Mgr" );
+
+    // Aspect Ratio Stretch covers the entire monitor (taskbar included) with
+    //   its background window, so the taskbar must not shrink the work area;
+    //     otherwise centering places the window too high on the screen.
+    if (config.display.aspect_ratio_stretch && (! bMultiMonitorMode))
+      mi.rcWork = mi.rcMonitor;
 
     // Adjust the desktop resolution to make room for window decorations
     //   if the game window were maximized.
@@ -5177,6 +5219,18 @@ GetMessageA_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterM
 {
   SK_LOG_FIRST_CALL
 
+  if (lpMsg == nullptr)
+  {
+    SK_SetLastError (ERROR_INVALID_PARAMETER);
+    return -1;
+  }
+
+  if (hWnd != 0 && ! IsWindow (hWnd))
+  {
+    SK_SetLastError (ERROR_INVALID_WINDOW_HANDLE);
+    return -1;
+  }
+
   DWORD dwWait = WAIT_TIMEOUT;
   MSG      msg = { };
 
@@ -5206,15 +5260,25 @@ GetMessageA_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterM
       break;
   }
 
-  if (dwWait == WAIT_OBJECT_0 && msg.message != WM_QUIT)
+  // SK is shutting down...
+  //
+  //   Returning -1 would tell the game that GetMessage failed, and some games
+  //     (Call of Duty: Infinite Warfare) show a fatal error for that. Wait in
+  //       the real GetMessage instead, as the game would without SK.
+  if (dwWait == WAIT_OBJECT_0)
+  {
+    if (GetMessageA_Original != nullptr)
+      return
+        GetMessageA_Original (lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax);
+
     msg.message = WM_NULL;
+  }
 
   if (lpMsg != nullptr)
      *lpMsg  = msg;
 
   return
-    ( dwWait == WAIT_OBJECT_0 ) ? -1
-                                : ( msg.message != WM_QUIT );
+    ( msg.message != WM_QUIT );
 }
 
 BOOL
@@ -5256,6 +5320,18 @@ GetMessageW_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterM
 {
   SK_LOG_FIRST_CALL
 
+  if (lpMsg == nullptr)
+  {
+    SK_SetLastError (ERROR_INVALID_PARAMETER);
+    return -1;
+  }
+
+  if (hWnd != 0 && ! IsWindow (hWnd))
+  {
+    SK_SetLastError (ERROR_INVALID_WINDOW_HANDLE);
+    return -1;
+  }
+
   DWORD dwWait = WAIT_TIMEOUT;
   MSG      msg = { };
 
@@ -5285,15 +5361,25 @@ GetMessageW_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterM
       break;
   }
 
-  if (dwWait == WAIT_OBJECT_0 && msg.message != WM_QUIT)
+  // SK is shutting down...
+  //
+  //   Returning -1 would tell the game that GetMessage failed, and some games
+  //     (Call of Duty: Infinite Warfare) show a fatal error for that. Wait in
+  //       the real GetMessage instead, as the game would without SK.
+  if (dwWait == WAIT_OBJECT_0)
+  {
+    if (GetMessageW_Original != nullptr)
+      return
+        GetMessageW_Original (lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax);
+
     msg.message = WM_NULL;
+  }
 
   if (lpMsg != nullptr)
      *lpMsg  = msg;
 
   return
-    ( dwWait == WAIT_OBJECT_0 ) ? -1
-                                : ( msg.message != WM_QUIT );
+    ( msg.message != WM_QUIT );
 }
 
 
@@ -5895,6 +5981,11 @@ SK_DetourWindowProc ( _In_  HWND   hWnd,
                       _In_  WPARAM wParam,
                       _In_  LPARAM lParam )
 {
+  // Install SK's foreground WinEvent hook here if it was requested from a thread other
+  //   than the window's (the hook must live on a thread that pumps messages).
+  if (game_window.hWnd == hWnd)
+    SK_Inject_InstallDeferredWinEventHook ();
+
   if (SK_GetFramesDrawn () > 5 && game_window.hWnd == hWnd)
   {
     void SK_ImGui_InitDragAndDrop (void);
@@ -7373,30 +7464,37 @@ SK_Win32_IsDummyWindowClass (WNDCLASSEXW* pWindowClass)
   if (! pWindowClass)
     return false;
 
+  if (IS_INTRESOURCE (pWindowClass->lpszClassName))
+  {
+    SK_LOGi0 (L"Window class name being tested is an atom; cannot determine "
+              L"if it is a dummy window class!");
+
+    return false;
+  }
+
   const bool dummy_window =
-  //(!_wcsicmp (pWindowClass->lpszClassName, L"Kiero DirectX Window"))                  || // CyberEngine
-    (          *pWindowClass->lpszClassName == L'K' &&
-     StrStrW   (pWindowClass->lpszClassName, L"Kiero"))                                 || // Lovely, they shortened this in later iterations...
-    (!_wcsicmp (pWindowClass->lpszClassName, L"RTSSWndClass"))                          || // RTSS
-    (!_wcsicmp (pWindowClass->lpszClassName, L"Special K Dummy Window Class"))          || // ... that's us!
-    (!_wcsicmp (pWindowClass->lpszClassName, L"EOSOVHDummyWindowClass"))                || // Epic Online Store Overlay
-    (!_wcsicmp (pWindowClass->lpszClassName, L"CurseOverlayTemporaryDirect3D11Window")) || // Twitch
-    (!_wcsicmp (pWindowClass->lpszClassName, L"TestDX11WindowClass"))                   || // X-Ray Oxygen
-    (!_wcsicmp (pWindowClass->lpszClassName, L"static"))                                || // AMD's stupid OpenGL interop
-    (!_wcsicmp (pWindowClass->lpszClassName, L"SKIV_NotificationIcon"))                 || // SKIV's thingy...
-  //(!_wcsicmp (pWindowClass->lpszClassName, L"InvisibleWindowClassNvPresent"))         || // NVIDIA SmoothMotion
-    (!_wcsicmp (pWindowClass->lpszClassName, L"TempDirect3D11OverlayWindow"))           || // Steam version of Titan Quest
-    (!_wcsicmp (pWindowClass->lpszClassName, L"TempWindowClass"))                       || // Some kind of snake oil app called smart game booster
-    (!_wcsicmp (pWindowClass->lpszClassName, L"gpdcw"))                                 || // Unknown framework referring to itself as gp in SlashZero
+  //(!wcscmp (pWindowClass->lpszClassName, L"Kiero DirectX Window"))                  || // CyberEngine
+    (        *pWindowClass->lpszClassName == L'K' &&
+     StrStrW (pWindowClass->lpszClassName, L"Kiero"))                                 || // Lovely, they shortened this in later iterations...
+    (!wcscmp (pWindowClass->lpszClassName, L"RTSSWndClass"))                          || // RTSS
+    (!wcscmp (pWindowClass->lpszClassName, L"Special K Dummy Window Class"))          || // ... that's us!
+    (!wcscmp (pWindowClass->lpszClassName, L"EOSOVHDummyWindowClass"))                || // Epic Online Store Overlay
+    (!wcscmp (pWindowClass->lpszClassName, L"CurseOverlayTemporaryDirect3D11Window")) || // Twitch
+    (!wcscmp (pWindowClass->lpszClassName, L"TestDX11WindowClass"))                   || // X-Ray Oxygen
+    (!wcscmp (pWindowClass->lpszClassName, L"static"))                                || // AMD's stupid OpenGL interop
+    (!wcscmp (pWindowClass->lpszClassName, L"SKIV_NotificationIcon"))                 || // SKIV's thingy...
+  //(!wcscmp (pWindowClass->lpszClassName, L"InvisibleWindowClassNvPresent"))         || // NVIDIA SmoothMotion
+    (!wcscmp (pWindowClass->lpszClassName, L"TempDirect3D11OverlayWindow"))           || // Steam version of Titan Quest
+    (!wcscmp (pWindowClass->lpszClassName, L"TempWindowClass"))                       || // Some kind of snake oil app called smart game booster
+    (!wcscmp (pWindowClass->lpszClassName, L"gpdcw"))                                 || // Unknown framework referring to itself as gp in SlashZero
+    (!wcscmp (pWindowClass->lpszClassName, L"GLFW3 Helper"))                          || // GLFW 3.4+ helper window
 
     // F' it, there's a pattern here, just ignore all dummies.
-    ((*pWindowClass->lpszClassName == L'D'||
-      *pWindowClass->lpszClassName == L'd' ) && StrStrIW (pWindowClass->lpszClassName, L"dummy"));
+      StrStrIW (pWindowClass->lpszClassName, L"dummy");
 
-  if ((*pWindowClass->lpszClassName == L'Q'  ||
-       *pWindowClass->lpszClassName == L'q') &&
-         StrStrIW (pWindowClass->lpszClassName, L"Qt") &&
-      (! StrStrIW (pWindowClass->lpszClassName, L"qtopengltest")))
+  // All Qt window classes save for qtopengltest should be considered valid.
+  if (StrCmpNIW (pWindowClass->lpszClassName, L"Qt", 2) == 0 &&
+    (! StrStrIW (pWindowClass->lpszClassName, L"qtopengltest")))
     return false;
 
   return
@@ -7411,14 +7509,34 @@ SK_Win32_IsDummyWindowClass (HWND hWndInstance)
   HINSTANCE   hInstance          =
     reinterpret_cast <HINSTANCE> (
 #ifndef _WIN64
-      GetWindowLongW    (hWndInstance,  GWL_HINSTANCE)
+      SK_GetWindowLongW    (hWndInstance,  GWL_HINSTANCE)
 #else
-      GetWindowLongPtrW (hWndInstance, GWLP_HINSTANCE)
+      SK_GetWindowLongPtrW (hWndInstance, GWLP_HINSTANCE)
 #endif
     );
 
   if (RealGetWindowClassW (hWndInstance, wszClassName, 127) > 0)
   {
+    //
+    // Prefer to base this decision on window class name alone, but in some
+    //   cases (i.e. GLFW) it is necessary to test based on window title also.
+    //
+    if (! StrCmpNW (wszClassName, L"GLFW", 4))
+    {
+      // GLFW 3.3 and older use the same window class for their hidden helper
+      //   window and the game's actual window; only the title is different.
+      //
+      //  * WGL is initialized using the helper window, and Zink
+      //      (OpenGL on Vulkan) will create an actual SwapChain for it.
+      wchar_t                              wszTitle [32] = {};
+      InternalGetWindowText (hWndInstance, wszTitle, 31);
+
+      if (! wcscmp (wszTitle, L"GLFW message window"))
+      {
+        return true;
+      }
+    }
+
     wnd_class.cbSize = sizeof (WNDCLASSEXW);
 
     if (GetClassInfoExW (hInstance, wszClassName, &wnd_class))
@@ -7453,10 +7571,6 @@ SK_InstallWindowHook (HWND hWnd)
          uiMsg <= 0xFFFF )    window_msg.uiMessage = uiMsg;
     else                      window_msg.uiMessage = UINT_MAX;
   }
-
-  static constexpr int                 _MaxClassLen  = 128;
-  wchar_t                    wszClass [_MaxClassLen] = { };
-  RealGetWindowClassW (hWnd, wszClass, _MaxClassLen - 1);
 
   const bool dummy_window =
     SK_Win32_IsDummyWindowClass (hWnd);
@@ -7858,9 +7972,44 @@ SK_CRAPCOM_SurrogateWindowProc ( _In_  HWND   hWnd,
     CallWindowProcA (__SK_CRAPCOM_RealWndProc, hWnd, uMsg, wParam, lParam);
 };
 
+// Was the window's class registered using DefWindowProc{A|W} as its procedure?
+//
+//  * The address of the class procedure is not enough to tell; in 32-bit games,
+//      it is the function in User32 that DefWindowProc{A|W} forwards to.
+static bool
+SK_Window_IsClassProcDefault (HWND hWnd)
+{
+  const HMODULE hModUser32 =
+    SK_GetModuleHandle (L"user32");
+
+  const auto def_proc_w = (WNDPROC)SK_GetProcAddress (hModUser32, "DefWindowProcW");
+  const auto def_proc_a = (WNDPROC)SK_GetProcAddress (hModUser32, "DefWindowProcA");
+
+  const auto hInstance = (HINSTANCE)GetClassLongPtrW (hWnd, GCLP_HMODULE);
+  const ATOM atomClass =     (ATOM)GetClassLongW    (hWnd, GCW_ATOM);
+
+  WNDCLASSEXW wnd_class_w = { .cbSize = sizeof (WNDCLASSEXW) };
+  WNDCLASSEXA wnd_class_a = { .cbSize = sizeof (WNDCLASSEXA) };
+
+  if ( GetClassInfoExW (hInstance, MAKEINTRESOURCEW (atomClass), &wnd_class_w) &&
+       ( wnd_class_w.lpfnWndProc == def_proc_w ||
+         wnd_class_w.lpfnWndProc == def_proc_a ) )
+    return true;
+
+  if ( GetClassInfoExA (hInstance, MAKEINTRESOURCEA (atomClass), &wnd_class_a) &&
+       ( wnd_class_a.lpfnWndProc == def_proc_w ||
+         wnd_class_a.lpfnWndProc == def_proc_a ) )
+    return true;
+
+  return false;
+}
+
 void
 SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
 {
+  const bool is_def_class_proc =
+    SK_Window_IsClassProcDefault (hWnd);
+
   if (SK_Win32_IsDummyWindowClass (hWnd))
   {
     return;
@@ -7964,6 +8113,15 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
     alt_proc = ( target_proc == class_proc ? wnd_proc :
                                            class_proc );
 
+  // Never hook DefWindowProc as if it belonged to the game; hook the window's
+  //   own procedure, or replace it if that is DefWindowProc as well.
+  if (is_def_class_proc)
+  {
+    target_proc = wnd_proc;
+    alt_proc    = wnd_proc;
+    ignore_proc = (wnd_proc == class_proc);
+  }
+
   const bool
     hook_func = (! config.window.dont_hook_wndproc) &&
                 (! ignore_proc);
@@ -8017,14 +8175,18 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
   {
     target_proc = wnd_proc;
 
+    // Replacing the class procedure has no effect on a window that already exists
+    const bool replace_class_proc =
+      (target_proc == class_proc) && (! is_def_class_proc);
+
     dll_log->Log ( L"[Window Mgr]  >> Hooking was impossible; installing new "
                    L"%s procedure instead (this may be undone "
-                   L"by other software).", target_proc == class_proc ?
+                   L"by other software).", replace_class_proc ?
                    L"Class" : L"Window"   );
 
     game_window.WndProc_Original = target_proc;
 
-    if (target_proc == class_proc)
+    if (replace_class_proc)
     {
       if (game_window.unicode)
         SetClassLongPtrW ( (HWND)hWnd, GCLP_WNDPROC, (LONG_PTR)SK_DetourWindowProc );
@@ -8090,6 +8252,11 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
           config.input.gamepad.scepad.hide_ds4_v2_pid =  SK_Enabled;
           changed = true;
       }
+
+      if (config.input.gamepad.scepad.show_ds4_v1_as_v2 == SK_NoPreference) {
+          config.input.gamepad.scepad.show_ds4_v1_as_v2 =  SK_Disabled;
+          changed = true;
+      }
     }
 
     if ( config.apis.last_known != SK_RenderAPI::Reserved &&
@@ -8107,8 +8274,7 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
       }
     }
 
-                   
-    if (changed)
+    if (changed && SK_IsFirstRun ())
     {
       config.utility.save_async ();
 
@@ -8127,6 +8293,10 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
   else if (! _wcsicmp (wszClassName, L"UnrealWindow"))
   {
     SK_GetCurrentRenderBackend ().windows.unreal = true;
+
+    // If the UE "plugin" ever does anything more than workaround UE's
+    extern void SK_UE_HookCrashReporter (void); // plugins/unreal.cpp
+                SK_UE_HookCrashReporter ();
 
     DisableProcessWindowsGhosting ();
 
@@ -8772,6 +8942,40 @@ sk_window_s::DefProc (
     DefWindowProc (hWnd, Msg, wParam, lParam);
 }
 
+#ifndef _M_AMD64
+// Some 32-bit games (i.e. Dragon Blaze) declare their window procedure __cdecl
+//   instead of __stdcall, so it returns without popping its 4 arguments.
+//
+//   user32 tolerates this when it dispatches messages, but a direct call from
+//     C++ leaves ESP 16 bytes short, and the caller's epilogue then pops the
+//       arguments into EDI / ESI / EBX instead of their saved values.
+//
+//  This thunk restores ESP from EBP after the call, so it works for both.
+static __declspec (naked)
+LRESULT
+WINAPI
+SK_Win32_CallWndProc_AnyABI ( WNDPROC /*lpfnWndProc*/,
+                              HWND    /*hWnd*/,
+                              UINT    /*Msg*/,
+                              WPARAM  /*wParam*/,
+                              LPARAM  /*lParam*/ )
+{
+  __asm
+  {
+    push ebp
+    mov  ebp, esp
+    push dword ptr [ebp + 18h] // lParam
+    push dword ptr [ebp + 14h] // wParam
+    push dword ptr [ebp + 10h] // Msg
+    push dword ptr [ebp + 0Ch] // hWnd
+    call dword ptr [ebp + 08h] // lpfnWndProc
+    mov  esp, ebp              // Discard args if the callee did not
+    pop  ebp
+    ret  14h
+  }
+}
+#endif
+
 LRESULT
 WINAPI
 sk_window_s::CallProc (
@@ -8784,7 +8988,11 @@ sk_window_s::CallProc (
   if (! hooked)
     return CallWindowProc (WndProc_Original, hWnd_, Msg, wParam, lParam);
   else
+#ifdef _M_AMD64
     return WndProc_Original (hWnd_, Msg, wParam, lParam);
+#else
+    return SK_Win32_CallWndProc_AnyABI (WndProc_Original, hWnd_, Msg, wParam, lParam);
+#endif
 }
 
 
@@ -8897,6 +9105,36 @@ SK_DWM_EnableMMCSS (BOOL enable)
   return
     ( DwmEnableMMCSS != nullptr ) ?
       DwmEnableMMCSS (  enable  ) : E_NOTIMPL;
+}
+
+static std::atomic_bool __SK_DWM_ImportsReady = false;
+
+void
+WINAPI
+SK_DWM_BindImports (void)
+{
+  if (SUCCEEDED (__HrLoadAllImportsForDll ("dwmapi.dll")))
+    __SK_DWM_ImportsReady = true;
+}
+
+// Does not require the window to process its message loop, see window.h
+bool
+WINAPI
+SK_DWM_HideWindow (HWND hWnd)
+{
+  SK_ShowWindowAsync (hWnd, SW_HIDE);
+
+  // Nothing may be loaded while crashing / exiting, so this only works if the
+  //   delay-loaded import was already bound by SK_DWM_BindImports (...)
+  if (! __SK_DWM_ImportsReady)
+    return false;
+
+  BOOL bCloak = TRUE;
+
+  return
+    SUCCEEDED (
+      DwmSetWindowAttribute (hWnd, DWMWA_CLOAK, &bCloak, sizeof (bCloak))
+    );
 }
 
 void
@@ -9757,7 +9995,7 @@ SK_Window_CreateTopMostFixupThread (void)
         }
       };
 
-      SK_ShowWindowAsync (game_window.hWnd, SW_HIDE);
+      SK_DWM_HideWindow (game_window.hWnd);
 
       SK_Thread_CloseSelf ();
 
@@ -10178,6 +10416,9 @@ public:
                         const std::wstring_view       path)
                      -> bool
                         {
+                          if (concat_buffer.empty ())
+                            return true;
+
                           const auto fs_path   = std::filesystem::path (path);
                           auto       directory = fs_path.parent_path   (    );
                           auto       filename  = fs_path.filename      (    );
@@ -10247,6 +10488,9 @@ public:
                       const std::wstring_view       path)
                    -> bool
                       {
+                        if (concat_buffer.empty ())
+                          return true;
+
                         const auto fs_path   = std::filesystem::path (path);
                         auto       directory = fs_path.parent_path   (    );
                         auto       filename  = fs_path.filename      (    );
@@ -10374,7 +10618,7 @@ public:
             PathRemoveExtensionW (wszHostApp);
 
             if (StrStrIA (szSource, "SpecialK_import") ||
-                StrStrIA (szSource, SK_WideCharToUTF8 (wszHostApp).c_str ()))
+                StrStrIA (szSource, SK_WideCharToANSI (wszHostApp).c_str ()))
             {
               std::filesystem::path dest =
                 SK_GetConfigPath ();
@@ -10385,6 +10629,9 @@ public:
                         const std::wstring_view       path)
                      -> bool
                         {
+                          if (concat_buffer.empty ())
+                            return true;
+
                           const auto fs_path   = std::filesystem::path (path);
                           auto       directory = fs_path.parent_path   (    );
                           auto       filename  = fs_path.filename      (    );
@@ -10454,6 +10701,9 @@ public:
                       const std::wstring_view       path)
                    -> bool
                       {
+                        if (concat_buffer.empty ())
+                          return true;
+
                         const auto fs_path   = std::filesystem::path (path);
                         auto       directory = fs_path.parent_path   (    );
                         auto       filename  = fs_path.filename      (    );

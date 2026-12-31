@@ -1243,9 +1243,9 @@ struct SK_HID_OverlappedRequest {
 
 struct SK_HID_DeviceFile {
   HIDP_CAPS         hidpCaps                           = { };
-  wchar_t           wszProductName      [2048]         = { };
-  wchar_t           wszManufacturerName [2048]         = { };
-  wchar_t           wszSerialNumber     [2048]         = { };
+  wchar_t           wszProductName      [128]          = { };
+  wchar_t           wszManufacturerName [128]          = { };
+  wchar_t           wszSerialNumber     [128]          = { };
   wchar_t           wszDevicePath       [MAX_PATH + 2] = { };
   sk_input_dev_type device_type                        = sk_input_dev_type::Other;
   USHORT            device_vid                         = 0x0;
@@ -1275,8 +1275,12 @@ struct SK_HID_DeviceFile {
   concurrency::concurrent_unordered_map <DWORD,        std::vector <byte>>       _blockedInputReportsBySize;
 };
 
-extern concurrency::concurrent_vector        <SK_HID_PlayStationDevice>  SK_HID_PlayStationControllers;
-extern concurrency::concurrent_unordered_map <HANDLE, SK_HID_DeviceFile> SK_HID_DeviceFiles;
+//
+// These will never be destroyed because they are referenced via hook code that remains in-place after the DLL unloads.
+//
+
+extern concurrency::concurrent_vector        <SK_HID_PlayStationDevice>&  SK_HID_PlayStationControllers;
+extern concurrency::concurrent_unordered_map <HANDLE, SK_HID_DeviceFile>& SK_HID_DeviceFiles;
 
 bool SK_ImGui_HasXboxController          (void);
 bool SK_ImGui_HasPlayStationController   (void);

@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -385,12 +383,7 @@ SK_FetchVersionInfo1 (const wchar_t* wszProduct, bool force)
   }
 
   HINTERNET hInetRoot =
-    InternetOpen (
-      L"Special K Auto-Update",
-        INTERNET_OPEN_TYPE_DIRECT,
-          nullptr, nullptr,
-            0x00
-    );
+    SK_COMPAT_InternetOpen (L"Special K Auto-Update");
 
   if (! hInetRoot)
   {
@@ -873,12 +866,7 @@ SK_FetchVersionInfo2 ( const wchar_t* wszProduct,
   }
 
   HINTERNET hInetRoot =
-    InternetOpen (
-      L"Special K Auto-Update",
-        INTERNET_OPEN_TYPE_DIRECT,
-          nullptr, nullptr,
-            0x00
-    );
+    SK_COMPAT_InternetOpen (L"Special K Auto-Update");
 
   if (! hInetRoot)
   {
@@ -1180,9 +1168,21 @@ SK_Version_GetLastCheckTime_WStr (void)
     }
   }
 
-  WIN32_FIND_DATA FindFileData;
+  WIN32_FIND_DATA FindFileData = { };
   HANDLE            hFileBackup =
     FindFirstFile (SK_Version_GetRepoIniPath ().c_str (), &FindFileData);
+
+  // The file does not exist until the first successful version check
+  if (hFileBackup == INVALID_HANDLE_VALUE)
+  {
+    *cached_time = L"N/A";
+
+    last_check =
+      ReadULongAcquire (&__SK_LastVersionCheckTime);
+
+    return
+      cached_time.get ();
+  }
 
   FILETIME   ftModified = { };
   SYSTEMTIME stModified = { };

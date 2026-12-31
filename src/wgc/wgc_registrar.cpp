@@ -133,39 +133,6 @@ CreateGuidString (void)
   return guidStr;
 }
 
-// Scans target key children for an existing absolute path match
-bool
-CheckDuplicate (CRegKey& parentRootKey, const std::wstring& exePath)
-{
-  wchar_t                      child_name [256];
-  DWORD   capacity = _countof (child_name);
-  DWORD   idx      = 0;
-
-  while (parentRootKey.EnumKey (idx, child_name, &capacity) == ERROR_SUCCESS)
-  {
-    CRegKey childKey;
-
-    if (childKey.Open (parentRootKey, child_name, KEY_READ) == ERROR_SUCCESS)
-    {
-      wchar_t                 matched_path [MAX_PATH];
-      ULONG chars = _countof (matched_path);
-
-      if (childKey.QueryStringValue (L"MatchedExeFullPath", matched_path, &chars) == ERROR_SUCCESS)
-      {
-        if (! _wcsicmp (matched_path, exePath.c_str ()))
-        {
-          return true;
-        }
-      }
-    }
-
-    idx++;
-
-    capacity = _countof (child_name);
-  }
-  return false;
-}
-
 std::wstring
 SK_Win32_ToLowerInvariant (const std::wstring& input)
 {
@@ -194,192 +161,540 @@ SK_Win32_ToLowerInvariant (const std::wstring& input)
   return output;
 }
 
-bool
-SK_WGC_AddGameIfNeeded (const wchar_t* wszExePath)
+#define WGC_CHILDREN_ROOT LR"(System\GameConfigStore\Children)"
+#define WGC_PARENTS_ROOT  LR"(System\GameConfigStore\Parents)"
+
+// "Type 1" records with both of these flags set are treated as games by Windows
+constexpr DWORD WGC_TYPE_GAME  = 0x01;
+constexpr DWORD WGC_FLAGS_GAME = 0x11;
+
+struct WGC_Record
 {
-  CRegKey              hkGameConfigParentsRoot;
-  CRegKey              hkGameConfigChildRoot;
-  if (ERROR_SUCCESS == hkGameConfigChildRoot.  Open (HKEY_CURRENT_USER, LR"(System\GameConfigStore\Children)") &&
-      ERROR_SUCCESS == hkGameConfigParentsRoot.Open (HKEY_CURRENT_USER, LR"(System\GameConfigStore\Parents)"))
+  std::wstring guid;
+  std::wstring exe_path;         // MatchedExeFullPath (not present until Windows has matched the record)
+  std::wstring exe_parent_dir;   // ExeParentDirectory
+  std::wstring working_dir;      // WorkingDirectory
+  DWORD        type     = 0;
+  DWORD        revision = 0;
+  DWORD        flags    = 0;
+  bool         exists   = false;
+  bool         titled   = false; // Has an Xbox Title ID
+  bool         has_utm  = false; // Has a UtmItemId, assigned by Windows
+  bool         ours     = false; // Written by Special K and never updated by Windows since
+
+  bool isGame (void) const
   {
-    bool is_a_game = false;
+    return exists && type == WGC_TYPE_GAME && (flags & WGC_FLAGS_GAME) == WGC_FLAGS_GAME;
+  }
 
-    wchar_t         wszExeFile [MAX_PATH + 2] = {};
-    wcsncpy_s      (wszExeFile, MAX_PATH, wszExePath, _TRUNCATE);
-    PathStripPathW (wszExeFile);
+  // Originates from Windows' Known Game List; records added by the user or by SK are Revision 1
+  bool isKnownGame (void) const
+  {
+    return isGame () && revision > 1;
+  }
+};
 
-    const auto wszExeFileLower =
-      SK_Win32_ToLowerInvariant (wszExeFile);
+// CRegKey::Query{Multi}StringValue (...) fails with ERROR_INVALID_DATA if a string is not correctly terminated.
+//
+//   Windows itself writes 'Children' without the second null-terminator, so it is necessary to use
+//     RegGetValueW (...), which adds any missing terminators.
+LSTATUS
+SK_WGC_GetStrings (HKEY hKey, const wchar_t* wszName, DWORD dwTypeFlags, std::vector <wchar_t>& buffer)
+{
+  LSTATUS status = ERROR_MORE_DATA;
+  DWORD   cbData = 1024 * sizeof (wchar_t);
 
-    const std::wstring parentKeyName =
-      GetSha1Utf16Le (wszExeFileLower.c_str ());
+  // The value might grow between calls
+  for ( int tries = 0 ; tries < 8 && status == ERROR_MORE_DATA ; ++tries )
+  {
+    buffer.assign (cbData / sizeof (wchar_t) + 2, L'\0');
 
-    CRegKey              hkParentKey;
-    if (ERROR_SUCCESS == hkParentKey.Open (hkGameConfigParentsRoot, parentKeyName.c_str ()))
+    cbData = static_cast <DWORD> (buffer.size () * sizeof (wchar_t));
+    status = RegGetValueW (hKey, nullptr, wszName, dwTypeFlags, nullptr, buffer.data (), &cbData);
+  }
+
+  if (status != ERROR_SUCCESS)
+    buffer.assign (2, L'\0');
+
+  return status;
+}
+
+std::wstring
+SK_WGC_GetString (HKEY hKey, const wchar_t* wszName)
+{
+  std::vector <wchar_t>            buffer;
+  SK_WGC_GetStrings (hKey, wszName, RRF_RT_REG_SZ, buffer);
+
+  return buffer.data ();
+}
+
+// Success and an empty list if the value does not exist, any other failure means that the contents are unknown.
+LSTATUS
+SK_WGC_GetChildren (HKEY hParentKey, std::vector <std::wstring>& children)
+{
+  children.clear ();
+
+  std::vector <wchar_t> buffer;
+
+  const LSTATUS status =
+    SK_WGC_GetStrings (hParentKey, L"Children", RRF_RT_REG_MULTI_SZ, buffer);
+
+  if (status == ERROR_FILE_NOT_FOUND)
+    return ERROR_SUCCESS;
+
+  if (status == ERROR_SUCCESS)
+  {
+    for (const wchar_t* p = buffer.data (); *p != L'\0'; p += children.back ().length () + 1)
     {
-      std::vector <std::wstring> child_key_names;
-      ULONG                      children_key_size = 0;
-
-      // MultiString values are double-null terminated, so a size of 2 means an empty list. Only proceed if there's something there.
-      if (hkParentKey.QueryMultiStringValue (L"Children", NULL, &children_key_size) == ERROR_SUCCESS &&
-                                                                 children_key_size > 2)
-      {
-        children_key_size += 2;
-
-        std::vector <wchar_t> buffer (children_key_size);
-
-        if (hkParentKey.QueryMultiStringValue (L"Children", buffer.data (), &children_key_size) == ERROR_SUCCESS)
-        {
-          wchar_t* p = buffer.data ();
-          while (*p)
-          {
-            std::wstring child_str (p);
-
-#ifdef SK_BUILTIN
-            SK_LOGi1 (L"Child Key: %ws", child_str.c_str ());
-#endif
-            p += child_str.length () + 1;
-
-            child_key_names.emplace_back (std::move (child_str));
-          }
-        }
-      }
-
-      for ( auto& child_key_name : child_key_names )
-      {
-        ULONG    ulMatchedExeFullPathLen = MAX_PATH;
-        wchar_t wszMatchedExeFullPath     [MAX_PATH + 2] = {};
-
-        CRegKey
-            hkChildKey;
-        if (hkChildKey.Open (hkGameConfigChildRoot, child_key_name.c_str ()) == ERROR_SUCCESS &&
-            hkChildKey.QueryStringValue (L"MatchedExeFullPath",
-                                        wszMatchedExeFullPath,
-                                        &ulMatchedExeFullPathLen)            == ERROR_SUCCESS)
-        {
-#ifdef SK_BUILTIN
-          SK_LOGi1 (
-            L"wcscmp (%ws, %ws) = %d", wszMatchedExeFullPath, wszExePath,
-              wcscmp (                 wszMatchedExeFullPath, wszExePath) );
-#endif
-
-          if (! wcscmp (wszMatchedExeFullPath, wszExePath))
-          {
-#ifdef SK_BUILTIN
-            if (config.system.log_level > 0)
-              SK_ImGui_Warning (L"Game Detection: This is a game!");
-#endif
-
-            is_a_game = true;
-            break;
-          }
-        }
-      }
-    }
-
-    if (! is_a_game)
-    {
-      wchar_t             wszExeParentDir [MAX_PATH + 2] = { };
-      wcsncpy_s          (wszExeParentDir, MAX_PATH, wszExePath, _TRUNCATE);
-      PathRemoveFileSpec (wszExeParentDir);
-
-      {
-        std::vector <BYTE> parentBlob =
-          ProtectLocalMachineUtf16Le (wszExeFileLower);
-
-        // Calculate current 64-bit UTC file time
-        FILETIME                  ft = {};
-        GetSystemTimeAsFileTime (&ft);
-
-        ULARGE_INTEGER
-          uli          = {};
-          uli.LowPart  = ft.dwLowDateTime;
-          uli.HighPart = ft.dwHighDateTime;
-
-        ULONGLONG lastAccessedTime = uli.QuadPart;
-
-        auto childGuid = CreateGuidString ();
-        auto gameGuid  = CreateGuidString ();
-
-#ifdef SK_BUILTIN
-        if (config.system.log_level > 0)
-          SK_ImGui_Warning (SK_FormatStringW (L"New Game GUID: %ws", childGuid.c_str ()).c_str ());
-#endif
-
-        // Create subkeys inside Children and Parents path trees
-        CRegKey parentSubKey,
-                 childSubKey;
-        if (parentSubKey.Create (hkGameConfigParentsRoot, parentKeyName.c_str (), REG_NONE, REG_OPTION_NON_VOLATILE, KEY_READ|KEY_WRITE) == ERROR_SUCCESS
-          && childSubKey.Create (hkGameConfigChildRoot,   childGuid    .c_str (), REG_NONE, REG_OPTION_NON_VOLATILE, KEY_READ|KEY_WRITE) == ERROR_SUCCESS)
-        {
-          // Write properties to the Child GUID target path
-          childSubKey.SetStringValue (L"ExeParentDirectory",   wszExeParentDir);
-          childSubKey.SetDWORDValue  (L"Type",                             0x1);
-          childSubKey.SetDWORDValue  (L"Revision",                         0x1);
-          childSubKey.SetDWORDValue  (L"Flags",                           0x11);
-          childSubKey.SetBinaryValue (L"Parent",           parentBlob.data (),
-                                      static_cast <ULONG> (parentBlob.size ()));
-          childSubKey.SetStringValue (L"GameDVR_GameGUID",   gameGuid.c_str ());
-          childSubKey.SetStringValue (L"MatchedExeFullPath",        wszExePath);
-          childSubKey.SetQWORDValue  (L"LastAccessed",        lastAccessedTime);
-
-          // Update parent's 'Children' MultiString properties
-          std::vector <std::wstring> children_array;
-          ULONG                      multi_str_size = 0;
-
-          // Query existing MultiString buffer sizing requirement
-          if(parentSubKey.QueryMultiStringValue (L"Children", NULL, &multi_str_size) == ERROR_SUCCESS &&
-                                                                     multi_str_size > 2)
-          {
-            std::vector <wchar_t>                                buffer          (multi_str_size);
-            if (parentSubKey.QueryMultiStringValue (L"Children", buffer.data (), &multi_str_size) == ERROR_SUCCESS)
-            {
-              wchar_t* p = buffer.data ();
-              while (*p)
-              {
-                std::wstring child_str (p);
-
-                p += child_str.length () + 1;
-
-                children_array.emplace_back (std::move (child_str));
-              }
-            }
-          }
-
-          // Ensure uniqueness and avoid array duplicates before adding
-          if (std::find (children_array.begin (), children_array.end (), childGuid) == children_array.end ())
-          {
-            children_array.emplace_back (std::move (childGuid));
-          }
-
-          // Reconstruct MultiString structure bytes block (sequences ending with double null bytes)
-          std::vector <wchar_t> multiStringBuffer;
-
-          for (const auto& str : children_array)
-          {
-            // If there is no matching Child record, then remove this from Parents in order
-            //   to prevent Windows from ignoring ALL of the children.
-            CRegKey
-                hkChildKey;
-            if (hkChildKey.Open (hkGameConfigChildRoot, str.c_str ()) == ERROR_SUCCESS)
-            {
-              multiStringBuffer.insert    (multiStringBuffer.end (),
-                                           str.begin (), str.end ());
-              multiStringBuffer.push_back (L'\0');
-            }
-          }
-
-          multiStringBuffer.push_back (L'\0');
-
-          RegSetValueExW (parentSubKey.m_hKey, L"Children", 0, REG_MULTI_SZ,
-              reinterpret_cast <const BYTE *> (multiStringBuffer.data ()), 
-                   static_cast <DWORD>        (multiStringBuffer.size () * sizeof (wchar_t)));
-
-          return true;
-        }
-      }
+      children.emplace_back (p);
     }
   }
 
-  return false;
+  return status;
+}
+
+LSTATUS
+SK_WGC_SetChildren (HKEY hParentKey, const std::vector <std::wstring>& children)
+{
+  std::vector <wchar_t> buffer;
+
+  for (const auto& str : children)
+  {
+    buffer.insert    (buffer.end (), str.begin (), str.end ());
+    buffer.push_back (L'\0');
+  }
+
+  buffer.push_back (L'\0');
+
+  return
+    RegSetValueExW ( hParentKey, L"Children", 0, REG_MULTI_SZ,
+                       reinterpret_cast <const BYTE *> (buffer.data ()),
+                            static_cast <DWORD>        (buffer.size () * sizeof (wchar_t)) );
+}
+
+// Only SK writes a correctly terminated list, so this detects lists that have been modified by SK.
+bool
+SK_WGC_IsListModifiedBySK (HKEY hParentKey)
+{
+  DWORD                          cbData = 0;
+  if (RegQueryValueExW (hParentKey, L"Children", nullptr, nullptr, nullptr,  &cbData) != ERROR_SUCCESS || cbData < 2 * sizeof (wchar_t))
+    return false;
+
+  std::vector <wchar_t> buffer (cbData / sizeof (wchar_t) + 1);
+
+  if (RegQueryValueExW (hParentKey, L"Children", nullptr, nullptr, reinterpret_cast <BYTE *> (buffer.data ()), &cbData) != ERROR_SUCCESS)
+    return false;
+
+  const size_t len =
+    cbData / sizeof (wchar_t);
+
+  return len >= 2 && buffer [len - 1] == L'\0' && buffer [len - 2] == L'\0';
+}
+
+WGC_Record
+SK_WGC_ReadRecord (HKEY hChildRoot, const std::wstring& guid)
+{
+  WGC_Record
+    record;
+    record.guid = guid;
+
+  CRegKey                  hkRecord;
+  const LSTATUS   status = hkRecord.Open (hChildRoot, guid.c_str (), KEY_READ);
+
+  // Failing to open a record for any other reason does not mean it can be dropped
+  record.exists = status != ERROR_FILE_NOT_FOUND &&
+                  status != ERROR_PATH_NOT_FOUND;
+
+  if (status != ERROR_SUCCESS)
+    return record;
+
+  hkRecord.QueryDWORDValue (L"Type",     record.type);
+  hkRecord.QueryDWORDValue (L"Revision", record.revision);
+  hkRecord.QueryDWORDValue (L"Flags",    record.flags);
+
+  record.exe_path       = SK_WGC_GetString (hkRecord, L"MatchedExeFullPath");
+  record.exe_parent_dir = SK_WGC_GetString (hkRecord, L"ExeParentDirectory");
+  record.working_dir    = SK_WGC_GetString (hkRecord, L"WorkingDirectory");
+  record.titled         = RegQueryValueExW (hkRecord, L"TitleId", nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+  record.has_utm        = RegQueryValueExW (hkRecord, L"UtmItemId", nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+
+  // Records created by Windows have an identical layout, but start with Type; this tells SK's records
+  //   apart from those the user has added using Game Bar ("Remember this is a game").
+  wchar_t wszFirstValue [64] = {};
+  DWORD   dwNameLen          = _countof (wszFirstValue);
+
+  record.ours =
+    record.type == WGC_TYPE_GAME && record.revision == 1 && (! record.titled) &&
+      RegEnumValueW (hkRecord, 0, wszFirstValue, &dwNameLen, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS &&
+        0 == _wcsicmp (wszFirstValue, L"ExeParentDirectory");
+
+  return record;
+}
+
+// The (lowercase) executable filename a record belongs to; encrypted, and needed only when a record was never matched.
+std::wstring
+SK_WGC_GetParentName (HKEY hChildRoot, const std::wstring& guid)
+{
+  std::wstring name;
+
+  CRegKey hkRecord;
+  ULONG   cbData = 0;
+
+  if (hkRecord.Open (hChildRoot, guid.c_str (), KEY_READ) != ERROR_SUCCESS ||
+      hkRecord.QueryBinaryValue (L"Parent", nullptr, &cbData) != ERROR_SUCCESS || cbData == 0)
+    return name;
+
+  std::vector <BYTE> blob (cbData);
+
+  if (hkRecord.QueryBinaryValue (L"Parent", blob.data (), &cbData) != ERROR_SUCCESS)
+    return name;
+
+  DATA_BLOB dataIn  = { cbData, blob.data () };
+  DATA_BLOB dataOut = { };
+
+  if (CryptUnprotectData (&dataIn, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &dataOut))
+  {
+    name.assign (reinterpret_cast <const wchar_t *> (dataOut.pbData),
+                                                     dataOut.cbData / sizeof (wchar_t));
+    LocalFree   (                                    dataOut.pbData);
+
+    while (! name.empty () && name.back () == L'\0')
+      name.pop_back ();
+  }
+
+  return name;
+}
+
+// Does Windows consider the executable a game because of this Known Game List record?
+bool
+SK_WGC_IsCoveredBy (const WGC_Record& record, const std::wstring& exe_path, const std::wstring& exe_dir_lower)
+{
+  if (! record.isKnownGame ())
+    return false;
+
+  if (0 == _wcsicmp (record.exe_path.c_str (), exe_path.c_str ()))
+    return true;
+
+  const auto parent_dir =
+    SK_Win32_ToLowerInvariant (record.exe_parent_dir);
+  const auto working_dir =
+    SK_Win32_ToLowerInvariant (record.working_dir);
+
+  if (! parent_dir.empty ())
+  {
+    // Full path (was originally not a Known Game List record)
+    if (parent_dir.find (L'\\') != std::wstring::npos)
+    {
+      if (parent_dir != exe_dir_lower)
+        return false;
+    }
+
+    // Otherwise, a partial name of any of the parent directories
+    else if (exe_dir_lower.find (parent_dir) == std::wstring::npos)
+      return false;
+  }
+
+  // The full name of any of the parent directories
+  if (! working_dir.empty () &&
+      (exe_dir_lower + L"\\").find (L"\\" + working_dir + L"\\") == std::wstring::npos)
+    return false;
+
+  return true;
+}
+
+// Find Known Game List records for an executable that its parent does not reference.
+//
+//   SK used to overwrite the list of children rather than adding to it, which detached the original records and
+//     broke anything that needs their Title ID (e.g. Xbox presence).
+std::vector <WGC_Record>
+SK_WGC_FindDetachedRecords (HKEY hChildRoot, const std::wstring& exe_file_lower, const std::vector <WGC_Record>& linked)
+{
+  std::vector <WGC_Record> detached;
+
+  DWORD min_revision = 2;
+
+  // Records from older revisions than what is already in the list have been superseded
+  for (const auto& record : linked)
+  {
+    if (record.isKnownGame ())
+      min_revision = (std::max) (min_revision, record.revision);
+  }
+
+  wchar_t wszGuid [256] = {};
+  DWORD   dwNameLen     = _countof (wszGuid);
+
+  for ( DWORD idx = 0 ; RegEnumKeyExW (hChildRoot, idx, wszGuid, &dwNameLen, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS ;
+              ++idx )
+  {
+    dwNameLen = _countof (wszGuid);
+
+    if (std::any_of (linked.begin (), linked.end (), [&](const WGC_Record& record) { return 0 == _wcsicmp (record.guid.c_str (), wszGuid); }))
+      continue;
+
+    // Skip as many records as possible before reading (and decrypting) all of their data, there can be hundreds
+    {
+      CRegKey hkRecord;
+      DWORD   revision = 0;
+
+      if (hkRecord.Open (hChildRoot, wszGuid, KEY_READ)         != ERROR_SUCCESS ||
+          hkRecord.QueryDWORDValue (L"Revision", revision)      != ERROR_SUCCESS || revision < min_revision)
+        continue;
+
+      const auto exe_path =
+        SK_WGC_GetString (hkRecord, L"MatchedExeFullPath");
+
+      if (! exe_path.empty () &&
+            _wcsicmp (PathFindFileNameW (exe_path.c_str ()), exe_file_lower.c_str ()) != 0)
+        continue;
+    }
+
+    auto record =
+      SK_WGC_ReadRecord (hChildRoot, wszGuid);
+
+    if (! record.isKnownGame ())
+      continue;
+
+    if (SK_WGC_GetParentName (hChildRoot, record.guid) != exe_file_lower)
+      continue;
+
+    if (record.revision > min_revision)
+    {
+      min_revision = record.revision;
+      detached.clear ();
+    }
+
+    detached.emplace_back (std::move (record));
+  }
+
+  return detached;
+}
+
+bool
+SK_WGC_AddGameIfNeeded (const wchar_t* wszExePath)
+{
+  if (wszExePath == nullptr || *wszExePath == L'\0')
+    return false;
+
+  CRegKey hkGameConfigParentsRoot;
+  CRegKey hkGameConfigChildRoot;
+
+  if (hkGameConfigChildRoot.  Open (HKEY_CURRENT_USER, WGC_CHILDREN_ROOT) != ERROR_SUCCESS ||
+      hkGameConfigParentsRoot.Open (HKEY_CURRENT_USER, WGC_PARENTS_ROOT)  != ERROR_SUCCESS)
+    return false;
+
+  const std::wstring exe_path       = wszExePath;
+  const std::wstring exe_file_lower = SK_Win32_ToLowerInvariant (PathFindFileNameW (wszExePath));
+  const std::wstring parent_name    = GetSha1Utf16Le (exe_file_lower);
+
+  const size_t       dir_end        = exe_path.find_last_of (L"\\/");
+  const std::wstring exe_dir        = dir_end != std::wstring::npos ? exe_path.substr (0, dir_end)
+                                                                    : std::wstring ();
+  const std::wstring exe_dir_lower  = SK_Win32_ToLowerInvariant (exe_dir);
+
+  // An empty name would open the root key
+  if (exe_file_lower.empty () || parent_name.empty ())
+    return false;
+
+  std::vector <WGC_Record> records;
+
+  bool modified_by_sk = false;
+  bool needs_update   = false;
+
+  {
+    CRegKey                  hkParent;
+    const LSTATUS   status = hkParent.Open (hkGameConfigParentsRoot, parent_name.c_str (), KEY_READ);
+
+    if (status == ERROR_SUCCESS)
+    {
+      std::vector <std::wstring>                  children;
+      if (SK_WGC_GetChildren (hkParent, children) != ERROR_SUCCESS)
+        return false; // Contents are unknown; must not be overwritten
+
+      for (const auto& child : children)
+        records.emplace_back (SK_WGC_ReadRecord (hkGameConfigChildRoot, child));
+
+      modified_by_sk =
+        SK_WGC_IsListModifiedBySK (hkParent);
+    }
+
+    else if (status != ERROR_FILE_NOT_FOUND)
+      return false;
+  }
+
+  // Can this executable be found using the current list?
+  const auto isCovered = [&](void)
+  {
+    return std::any_of (records.begin (), records.end (),
+      [&](const WGC_Record& record) { return SK_WGC_IsCoveredBy (record, exe_path, exe_dir_lower); });
+  };
+
+  bool covered =
+    isCovered ();
+
+  // Repair lists that were overwritten by older versions of SK
+  if (modified_by_sk && ! covered)
+  {
+    const auto detached =
+      SK_WGC_FindDetachedRecords (hkGameConfigChildRoot, exe_file_lower, records);
+
+    if (! detached.empty ())
+    {
+      records.insert (records.begin (), detached.begin (), detached.end ());
+
+      needs_update = true;
+      covered      = isCovered ();
+
+#ifdef SK_BUILTIN
+      SK_LOGi0 (L"Restored %zu Known Game List record(s) for %ws", detached.size (), exe_file_lower.c_str ());
+#endif
+    }
+  }
+
+  // Records from SK have no Title ID and are redundant if the game is known to Windows.
+  //
+  //   Even if a game is not known to Windows, it needs only one record. All records are listed in Windows'
+  //     graphics settings, regardless of being referenced, so redundant records need to be deleted.
+  std::vector <std::wstring> redundant;
+
+  {
+    const auto isOurs = [&](const WGC_Record& record)
+    {
+      return record.ours && 0 == _wcsicmp (record.exe_path.c_str (), exe_path.c_str ());
+    };
+
+    std::wstring keep;
+
+    if (! covered)
+    {
+      auto it =
+        std::find_if (records.begin (), records.end (), [&](const WGC_Record& record) { return isOurs (record) && record.has_utm; });
+
+      if (it == records.end ())
+          it = std::find_if (records.begin (), records.end (), isOurs);
+
+      if (it != records.end ())
+        keep = it->guid;
+    }
+
+    const auto first =
+      std::remove_if (records.begin (), records.end (),
+        [&](const WGC_Record& record)
+        {
+          if (! isOurs (record) || record.guid == keep)
+            return false;
+
+          // Windows has associated something with this record, so it must continue to exist
+          if (record.has_utm)
+            return covered;
+
+          redundant.emplace_back (record.guid);
+
+          return true;
+        });
+
+    if (first != records.end ())
+    {
+      records.erase (first, records.end ());
+
+      needs_update = true;
+    }
+  }
+
+  const bool is_a_game = covered ||
+    std::any_of (records.begin (), records.end (),
+      [&](const WGC_Record& record) { return 0 == _wcsicmp (record.exe_path.c_str (), exe_path.c_str ()); });
+
+#ifdef SK_BUILTIN
+  if (is_a_game && config.system.log_level > 0)
+    SK_ImGui_Warning (L"Game Detection: This is a game!");
+#endif
+
+  if (is_a_game && ! needs_update)
+    return false;
+
+  std::wstring new_guid;
+
+  if (! is_a_game)
+  {
+    const auto game_guid  = CreateGuidString ();
+               new_guid   = CreateGuidString ();
+
+    const auto parentBlob =
+      ProtectLocalMachineUtf16Le (exe_file_lower);
+
+    if (new_guid.empty () || game_guid.empty () || parentBlob.empty ())
+      return false;
+
+#ifdef SK_BUILTIN
+    if (config.system.log_level > 0)
+      SK_ImGui_Warning (SK_FormatStringW (L"New Game GUID: %ws", new_guid.c_str ()).c_str ());
+#endif
+
+    // Calculate current 64-bit UTC file time
+    FILETIME                  ft = {};
+    GetSystemTimeAsFileTime (&ft);
+
+    ULARGE_INTEGER
+      uli          = {};
+      uli.LowPart  = ft.dwLowDateTime;
+      uli.HighPart = ft.dwHighDateTime;
+
+    CRegKey hkChild;
+    if (hkChild.Create (hkGameConfigChildRoot, new_guid.c_str (), REG_NONE, REG_OPTION_NON_VOLATILE, KEY_READ|KEY_WRITE) != ERROR_SUCCESS)
+      return false;
+
+    // nb: ExeParentDirectory must be written first, see WGC_Record::ours
+    hkChild.SetStringValue (L"ExeParentDirectory",     exe_dir.c_str ());
+    hkChild.SetDWORDValue  (L"Type",                     WGC_TYPE_GAME);
+    hkChild.SetDWORDValue  (L"Revision",                             1);
+    hkChild.SetDWORDValue  (L"Flags",                   WGC_FLAGS_GAME);
+    hkChild.SetBinaryValue (L"Parent",              parentBlob.data (),
+                              static_cast <ULONG> (parentBlob.size ()));
+    hkChild.SetStringValue (L"GameDVR_GameGUID",   game_guid.c_str ());
+    hkChild.SetStringValue (L"MatchedExeFullPath",  exe_path.c_str ());
+    hkChild.SetQWORDValue  (L"LastAccessed",              uli.QuadPart);
+
+    WGC_Record
+      record;
+      record.guid   = new_guid;
+      record.exists = true;
+
+    records.emplace_back (std::move (record));
+  }
+
+  // If there is no matching Child record, then remove it from Parents in order
+  //   to prevent Windows from ignoring ALL of the children.
+  std::vector <std::wstring> children;
+
+  for (const auto& record : records)
+  {
+    if (record.exists && std::find (children.begin (), children.end (), record.guid) == children.end ())
+      children.emplace_back (record.guid);
+  }
+
+  CRegKey hkParent;
+  if (hkParent.Create (hkGameConfigParentsRoot, parent_name.c_str (), REG_NONE, REG_OPTION_NON_VOLATILE, KEY_READ|KEY_WRITE) != ERROR_SUCCESS ||
+      SK_WGC_SetChildren (hkParent, children) != ERROR_SUCCESS)
+  {
+    // Do not leave a record behind that nothing references
+    if (! new_guid.empty ())
+      hkGameConfigChildRoot.DeleteSubKey (new_guid.c_str ());
+
+    return false;
+  }
+
+  // Nothing references these anymore
+  for (const auto& guid : redundant)
+  {
+    if (std::find (children.begin (), children.end (), guid) == children.end ())
+      hkGameConfigChildRoot.DeleteSubKey (guid.c_str ());
+  }
+
+#ifdef SK_BUILTIN
+  if (! redundant.empty ())
+    SK_LOGi0 (L"Removed %zu redundant record(s) for %ws", redundant.size (), exe_file_lower.c_str ());
+#endif
+
+  return
+    (! new_guid.empty ());
 }

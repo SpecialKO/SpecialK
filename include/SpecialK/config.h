@@ -164,7 +164,7 @@ struct sk_config_t
       __cpuid (cpuid, 0x80000007);
 #else
       __llvm_cpuid (0x80000007, cpuid [0], cpuid [1],
-                                cpuid [1], cpuid [2]);
+                                cpuid [2], cpuid [3]);
 #endif
 
       SK_TscFreq =
@@ -221,15 +221,11 @@ struct sk_config_t
       __cpuid (cpuid, 0x80000001);
 #else
       __llvm_cpuid (0x80000001, cpuid [0], cpuid [1],
-                                cpuid [1], cpuid [2]);
+                                cpuid [2], cpuid [3]);
 #endif
 
     // MWAITX = ECX Bit 29 (8000_0001h)
-    SK_CPU_HasMWAITX = (cpuid [2] & (1 << 28)) != 0;
-
-    if (! SK_CPU_HasMWAITX)
-          SK_CPU_HasMWAITX =
-      SK_CPU_TestForMWAITX ();
+    SK_CPU_HasMWAITX = (cpuid [2] & (1 << 29)) != 0;
 
     SK_PerfTicksPerMs = SK_PerfFreq / 1000LL;
   }
@@ -477,6 +473,8 @@ struct sk_config_t
     bool        crapcom_mode          = false;  // Workaround for CAPCOM DRM
     bool        disable_integration   = false;  // Specifically disables Steam integration,
                                                 //   while allowing other stores...
+    bool        test_interface_vers   = false;  // Find maximum supported versions for debug;
+                                                //   pisses off cracks (unintentional).
 
     struct screenshot_handler_s {
       bool      enable_hook           =  true;
@@ -958,6 +956,17 @@ struct sk_config_t
       } debug;
     } gl;
 
+    struct {
+      bool    use_dxgi_present_ids = false;
+      struct {
+#ifdef _DEBUG
+        bool  enable               = true;
+#else
+        bool  enable               = false;
+#endif
+      } debug;
+    } vk;
+
     struct osd_s {
       ULONG64 _last_vidcap_frame   = 0;
       ULONG64 _last_normal_frame   = 0;
@@ -982,6 +991,7 @@ struct sk_config_t
       bool    force_8bpc           = false; ///< UNUSED
       bool    force_10bpc          = false; ///< D3D9/11/12
       bool    force_16bpc          = false; ///< UNUSED
+      bool    interop_10bpc        = false; ///< NV DRIVER HACK to stop SwapChain recreation
     } output;
 
     struct {
@@ -1100,6 +1110,7 @@ struct sk_config_t
       bool    bypass_ansel        =  true;
       bool    reflex_never_sleeps = false; // Game never calls Reflex Sleep
       bool    reflex_non_monotonic= false; // Game's Reflex latency marker frame IDs are invalid
+      bool    need_dx11_vk_interop= false;
     } bugs;
     struct reflex_s {
       int     enforcement_site    =      1;
@@ -1223,14 +1234,14 @@ struct sk_config_t
         bool  blackout_api        = false;
         bool  emulate             = false;
         bool  debug               = false;
-        float deadzone            =  5.0f; // 5% Left/Right Analog Stick Deadzone
-        bool  invert_lx           =  false;
-        bool  invert_ly           =  false;
-        bool  invert_rx           =  false;
-        bool  invert_ry           =  false;
-        bool  swap_sticks         =  false;
-        bool  swap_a_b            =  false;
-        bool  swap_x_y            =  false;
+        float deadzone            =  0.0f; // 0% Left/Right Analog Stick Deadzone
+        bool  invert_lx           = false;
+        bool  invert_ly           = false;
+        bool  invert_rx           = false;
+        bool  invert_ry           = false;
+        bool  swap_sticks         = false;
+        bool  swap_a_b            = false;
+        bool  swap_x_y            = false;
       } xinput;
 
       struct {
@@ -1539,6 +1550,7 @@ struct sk_config_t
     bool    handle_crashes      =  true;
     bool    silent_crash        = false;
     bool    suppress_crashes    = false;
+    bool    write_minidumps     = false;
     bool    prefer_fahrenheit   = false;
     bool    display_debug_out   = false;
     bool    game_output         =  true;
@@ -1975,6 +1987,7 @@ enum class SK_GAME_ID
   Timberborn,                   // Timberborn.exe
   CONTROL_Resonant,             // CONTROLResonant.exe
   Helldivers2,                  // Helldivers2.exe
+  CallOfDuty_InfiniteWarfare,   // iw7_ship.exe
 
   UNKNOWN_GAME               = 0xffff
 };

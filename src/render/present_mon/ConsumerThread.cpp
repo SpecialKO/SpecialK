@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/*
+﻿/*
 Copyright 2017-2020 Intel Corporation
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
@@ -26,7 +24,7 @@ SOFTWARE.
 #include <SpecialK/utility/lazy_global.h>
 #include <SpecialK/thread.h>
 
-static std::thread gConsumerThread;
+static SK_PresentMon_Thread gConsumerThread;
 
 void
 Consume (TRACEHANDLE traceHandle)

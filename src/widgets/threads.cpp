@@ -538,8 +538,7 @@ ProcessInformation ( PDWORD                       pdData,
 #define SK_SymGetLineFromAddr SymGetLineFromAddr
 #endif
 
-static          size_t rebalance_idx       = 0;
-static          bool   rebalance           = false;
+static volatile LONG   rebalance_active    = 0;
 static volatile LONG   rebalance_queue     = 0;
 
 void
@@ -551,7 +550,7 @@ SK_Thread_RebalanceThreads (void)
 void
 SK_ImGui_RebalanceThreadButton (void)
 {
-  if (! rebalance)
+  if (! ReadAcquire (&rebalance_active))
   {
     if (ImGui::Button ("Rebalance Threads"))
     {
@@ -913,9 +912,12 @@ public:
                SK_CreateEvent (nullptr, FALSE, FALSE, nullptr);
              HANDLE                       hSignalShutdown =
                SK_CreateEvent (nullptr, FALSE, FALSE, nullptr);
+             HANDLE                       hSignalRebalance =
+               SK_CreateEvent (nullptr, FALSE, FALSE, nullptr);
              DWORD                        dwProducerTid;
+             SKWG_Thread_Profiler*        pProfiler;
 
-    SK_Thread_DataCollector (void)
+    SK_Thread_DataCollector (SKWG_Thread_Profiler* pOwner) : pProfiler (pOwner)
     {
       hProduceThread =
         SK_Thread_CreateEx ([](LPVOID user) ->
@@ -935,7 +937,8 @@ public:
 
             HANDLE hSignals [] = {
               pParams->hSignalProduce,
-              pParams->hSignalShutdown
+              pParams->hSignalShutdown,
+              pParams->hSignalRebalance
             };
 
             HANDLE hCurrentProcess = GetCurrentProcess ();
@@ -943,8 +946,9 @@ public:
             int    write_idx       = 0;
             int    read_idx        = 1;
 
-            constexpr int WAIT_PRODUCE_DATA    = WAIT_OBJECT_0;
-            constexpr int WAIT_SHUTDOWN_THREAD = WAIT_OBJECT_0 + 1;
+            constexpr int WAIT_PRODUCE_DATA      = WAIT_OBJECT_0;
+            constexpr int WAIT_SHUTDOWN_THREAD   = WAIT_OBJECT_0 + 1;
+            constexpr int WAIT_REBALANCE_THREADS = WAIT_OBJECT_0 + 2;
 
             const SK_RenderBackend& rb =
               SK_GetCurrentRenderBackend ();
@@ -952,8 +956,14 @@ public:
             do
             {
               dwWaitState =
-                 WaitForMultipleObjects ( 2,
+                 WaitForMultipleObjects ( 3,
                             hSignals, FALSE, INFINITE );
+
+              if (dwWaitState == WAIT_REBALANCE_THREADS)
+              {
+                pParams->pProfiler->rebalanceThreads ();
+                continue;
+              }
 
               if (dwWaitState == WAIT_PRODUCE_DATA)
               {
@@ -1028,6 +1038,7 @@ public:
       SignalObjectAndWait (hSignalShutdown,  hProduceThread, 100, FALSE);
       SK_CloseHandle      (hSignalProduce);  SK_CloseHandle (hSignalConsume);
       SK_CloseHandle      (hSignalShutdown); SK_CloseHandle (hProduceThread);
+      SK_CloseHandle      (hSignalRebalance);
     }
   };
 
@@ -1039,6 +1050,112 @@ public:
     setAutoFit      ( true).setDockingPoint (DockAnchor::West).
     setClickThrough (false).setBorder       (true            );
   };
+
+  // Runs on the Thread Analytics Producer thread, never inside run ().
+  //
+  //   Rebalancing opens every thread that Special K has TLS for, reads and
+  //     sets its ideal processor and closes it again, which takes 4-5 ms in
+  //       a game with ~150 threads. run () is called from Present, so doing
+  //         this there stalled the render thread for a frame every time.
+  //
+  //   run () copies the thread list into rebalance_threads (it holds run_lock
+  //     already) before signaling this thread, which then needs no lock: the
+  //       producer thread runs at the lowest priority and must never hold a
+  //         lock that the render thread waits for.
+  void rebalanceThreads (void)
+  {
+    auto& threads =
+      rebalance_threads;
+
+    // Least CPU time first
+    std::sort ( threads.begin (), threads.end (),
+         []( const rebalance_thread_s& lh,
+             const rebalance_thread_s& rh ) ->
+         bool
+         {
+           return
+             ( lh.ullUserTime < rh.ullUserTime );
+         }
+    );
+
+    static SYSTEM_INFO
+        sysinfo = { };
+    if (sysinfo.dwNumberOfProcessors == 0)
+    {
+      SK_GetSystemInfo (&sysinfo);
+    }
+
+    // This used to run on the render thread, which skipped itself; keep
+    //   leaving the render thread's ideal processor alone.
+    const DWORD dwRenderTid =
+      SK_GetRenderThreadID ();
+
+    static DWORD ideal = 0;
+
+    for ( const auto& thread : threads )
+    {
+      if (ReadAcquire (&__SK_DLL_Ending))
+        break;
+
+      if (thread.dwTid == dwRenderTid)
+        continue;
+
+      // Only threads that Special K has TLS for are rebalanced
+      if (SK_TLS_BottomEx (thread.dwTid) == nullptr)
+        continue;
+
+      SK_AutoHandle hThread (
+        OpenThread ( THREAD_QUERY_INFORMATION |
+                     THREAD_SET_INFORMATION, FALSE, thread.dwTid )
+      );
+
+      if (hThread.m_h == nullptr)
+        continue;
+
+      DWORD dwExitCode = 0;
+      DWORD pnum       =
+      SK_SetThreadIdealProcessor (hThread, MAXIMUM_PROCESSORS);
+      GetExitCodeThread          (hThread, &dwExitCode);
+
+      if ( pnum == sk::narrow_cast <DWORD> (-1) || dwExitCode != STILL_ACTIVE )
+        continue;
+
+      SK_Thread_ReprioritizeUnreal (hThread, thread.name);
+
+      SK_TLS* pTLS =
+        SK_TLS_BottomEx (thread.dwTid);
+
+      DWORD_PTR dwMask = pTLS   ?
+        pTLS->scheduler->affinity_mask : DWORD_PTR_MAX;
+
+      // Next processor in the rotation that this thread may run on
+      for ( DWORD tries = 0 ; tries < sysinfo.dwNumberOfProcessors &&
+                              ((dwMask >> ideal) & 0x1) != 0x1 ; ++tries )
+      {
+        if (++ideal >= sysinfo.dwNumberOfProcessors)
+          ideal = 0;
+      }
+
+      if (((dwMask >> ideal) & 0x1) != 0x1)
+        continue;
+
+      if (pnum != ideal && ((dwMask >> pnum) & 0x1) == 0x1)
+      {
+        if ( SK_SetThreadIdealProcessor ( hThread, ideal ) != DWORD_MAX )
+          pnum = ideal;
+      }
+
+      // A thread that could not be moved is skipped (it used to be
+      //   retried once per frame, without end).
+      if (pnum == ideal)
+      {
+        if (++ideal >= sysinfo.dwNumberOfProcessors)
+          ideal = 0;
+      }
+    }
+
+    WriteRelease (&rebalance_active, 0);
+  }
 
   void run (void) override
   {
@@ -1077,7 +1194,7 @@ public:
         );
 
       data_thread =
-        std::make_unique <SK_Thread_DataCollector> ();
+        std::make_unique <SK_Thread_DataCollector> (this);
     } );
 
     static float last_rebalance = 0.0f;
@@ -1090,162 +1207,32 @@ public:
     }
 
 
-    if ((! rebalance) && 1 == InterlockedCompareExchange (&rebalance_queue, 0, 1))
-    {
-      rebalance     = true;
-      rebalance_idx = 0;
-    }
-
-
-    static std::vector        <SKWG_Thread_Entry *> rebalance_list;
-    static std::unordered_set <DWORD>               blacklist;
-
-    if (rebalance && rebalance_list.empty ())
+    // Only hand the rebalance to the Thread Analytics Producer thread here;
+    //   run () is called from Present, see rebalanceThreads ().
+    if ( (! ReadAcquire (&rebalance_active)) &&
+         1 == InterlockedCompareExchange (&rebalance_queue, 0, 1) )
     {
       last_rebalance =
         static_cast <float> (SK_timeGetTime ()) / 1000.0f;
 
+      rebalance_threads.clear ();
+
       for ( auto& it : *SKWG_Ordered_Threads )
       {
-        if (                 it.second         == nullptr ||
-                             it.second->exited == true    ||
-             blacklist.find (it.second->dwTid) !=
-             blacklist.cend (                )  )
-        {
-          // Give it another shot the next time around
-          if (blacklist.find  (it.second->dwTid) !=
-              blacklist.cend  (                ))
-          {   blacklist.erase (it.second->dwTid); }
-
+        if (it.second == nullptr || it.second->exited)
           continue;
-        }
 
-        SK_TLS* pTLS =
-          SK_TLS_BottomEx (it.second->dwTid);
+        ULARGE_INTEGER user;
+                       user.LowPart  = it.second->runtimes.user.dwLowDateTime;
+                       user.HighPart = it.second->runtimes.user.dwHighDateTime;
 
-        if (pTLS == nullptr)
-        {
-          blacklist.emplace (it.second->dwTid);
-          continue;
-        }
-
-        rebalance_list.push_back (it.second);
+        rebalance_threads.push_back (
+          { it.second->dwTid, user.QuadPart, it.second->name }
+        );
       }
 
-      std::sort ( rebalance_list.begin (), rebalance_list.end (),
-           []( SKWG_Thread_Entry *lh,
-               SKWG_Thread_Entry *rh ) ->
-           bool
-           {
-             LARGE_INTEGER lil =
-             {sk::narrow_cast <DWORD> (lh->runtimes.user.dwLowDateTime),
-              sk::narrow_cast <LONG>  (lh->runtimes.user.dwHighDateTime)},
-                           lir =
-             {sk::narrow_cast <DWORD> (rh->runtimes.user.dwLowDateTime),
-              sk::narrow_cast <LONG>  (rh->runtimes.user.dwHighDateTime)};
-
-             return
-               ( lil.QuadPart < lir.QuadPart );
-           }
-      );
-    }
-
-    if (rebalance)
-    {
-      size_t idx       = 0;
-      DWORD  dwTidSelf = SK_Thread_GetCurrentId ();
-
-      for ( auto& it : rebalance_list )
-      {
-        if ( it->dwTid == dwTidSelf )
-        {
-          ++rebalance_idx; ++idx; continue;
-        }
-
-        if (rebalance_idx == idx)
-        {
-          HANDLE hThreadOrig =
-             it->hThread;
-
-          if ((intptr_t)it->hThread <= 0 || GetThreadPriority (it->hThread) == THREAD_PRIORITY_ERROR_RETURN)
-          {
-            it->hThread =
-              OpenThread (THREAD_ALL_ACCESS, FALSE, it->dwTid);
-          }
-
-          if ( (intptr_t)it->hThread > 0 )
-          {
-            DWORD dwExitCode = 0;
-            DWORD pnum       =
-            SK_SetThreadIdealProcessor (it->hThread, MAXIMUM_PROCESSORS);
-            GetExitCodeThread          (it->hThread, &dwExitCode);
-
-            if ( pnum != sk::narrow_cast <DWORD> (-1) && dwExitCode == STILL_ACTIVE )
-            {
-              SK_Thread_ReprioritizeUnreal (it->hThread, it->name);
-
-              static SYSTEM_INFO
-                  sysinfo = { };
-              if (sysinfo.dwNumberOfProcessors == 0)
-              {
-                SK_GetSystemInfo (&sysinfo);
-              }
-
-              SK_TLS* pTLS =
-                SK_TLS_BottomEx (it->dwTid);
-
-              static DWORD     ideal  = 0;
-                     DWORD_PTR dwMask = pTLS   ?
-                pTLS->scheduler->affinity_mask : DWORD_PTR_MAX;
-
-              if (pnum != ideal && (( (dwMask >> pnum)  & 0x1) == 0x1)
-                                && (( (dwMask >> ideal) & 0x1) == 0x1))
-              {
-                if ( SK_SetThreadIdealProcessor ( it->hThread, ideal ) != DWORD_MAX )
-                  pnum = ideal;
-              }
-
-              if (pnum == ideal || ((dwMask >> ideal) & 0x1) != 0x1)
-              {
-                if (pnum == ideal)
-                  rebalance_idx++;
-
-                ideal++;
-
-                if (ideal >= sysinfo.dwNumberOfProcessors)
-                  ideal = 0;
-              }
-            }
-
-            else
-              ++rebalance_idx;
-
-            if (it->hThread != hThreadOrig && (intptr_t)hThreadOrig > 0)
-            {
-              SK_CloseHandle (it->hThread);
-                              it->hThread = hThreadOrig;
-            }
-          }
-
-          else
-            ++rebalance_idx;
-        }
-
-        // No more rebalancing to do!
-        if ( rebalance_idx >= rebalance_list.size () )
-        {
-          rebalance = false;
-          break;
-        }
-
-        ++idx;
-      }
-
-      if (! rebalance)
-      {
-        rebalance_list.clear ();
-        rebalance_idx = 0;
-      }
+      WriteRelease (&rebalance_active, 1);
+      SetEvent     (data_thread->hSignalRebalance);
     }
 
 
@@ -2724,6 +2711,18 @@ protected:
   //
   std::unique_ptr <SK_Thread_DataCollector> data_thread;
   std::mutex                                run_lock;
+
+  //
+  // Written by run () while rebalance_active is 0, then read by
+  //   rebalanceThreads () until it sets rebalance_active back to 0
+  //
+  struct rebalance_thread_s {
+    DWORD        dwTid;
+    ULONGLONG    ullUserTime;
+    std::wstring name;
+  };
+
+  std::vector <rebalance_thread_s>          rebalance_threads;
 
 private:
 };

@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
 * This file is part of Special K.
 *
 * Special K is free software : you can redistribute it
@@ -2119,7 +2117,7 @@ ZwCreateThreadEx_Detour (
 #define SK_SymGetTypeInfo     SK_DBGHELP_STUB_ (SymGetTypeInfo)
 
     auto szDupName =
-      SK_WideCharToUTF8 (
+      SK_WideCharToANSI (
         SK_GetModuleFullNameFromAddr (StartRoutine)
       ) + '\0';
 
@@ -2304,7 +2302,7 @@ NtCreateThreadEx_Detour (
 #define SK_SymGetTypeInfo     SK_DBGHELP_STUB_ (SymGetTypeInfo)
 
     auto szDupName =
-      SK_WideCharToUTF8 (
+      SK_WideCharToANSI (
         SK_GetModuleFullNameFromAddr (StartRoutine)
       ) + '\0';
 
@@ -2323,6 +2321,7 @@ NtCreateThreadEx_Detour (
     char* pszShortName = szDupName.data ();
 
     PathStripPathA (pszShortName);
+
     if ( dbghelp_callers.find (hModStart) ==
          dbghelp_callers.cend (         ) && cs_dbghelp != nullptr && cs_dbghelp2 != nullptr )
     {
@@ -2895,7 +2894,7 @@ SK_Exception_HandleThreadName (
         SK_TLS_BottomEx (dwTid);
 
       std::wstring wide_name (
-        SK_UTF8ToWideChar (info->szName).c_str ()
+        SK_ANSIToWideChar (info->szName).c_str ()
       );
 
       if (pTLS != nullptr)
@@ -3904,7 +3903,8 @@ SK::Diagnostics::Debugger::Allow  (bool bAllow)
       SK_GAME_ID::FEAR_Perseus_Mandate,
       SK_GAME_ID::AgeOfEmpires4,
       SK_GAME_ID::ArknightsEndfield,
-      SK_GAME_ID::NevernessToEverness
+      SK_GAME_ID::NevernessToEverness,
+      SK_GAME_ID::CallOfDuty_InfiniteWarfare
     };
 
   // TODO: Less stupid way of this; hash table or something.
@@ -4638,7 +4638,8 @@ WINAPI
 SK_NtLdr_LockLoaderLock (ULONG Flags, ULONG* State, ULONG_PTR* Cookie)
 {
   // The lock must not be acquired until DllMain (...) returns!
-  if (ReadAcquire (&__SK_DLL_Refs) < 1)
+  //   Unless the flag to not wait is set, in which case this is fine.
+  if (ReadAcquire (&__SK_DLL_Refs) < 1 && (Flags & LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY) != LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY)
     return STATUS_SUCCESS; // No-Op
 
   static LdrLockLoaderLock_pfn LdrLockLoaderLock =
@@ -5221,6 +5222,10 @@ SHGetKnownFolderPath_Detour ( _In_     REFKNOWNFOLDERID              rfid,
                               _In_opt_ HANDLE                        hToken,
                               _Outptr_ PWSTR *                       ppszPath )
 {
+  // Heavier duty solution that may be necessary in the future if other software starts
+  //   to hook this function (ugh, NV, we need an actual off switch).
+  //if (SK_IsModuleInCallstack (SK_GetModuleHandleW (L"sl.interposer.dll")))
+
   if (SK_GetCallerName ().find (L"sl.interposer") != std::wstring::npos)
   {
     // Give it an outlandish path that can't possibly exist, and then it should

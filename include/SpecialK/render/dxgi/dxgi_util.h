@@ -96,8 +96,9 @@ bool SK_DXGI_IsSwapChainReal1 (const DXGI_SWAP_CHAIN_DESC1  &desc,
                                      HWND                   OutputWindow) noexcept;
 
 DXGI_FORMAT
-SK_DXGI_PickHDRFormat ( DXGI_FORMAT fmt_orig, BOOL bWindowed  = FALSE,
-                                              BOOL bFlipModel = FALSE ) noexcept;
+SK_DXGI_PickHDRFormat ( DXGI_FORMAT fmt_orig, BOOL bWindowed     = FALSE,
+                                              BOOL bFlipModel    = FALSE,
+                                              BOOL bInteropLayer = FALSE ) noexcept;
 
 HRESULT
 SK_DXGI_GetPrivateData ( IDXGIObject *pObject,
