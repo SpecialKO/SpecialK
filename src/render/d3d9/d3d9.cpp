@@ -6598,14 +6598,24 @@ D3D9ExCreateDevice_Override ( IDirect3D9*            This,
     return E_FAIL;
   }
 
-  D3D9_CALL ( ret, D3D9Ex_CreateDeviceEx_Original ( pD3D9Ex,
-                                                      Adapter,
-                                                        DeviceType,
-                                                          hFocusWindow,
-                                                            BehaviorFlags,
-                                                              pPresentationParameters,
-                                                                pDispModeEx,
-                                                                  &pTemp ) );
+  // Overlays (e.g. Steam) may return their own IDirect3D9Ex, and passing that to the hooked
+  //   function of the D3D9 runtime fails or corrupts memory. Go through the interface and
+  //     have our own hook pass the nested call through.
+  auto& nested_call =
+    SK_TLS_Bottom ()->render->d3d9->ctx_init_thread_ex;
+
+  const auto was_nested =
+    std::exchange (nested_call, TRUE);
+
+  D3D9_CALL ( ret, pD3D9Ex->CreateDeviceEx ( Adapter,
+                                               DeviceType,
+                                                 hFocusWindow,
+                                                   BehaviorFlags,
+                                                     pPresentationParameters,
+                                                       pDispModeEx,
+                                                         &pTemp ) );
+
+  nested_call = was_nested;
 
 
   // Ignore video swapchains
