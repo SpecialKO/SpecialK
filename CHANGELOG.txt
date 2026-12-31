@@ -1,4 +1,12 @@
-﻿26.12.31.2
+﻿26.12.31.3
+==========
+ + Handle Shift-JIS strings in OutputDebugStringA_Detour (...).
+ + Avoid logging anything in ZwSetInformationThread_Detour (...) if the thread
+     has no TLS allocated. Fishy anti-debug / malware code in games will no
+       longer be logged if it screws around with TLS (but this avoids a crash).
+ + Handle null vertex declaration in SK::D3D9::VertexBufferTracker::use (...).
+
+26.12.31.2
 ==========
  + Remove unnecessary keyboard input processing from SK_ImGui_KeyboardProc,
      particularly invalid command console KeyUp/KeyDown logic.

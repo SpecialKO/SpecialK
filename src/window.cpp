@@ -7983,7 +7983,7 @@ SK_Window_IsClassProcDefault (HWND hWnd)
   const auto def_proc_a = (WNDPROC)SK_GetProcAddress (hModUser32, "DefWindowProcA");
 
   const auto hInstance = (HINSTANCE)GetClassLongPtrW (hWnd, GCLP_HMODULE);
-  const ATOM atomClass =     (ATOM)GetClassLongW    (hWnd, GCW_ATOM);
+  const ATOM atomClass =      (ATOM)GetClassLongW    (hWnd, GCW_ATOM);
 
   WNDCLASSEXW wnd_class_w = { .cbSize = sizeof (WNDCLASSEXW) };
   WNDCLASSEXA wnd_class_a = { .cbSize = sizeof (WNDCLASSEXA) };
