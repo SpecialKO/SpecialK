@@ -1846,12 +1846,12 @@ SK_HID_PlayStationDevice::request_input_report (void)
                   }
 
                   pDevice->battery.state =
-                    (SK_HID_PlayStationDevice::PowerState)((((BYTE *)pDualSense)[52] & 0xF0) >> 4);
+                    (SK_HID_PlayStationDevice::PowerState)pDualSense->PowerState;
 
                   batteryPercent =
                     std::clamp (
-                      ( pDevice->battery.state == Charging    ? static_cast <float> (std::min (11, ((BYTE *)pDualSense)[52] & 0xF)) - 1 :
-                        pDevice->battery.state == Discharging ? static_cast <float> (std::min (10, ((BYTE *)pDualSense)[52] & 0xF))     :
+                      ( pDevice->battery.state == Charging    ? static_cast <float> (std::min (11, pDualSense->PowerPercent & 0xF)) - 1 :
+                        pDevice->battery.state == Discharging ? static_cast <float> (std::min (10, pDualSense->PowerPercent & 0xF))     :
                                                                                                           0.0f) * 10.0f +
                       ( pDevice->battery.state == Charging    ? 0.0f :
                         pDevice->battery.state == Discharging ? 5.0f :
