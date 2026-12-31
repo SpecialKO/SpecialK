@@ -1,4 +1,8 @@
-﻿26.12.31.4
+﻿26.12.31.5
+==========
+ + Use UTF-8 encoding for logs/game_output.log as all of SK's other logs do.
+
+26.12.31.4
 ==========
  + Fix DualSense headphone status being read from the wrong byte.          #479
 

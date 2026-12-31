@@ -2110,7 +2110,7 @@ SK_StartupCore (const wchar_t* backend, void* callback)
       init_.start_time =
         SK_QueryPerf ();
 
-      game_debug->init (L"logs/game_output.log", L"w");
+      game_debug->init (L"logs/game_output.log", L"wt+,ccs=UTF-8");
       game_debug->lockless = true;
 
       SK_Display_HookModeChangeAPIs ();

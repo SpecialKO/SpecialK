@@ -5489,6 +5489,12 @@ SK_DescribeHRESULT (HRESULT hr)
   case D3DERR_WASSTILLDRAWING:
     return L"D3DERR_WASSTILLDRAWING";
 
+  case D3DERR_DEVICEHUNG:
+    return L"D3DERR_DEVICEHUNG";
+
+  case D3DERR_DEVICEREMOVED:
+    return L"D3DERR_DEVICEREMOVED";
+
 
   case D3DOK_NOAUTOGEN:
     return L"D3DOK_NOAUTOGEN";
@@ -5650,7 +5656,7 @@ SK_RecursiveMove ( const wchar_t* wszOrigDir,
         if (lock_and_move)
         {
           log_file->name = wszNew;
-          log_file->fLog = _wfopen (log_file->name.c_str (), L"a");
+          log_file->fLog = _wfopen (log_file->name.c_str (), L"at,ccs=UTF-8");
           log_file->unlock ();
         }
       }
