@@ -8344,13 +8344,8 @@ SK_ImGui_KeyboardProc (int code, WPARAM wParam, LPARAM lParam)
   const bool keyboard_capture =
     SK_ImGui_WantKeyboardCapture ();
 
-  const WORD
-    repeat_count = LOWORD (lParam),
-       key_flags = HIWORD (lParam);
-
-  const bool isPressed  =                    (key_flags & KF_UP    ) == 0;
-  const bool wasPressed = repeat_count > 0 ? (key_flags & KF_UP    ) == 0
-                                           : (key_flags & KF_REPEAT) == KF_REPEAT;
+  const WORD              key_flags = HIWORD (lParam);
+  const bool isPressed = (key_flags & KF_UP) == 0;
 
   SHORT vKey =
       std::min (static_cast <SHORT> (wParam),
@@ -8358,33 +8353,22 @@ SK_ImGui_KeyboardProc (int code, WPARAM wParam, LPARAM lParam)
   auto& io =
     ImGui::GetIO ();
 
+  // Execution should probably never reach inside of this because of the Low-Level Keyboard Hook above.
+  if ((vKey == VK_LWIN || vKey == VK_RWIN) && config.input.keyboard.enable_win_key == SK_Disabled)
+  {
+    SK_RunOnce (
+      SK_LOGs0 ( L"Input Mgr.",
+                 L"Blocked Windows Key without assistance from Low-Level Keyboard Hook?!" )
+    );
+
+    return 1;
+  }
+
   if (code != HC_NOREMOVE)
   {
     if (           vKey > 7) {
       io.KeysDown [vKey] = isPressed;
       SK_ImGui_LastKeyboardInputFrame = SK_GetFramesDrawn ();
-    }
-
-    if (keyboard_capture && (! io.WantTextInput))
-    {
-      static WPARAM last_wParam = (WPARAM)~0UL;
-      static LPARAM last_lParam = (LPARAM)~0UL;
-      static DWORD  last_time   =          0UL;
-      const  DWORD       time   =
-                      SK_timeGetTime ();
-
-      const bool isDuplicate =
-       ~((std::exchange (last_wParam, wParam) != wParam)|
-         (std::exchange (last_lParam, lParam) != lParam)|
-         (std::exchange (last_time,     time) !=  time));
-
-      if (! isDuplicate)
-      {
-        if      ( isPressed && !wasPressed) SK_Console::getInstance ()->KeyDown ((BYTE)(vKey & 0xFF), 0x0);
-        else if (!isPressed &&  wasPressed) SK_Console::getInstance ()->KeyUp   ((BYTE)(vKey & 0xFF), 0x0);
-
-        return 1;
-      }
     }
   }
 
@@ -8399,11 +8383,6 @@ SK_ImGui_KeyboardProc (int code, WPARAM wParam, LPARAM lParam)
     );
 
     if (SK_ImGui_Visible || keyboard_capture) return 1;
-  }
-
-  if ((vKey == VK_LWIN || vKey == VK_RWIN) && config.input.keyboard.enable_win_key == SK_Disabled)
-  {
-    return 1;
   }
 
   return
