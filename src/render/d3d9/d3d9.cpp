@@ -6877,6 +6877,9 @@ Direct3DCreate9 (UINT SDKVersion)
   if (SK_COMPAT_IgnoreDxDiagnCall ())
     return nullptr;
 
+  if (! SK_TLS_Bottom ()->render->d3d9->ctx_init_thread)
+    SK_Thread_NotifyGameStarted ();
+
   WaitForInit_D3D9    ();
 
   if (! SK_TLS_Bottom ()->render->d3d9->ctx_init_thread)
@@ -6957,6 +6960,9 @@ Direct3DCreate9Ex (_In_ UINT SDKVersion, _Out_ IDirect3D9Ex **ppD3D)
       Direct3DCreate9On12Ex (D3D_SDK_VERSION, &args, 1, ppD3D);
   }
 
+
+  if (! SK_TLS_Bottom ()->render->d3d9->ctx_init_thread_ex)
+    SK_Thread_NotifyGameStarted ();
 
   WaitForInit_D3D9Ex  ();
 

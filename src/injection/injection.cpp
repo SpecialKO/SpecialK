@@ -1576,6 +1576,16 @@ SK_Inject_SpawnUnloadListener (void)
       });
     }
 
+    // DllMain calls this before the DLL's role is known, so it also runs for local wrapper DLLs.
+    //   Without a global hook to wait for, the thread would end immediately, and that calls
+    //     the TLS callbacks of a game whose CRT has not been initialized yet.
+    if (! hHookTeardown.isValid ())
+    {
+      InterlockedExchangePointer ((void **)&g_hModule_CBT, nullptr);
+
+      return;
+    }
+
     g_hPacifierThread = (HANDLE)
       CreateThread (nullptr, 0, [](LPVOID) ->
       DWORD
