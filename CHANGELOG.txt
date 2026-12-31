@@ -1,4 +1,10 @@
-﻿26.12.31
+﻿26.12.31.1
+==========
+ + Clear pending D3D9 device reset requests if a game responds by creating a
+     new D3D9 device instead of calling Reset (...); fixes dxwrapper.dll in
+       the GOG version of Postal 2.
+
+26.12.31
 ========
  + Use D3DCREATE_FPU_PRESERVE when creating a D3D9 device to probe for
      virtual function pointers to hook, so that the calling thread's FPU

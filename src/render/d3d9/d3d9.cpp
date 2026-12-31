@@ -5874,6 +5874,10 @@ SK_D3D9_SwapEffectToStr (pPresentationParameters->SwapEffect).c_str (),
 
         if (SUCCEEDED (ret))
         {
+          // A new device satisfies any pending reset
+          trigger_reset       = reset_stage_e::Clear;
+          request_mode_change = mode_change_request_e::None;
+
           SK_ImGui_Warning (
             L"D3D9 Game Failed to Engage Fullscreen Exclusive\r\n\r\n\t\t"
             L"* Falling back to windowed instead of crashing."
@@ -5903,6 +5907,11 @@ SK_D3D9_SwapEffectToStr (pPresentationParameters->SwapEffect).c_str (),
 
     else
       SK_ImGUI_ResetD3D9 (*ppReturnedDeviceInterface);
+
+    // A new device satisfies any pending reset; some games (e.g. Postal 2) respond to
+    //   device loss by creating a new device, and never call Reset.
+    trigger_reset       = reset_stage_e::Clear;
+    request_mode_change = mode_change_request_e::None;
 
 /////D3D9Reset_Override (*ppReturnedDeviceInterface, pPresentationParameters);
   }
