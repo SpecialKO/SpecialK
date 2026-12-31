@@ -1471,6 +1471,8 @@ RtlExitUserThread_Detour (NTSTATUS ExitStatus)
 {
   SK_LOG_FIRST_CALL
 
+  SK_Thread_WaitForGameStartup ();
+
   RtlExitUserThread_Original (ExitStatus);
 }
 
@@ -4087,6 +4089,17 @@ SK::Diagnostics::Debugger::Allow  (bool bAllow)
                               "DbgBreakPoint",
                                DbgBreakPoint_Detour,
       static_cast_p2p <void> (&DbgBreakPoint_Original) );
+    }
+#endif
+
+#ifndef _EXTENDED_DEBUG
+    // Threads of the graphics driver may also end before the game's entry point runs
+    if (SK_Thread_IsEarlyExitUnsafe ())
+    {
+      SK_CreateDLLHook2 (      L"NtDll",
+                                "RtlExitUserThread",
+                                 RtlExitUserThread_Detour,
+        static_cast_p2p <void> (&RtlExitUserThread_Original) );
     }
 #endif
 

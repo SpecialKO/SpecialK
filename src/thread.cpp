@@ -838,6 +838,69 @@ struct SK_ThreadBaseParams {
   wchar_t                lpThreadName [MAX_THREAD_NAME_LEN] = {     };
 };
 
+// Ending a thread calls the TLS callbacks of the game's executable. The statically linked CRT
+//   of older compilers crashes in there if it is not initialized yet, and a local wrapper DLL
+//     starts threads before the game's entry point runs (e.g. Supreme Commander: Forged Alliance).
+bool
+SK_Thread_IsEarlyExitUnsafe (void)
+{
+  if (SK_IsInjected ())
+    return false;
+
+  static const bool unsafe = []
+  {
+    const auto base = reinterpret_cast <const BYTE *>             (GetModuleHandleW (nullptr));
+    const auto dos  = reinterpret_cast <const IMAGE_DOS_HEADER *> (base);
+    const auto nt   = reinterpret_cast <const IMAGE_NT_HEADERS *> (base + dos->e_lfanew);
+
+    const auto& tls =
+      nt->OptionalHeader.DataDirectory [IMAGE_DIRECTORY_ENTRY_TLS];
+
+    // The Universal CRT (Visual Studio 2015+) does not have this problem
+    if (nt->OptionalHeader.MajorLinkerVersion >= 14 || tls.VirtualAddress == 0 || tls.Size == 0)
+      return false;
+
+    const auto callbacks =
+      reinterpret_cast <const PIMAGE_TLS_CALLBACK *> (
+        reinterpret_cast <const IMAGE_TLS_DIRECTORY *> (base + tls.VirtualAddress)->AddressOfCallBacks );
+
+    return
+      ( callbacks != nullptr && *callbacks != nullptr );
+  } ();
+
+  return unsafe;
+}
+
+static volatile LONG __SK_GameStarted = FALSE;
+
+void
+SK_Thread_NotifyGameStarted (void)
+{
+  WriteRelease (&__SK_GameStarted, TRUE);
+}
+
+// Keep a thread that is about to end until the game's own code runs, or for 5 seconds at most.
+void
+SK_Thread_WaitForGameStartup (void)
+{
+  if (ReadAcquire (&__SK_GameStarted) || (! SK_Thread_IsEarlyExitUnsafe ()))
+    return;
+
+  static const ULONGLONG
+    wait_until = GetTickCount64 () + 5000ULL;
+
+  while ((! ReadAcquire (&__SK_GameStarted)) && GetTickCount64 () < wait_until)
+  {
+    if (__SK_DLL_TeardownEvent == nullptr)
+      Sleep (15UL);
+
+    else if (WaitForSingleObject (__SK_DLL_TeardownEvent, 15UL) != WAIT_TIMEOUT)
+      return;
+  }
+
+  SK_Thread_NotifyGameStarted ();
+}
+
 DWORD
 WINAPI
 SKX_ThreadThunk ( LPVOID lpUserPassThrough )
@@ -886,6 +949,8 @@ SKX_ThreadThunk ( LPVOID lpUserPassThrough )
     SK_CloseHandle (pStartParams->hHandleToStuffInternally);
 
   SK_LocalFree ((HLOCAL)pStartParams);
+
+  SK_Thread_WaitForGameStartup ();
 
   return dwRet;
 }
