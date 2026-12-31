@@ -68,7 +68,7 @@ struct _XINPUT_STATE;
 struct IMMDevice;
 
 #define SK_PLUGIN_API_MAJOR 1 // breaking change
-#define SK_PLUGIN_API_MINOR 4 // fields appended
+#define SK_PLUGIN_API_MINOR 5 // fields appended
 
 #define SK_PLUGIN_CALL __cdecl
 
@@ -645,7 +645,8 @@ typedef struct SK_PlugInAPI {
   //   last_active of those in XInput's slots, a plug-in has to listen for it.
   //   None until Special K has looked for them, soon after the first frame
   uint32_t (SK_PLUGIN_CALL *get_controllers)     (SK_ControllerInfo* out, uint32_t count, uint32_t cb);
-  // Has a controller play its audio device on its speaker (true), or as it does by itself (false).
+  // Has a controller play its audio device on its speaker (true), or as it does without this (false):
+  //   through its headphone jack if something is plugged into it, else on a DualSense's speaker.
   //   The speaker plays the right channel; a DualSense's channels 3 and 4 are its vibration motors.
   //   Takes a few milliseconds: not for the render thread
   bool     (SK_PLUGIN_CALL *controller_speaker)  (uint32_t id, bool enable);
@@ -736,6 +737,13 @@ typedef struct SK_PlugInAPI {
   //   for example), set tells it, whenever that is turned on or off.  Off again when owner is unloaded
   bool     (SK_PLUGIN_CALL *get_frame_generation) (void);
   void     (SK_PLUGIN_CALL *set_frame_generation) (HMODULE owner, bool active);
+
+  // 1.5
+
+  // How loud the controller's speaker is while controller_speaker has it, 0 to 100 (100 until this is
+  //   called).  Use this rather than the volume Windows has for the audio device: that one also changes a
+  //   DualSense's vibration, and stays changed.  Takes a few milliseconds: not for the render thread
+  bool     (SK_PLUGIN_CALL *controller_speaker_volume)(uint32_t id, uint32_t percent);
 } SK_PlugInAPI;
 
 // Exported by SpecialK64.dll / SpecialK32.dll; NULL when major differs or min_minor is too new

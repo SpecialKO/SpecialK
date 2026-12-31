@@ -1047,6 +1047,15 @@ namespace
       SK_HID_PlayStationControllers [id].setSpeaker (enable);
   }
 
+  bool SK_PLUGIN_CALL api_controller_speaker_volume (uint32_t id, uint32_t percent)
+  {
+    if ((! SK_HID_IsPlayStationSetupFinished ()) || id >= SK_HID_PlayStationControllers.size ())
+      return false;
+
+    return
+      SK_HID_PlayStationControllers [id].setSpeakerVolume (percent);
+  }
+
   IMMDevice* SK_PLUGIN_CALL api_controller_audio_endpoint (uint32_t id)
   {
     if ((! SK_HID_IsPlayStationSetupFinished ()) || id >= SK_HID_PlayStationControllers.size ())
@@ -1801,6 +1810,8 @@ namespace
       a.d3d11_mark_shader             = api_d3d11_mark_shader;
       a.get_frame_generation          = api_get_frame_generation;
       a.set_frame_generation          = api_set_frame_generation;
+
+      a.controller_speaker_volume     = api_controller_speaker_volume;
 
       return a;
     }();

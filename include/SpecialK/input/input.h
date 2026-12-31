@@ -1000,6 +1000,7 @@ struct SK_HID_PlayStationDevice
   bool                 bHeadphonesPlugged       =   false; // Its headphone jack is in use (bHeadphones is where audio is routed)
   bool                 bAdaptorEmpty            =   false; // SONY's wireless adaptor, without a controller connected to it
   volatile LONG        bUseSpeaker              =   FALSE; // A plug-in plays audio on the speaker, see setSpeaker (...)
+  volatile LONG        lSpeakerVolume           =    100L; // ... this loud (percent), see setSpeakerVolume (...)
   volatile LONG        bNeedOutput              =    TRUE;
   volatile LONG        bOutputEnqueued          =   FALSE;
 
@@ -1220,6 +1221,9 @@ struct SK_HID_PlayStationDevice
   void                  setAudioEndpoint (IMMDevice* pDevice);
   SK_ComPtr <IMMDevice> getAudioEndpoint (void) const;
   bool setSpeaker           (bool enable);
+  bool setSpeakerVolume     (uint32_t percent);
+  uint8_t speakerVolume     (void) const;
+  bool writeSpeakerState    (bool route, bool enable);
   bool initialize_serial    (void);
   void reset_device         (void);
 

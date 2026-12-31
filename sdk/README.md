@@ -19,7 +19,7 @@ This folder holds what a plug-in is built with. Special K's side lives in
 | `tools/skplugin.ps1` | Signing keys, signed `.skplugin` packages, `version.ini` lines |
 | `tools/imgui_gen.ps1` | Regenerates the ImGui files above from Special K's ImGui headers |
 
-Plug-in API version: **1.4** (`SK_PLUGIN_API_MAJOR` / `SK_PLUGIN_API_MINOR`).
+Plug-in API version: **1.5** (`SK_PLUGIN_API_MAJOR` / `SK_PLUGIN_API_MINOR`).
 
 
 ## Quick start: the sample
@@ -211,7 +211,9 @@ dispatches: `DrawInstanced`, `DrawIndexedInstanced`, `DrawAuto`, the indirect on
   no HID code and no search of its own.
 - **Sound on a controller (1.4):** `controller_audio_endpoint` is the audio device of a
   DualSense or DualShock 4, which Special K keeps for it; `controller_speaker` has the
-  controller play it on its speaker. The sound itself is up to the plug-in (WASAPI).
+  controller play it on its speaker, and `controller_speaker_volume` (1.5) sets how
+  loud that is. Leave the device's volume in Windows alone: it also changes a
+  DualSense's vibration. The sound itself is up to the plug-in (WASAPI).
 - **Shaders (1.2):** `d3d11_shader_crc32c` has the number Special K names a shader
   by, `d3d11_shader_bytecode` the shader as the game created it, to make a changed
   copy of it.

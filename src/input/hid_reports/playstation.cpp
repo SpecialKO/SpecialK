@@ -1952,13 +1952,11 @@ SK_HID_PlayStationDevice::request_input_report (void)
 
                 if (! pDevice->bDualShock4)
                 {
-                  pDevice->bHeadphonesPlugged = pDualSense->PluggedHeadphones != 0;
+                  const bool bPlugged    = pDualSense->PluggedHeadphones != 0,
+                             bWasPlugged = std::exchange (pDevice->bHeadphonesPlugged, bPlugged);
 
-                  if (/*std::exchange(pDevice->bHeadphones, pDualSense->PluggedHeadphones) !=
-                                                            pDualSense->PluggedHeadphones || */!std::exchange (pDevice->bAudioInit, true))
+                  if ((! std::exchange (pDevice->bAudioInit, true)) || bPlugged != bWasPlugged)
                   {
-                    pDevice->bHeadphones = pDualSense->PluggedHeadphones;
-
                     pDevice->dwLastHeadphoneHotplug =
                       SK_timeGetTime ();
 
@@ -3265,54 +3263,10 @@ SK_HID_PlayStationDevice::write_output_report (bool force)
             {
               SK_LOGi0 (L"Headphone Hotplug Event");
 
-              pDevice->bHeadphones = false;
-
-              if (const auto audio_endpoint = pDevice->getAudioEndpoint (); audio_endpoint.p != nullptr)
-              {
-                SK_IMMDeviceEnumerator pDevEnum  = nullptr;
-                SK_IMMDevice           pAudioDev = nullptr;
-
-                if (SUCCEEDED (SK_CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS (&pDevEnum.p))))
-                {
-                  pDevEnum->GetDefaultAudioEndpoint (eRender,
-                                                       eConsole,
-                                                         &pAudioDev);
-
-                  if (pAudioDev != nullptr)
-                  {
-                    PROPVARIANT       friendly_name_dev = {};
-                    PropVariantInit (&friendly_name_dev);
-
-                    SK_ComPtr <IPropertyStore>                                             pPropertyStoreDev;
-                    if (SUCCEEDED (audio_endpoint.p->OpenPropertyStore (STGM_READ, &pPropertyStoreDev.p)) &&
-                        SUCCEEDED (pPropertyStoreDev->GetValue (PKEY_Device_FriendlyName, &friendly_name_dev)))
-                    {
-                      PROPVARIANT       friendly_name_default = {};
-                      PropVariantInit (&friendly_name_default);
-
-                      SK_ComPtr <IPropertyStore>                               pPropertyStoreDefault;
-                      if (SUCCEEDED (pAudioDev->OpenPropertyStore (STGM_READ, &pPropertyStoreDefault.p)) &&
-                          SUCCEEDED (pPropertyStoreDefault->GetValue (PKEY_Device_FriendlyName, &friendly_name_default)))
-                      {
-                        // Ensure that audio comes out of the headphone jack if user is
-                        //   running the gamepad as the default audio device.
-                        if (! _wcsicmp (friendly_name_dev.pwszVal, friendly_name_default.pwszVal))
-                        {
-                          pDevice->bHeadphones = true;
-                        }
-                      }
-
-                      PropVariantClear (&friendly_name_default);
-                    }
-
-                    PropVariantClear (&friendly_name_dev);
-                  }
-                }
-              }
-
-              // A plug-in plays audio on the speaker, even if this is the default device
-              if (ReadAcquire (&pDevice->bUseSpeaker) != FALSE)
-                pDevice->bHeadphones = false;
+              // The controller does not do this by itself.  Windows has one audio device for both, so which of
+              //   its devices is the default one makes no difference; a plug-in can ask for the speaker
+              pDevice->bHeadphones =
+                pDevice->bHeadphonesPlugged && ReadAcquire (&pDevice->bUseSpeaker) == FALSE;
 
               output->AllowAudioControl    = 1;
               output->AllowAudioControl2   = 1;
@@ -3322,7 +3276,8 @@ SK_HID_PlayStationDevice::write_output_report (bool force)
               output->VolumeHeadphones     = 0x7f;
 
               output->AllowSpeakerVolume   = 1;
-              output->VolumeSpeaker        = 0xff;
+              output->VolumeSpeaker        = ReadAcquire (&pDevice->bUseSpeaker) != FALSE ?
+                                                          pDevice->speakerVolume () : 0xff;
               output->SpeakerCompPreGain   = 0x4;
 
               SK_LOGi0 ( L"Headphone Status: %hs",
@@ -5395,7 +5350,8 @@ SK_HID_PlayStationDevice::reset_device (void)
   bHeadphonesPlugged = false;
   bAdaptorEmpty      = false;
 
-  WriteRelease (&bUseSpeaker, FALSE);
+  WriteRelease (&bUseSpeaker,      FALSE);
+  WriteRelease (&lSpeakerVolume, 100L);
 
   for ( auto& button : buttons )
   {
@@ -5554,7 +5510,8 @@ SK_HID_IsDeviceDualSense (const wchar_t* wszDevicePath)
 
 // Plays the controller's audio device on its speaker, or through its jack again
 //
-//   A DualSense does the former by itself, a DualShock 4 the latter.
+//   Special K has a DualSense play on whichever has something plugged into it (see hHeadphoneEvent),
+//     a DualShock 4 plays through its jack by itself.
 //
 //   This writes an output report that sets nothing except audio, using a file
 //     handle of its own; everything else about the controller stays the way
@@ -5568,8 +5525,56 @@ SK_HID_PlayStationDevice::setSpeaker (bool enable)
   WriteRelease (&bUseSpeaker, enable ? TRUE : FALSE);
 
   if (bDualSense && (! enable))
+  {
+    SetEvent     (hHeadphoneEvent);
+    WriteRelease (&bNeedOutput, TRUE);
+
+    return true;
+  }
+
+  return
+    writeSpeakerState (true, enable);
+}
+
+// Loudness of the speaker alone, in percent: unlike the volume that Windows has for the audio
+//   device, it leaves a DualSense's vibration motors as they are, and is gone with the connection
+bool
+SK_HID_PlayStationDevice::setSpeakerVolume (uint32_t percent)
+{
+  if ((! bConnected) || bBluetooth || (! (bDualSense || bDualShock4)))
+    return false;
+
+  WriteRelease (&lSpeakerVolume, static_cast <LONG> (std::min (percent, 100U)));
+
+  // Otherwise, it is set together with the speaker
+  if (ReadAcquire (&bUseSpeaker) == FALSE)
     return true;
 
+  return
+    writeSpeakerState (false, true);
+}
+
+uint8_t
+SK_HID_PlayStationDevice::speakerVolume (void) const
+{
+  const auto percent =
+    static_cast <uint32_t> (ReadAcquire (&lSpeakerVolume));
+
+  if (percent == 0)
+    return 0;
+
+  // Most of what either takes can hardly be heard.  A DualSense's range is the one the PS5 uses
+  if (bDualSense)
+    return static_cast <uint8_t> (0x3D + (0x64 - 0x3D) * percent / 100);
+
+  // A DualShock 4's was found by ear: even steps down to 10%, and from there quickly to silence
+  return percent >= 10 ? static_cast <uint8_t> (0x3F + (0x4F - 0x3F) * (percent - 10) / 90)
+                       : static_cast <uint8_t> (0x30 + (0x3F - 0x30) *  percent       / 10);
+}
+
+bool
+SK_HID_PlayStationDevice::writeSpeakerState (bool route, bool enable)
+{
   if (SK_CreateFileW == nullptr || SK_WriteFile == nullptr || SK_GetOverlappedResult == nullptr || SK_CancelIoEx == nullptr)
     return false;
 
@@ -5617,11 +5622,15 @@ SK_HID_PlayStationDevice::setSpeaker (bool enable)
       (SK_HID_DualSense_SetStateData *)&report [1];
 
     state->AllowSpeakerVolume = 1;
-    state->AllowAudioControl  = 1;
-    state->AllowAudioControl2 = 1;
-    state->VolumeSpeaker      = 0x64;
-    state->OutputPathSelect   = 3; // The right channel, to the speaker
-    state->SpeakerCompPreGain = 2;
+    state->VolumeSpeaker      = speakerVolume ();
+
+    if (route)
+    {
+      state->AllowAudioControl  = 1;
+      state->AllowAudioControl2 = 1;
+      state->OutputPathSelect   = 3; // The right channel, to the speaker
+      state->SpeakerCompPreGain = 2;
+    }
 
     return
       _WriteReport ();
@@ -5634,7 +5643,7 @@ SK_HID_PlayStationDevice::setSpeaker (bool enable)
   //   DualShock 4 (USB) and on SONY's wireless adaptor
   BYTE audio_path [] = { 0xE0, 0x00, static_cast <BYTE> (enable ? 0x03 : 0x00) };
 
-  const bool routed =
+  const bool routed = (! route) ||
     SK_HidD_SetFeature (hFile.m_h, audio_path, sizeof (audio_path));
 
   if (! enable)
@@ -5646,7 +5655,7 @@ SK_HID_PlayStationDevice::setSpeaker (bool enable)
     (SK_HID_DualShock4_SetStateData *)&report [1];
 
   state->EnableVolumeSpeakerUpdate = 1;
-  state->VolumeSpeaker             = 0x4F;
+  state->VolumeSpeaker             = speakerVolume ();
   state->UNK_AUDIO1                = 5;
   state->UNK_AUDIO2                = 1;
 
