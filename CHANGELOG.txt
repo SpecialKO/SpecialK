@@ -1,4 +1,10 @@
-﻿26.12.31.1
+﻿26.12.31.2
+==========
+ + Remove unnecessary keyboard input processing from SK_ImGui_KeyboardProc,
+     particularly invalid command console KeyUp/KeyDown logic.
+ + Fix a stack overflow in 32-bit games whose window uses DefWindowProc.   #477
+
+26.12.31.1
 ==========
  + Clear pending D3D9 device reset requests if a game responds by creating a
      new D3D9 device instead of calling Reset (...); fixes dxwrapper.dll in
