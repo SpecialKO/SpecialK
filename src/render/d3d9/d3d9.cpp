@@ -4610,21 +4610,14 @@ SK_SetPresentParamsD3D9Ex ( IDirect3DDevice9       *pDevice,
           ( config.render.framerate.present_interval == SK_NoPreference &&
             pparams->PresentationInterval            == D3DPRESENT_INTERVAL_IMMEDIATE );
 
-        pparams->PresentationInterval           = D3DPRESENT_INTERVAL_DEFAULT;
+        pparams->PresentationInterval           = vsync_off ? D3DPRESENT_INTERVAL_IMMEDIATE
+                                                            : D3DPRESENT_INTERVAL_DEFAULT;
         pparams->SwapEffect                     = D3DSWAPEFFECT_FLIPEX;
         pparams->MultiSampleType                = D3DMULTISAMPLE_NONE;
         pparams->MultiSampleQuality             = 0;
     
         if (pparams->Windowed)
-        {   pparams->FullScreen_RefreshRateInHz = 0;
-            pparams->PresentationInterval       = D3DPRESENT_INTERVAL_IMMEDIATE;
-        }
-        else
-        {
-          // We can't switch VSYNC on/off on the fly in fullscreen
-          if (vsync_off)
-            pparams->PresentationInterval       = D3DPRESENT_INTERVAL_IMMEDIATE;
-        }
+            pparams->FullScreen_RefreshRateInHz = 0;
 
         rb.fullscreen_exclusive                 = (! pparams->Windowed);
       }
@@ -4684,21 +4677,14 @@ SK_SetPresentParamsD3D9Ex ( IDirect3DDevice9       *pDevice,
           ( config.render.framerate.present_interval == SK_NoPreference &&
             pparams->PresentationInterval            == D3DPRESENT_INTERVAL_IMMEDIATE );
 
-        pparams->PresentationInterval           = D3DPRESENT_INTERVAL_DEFAULT;
+        pparams->PresentationInterval           = vsync_off ? D3DPRESENT_INTERVAL_IMMEDIATE
+                                                            : D3DPRESENT_INTERVAL_DEFAULT;
         pparams->SwapEffect                     = D3DSWAPEFFECT_FLIPEX;
         pparams->MultiSampleType                = D3DMULTISAMPLE_NONE;
         pparams->MultiSampleQuality             = 0;
     
         if (pparams->Windowed)
-        {   pparams->FullScreen_RefreshRateInHz = 0;
-            pparams->PresentationInterval       = D3DPRESENT_INTERVAL_IMMEDIATE;
-        }
-        else
-        {
-          // We can't switch VSYNC on/off on the fly in fullscreen
-          if (vsync_off)
-            pparams->PresentationInterval       = D3DPRESENT_INTERVAL_IMMEDIATE;
-        }
+            pparams->FullScreen_RefreshRateInHz = 0;
 
         // This is probably a bad idea: the mode hasn't been set yet.
         rb.fullscreen_exclusive                 = (! pparams->Windowed);
