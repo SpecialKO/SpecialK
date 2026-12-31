@@ -2870,7 +2870,7 @@ D3D9Reset_Override ( IDirect3DDevice9      *This,
 // D3D9Ex accepts refresh rates that the display does not offer (D3D9 picks another one), but
 //   every Present then returns S_PRESENT_MODE_CHANGED and the screen stays black.
 static void
-SK_D3D9Ex_ValidateRefreshRate (D3DPRESENT_PARAMETERS *pparams, HWND hWnd)
+SK_D3D9Ex_ValidateRefreshRate (D3DPRESENT_PARAMETERS *pparams, HMONITOR hMonitor)
 {
   if (pparams == nullptr || pparams->Windowed || pparams->FullScreen_RefreshRateInHz == 0)
     return;
@@ -2879,7 +2879,7 @@ SK_D3D9Ex_ValidateRefreshRate (D3DPRESENT_PARAMETERS *pparams, HWND hWnd)
     mi        = {         };
     mi.cbSize = sizeof (mi);
 
-  if (! GetMonitorInfoW (MonitorFromWindow (hWnd, MONITOR_DEFAULTTOPRIMARY), &mi))
+  if (! GetMonitorInfoW (hMonitor, &mi))
     return;
 
   const UINT requested = pparams->FullScreen_RefreshRateInHz;
@@ -2974,7 +2974,18 @@ D3D9ResetEx ( IDirect3DDevice9Ex    *This,
 
 
   if (config.render.d3d9.force_d3d9ex && pFullscreenDisplayMode == nullptr)
-    SK_D3D9Ex_ValidateRefreshRate (pPresentationParameters, pPresentationParameters->hDeviceWindow);
+  {
+    // Fullscreen uses the monitor of the device's adapter, the window may be on another one
+    D3DDEVICE_CREATION_PARAMETERS dcparams = { };
+    SK_ComPtr <IDirect3D9>        pD3D9;
+
+    if ( SUCCEEDED (This->GetCreationParameters (&dcparams)) &&
+         SUCCEEDED (This->GetDirect3D           (&pD3D9.p)) )
+    {
+      SK_D3D9Ex_ValidateRefreshRate ( pPresentationParameters,
+                                        pD3D9->GetAdapterMonitor (dcparams.AdapterOrdinal) );
+    }
+  }
 
   // ResetEx fails if there is no display mode in fullscreen, or if there is one in windowed mode
   if (pPresentationParameters->Windowed)
@@ -6616,7 +6627,7 @@ D3D9ExCreateDevice_Override ( IDirect3D9*            This,
   }
 
 
-  SK_D3D9Ex_ValidateRefreshRate (pPresentationParameters, hSwapWindow);
+  SK_D3D9Ex_ValidateRefreshRate (pPresentationParameters, This->GetAdapterMonitor (Adapter));
 
   D3DDISPLAYMODEEX dispModeEx = { };
   auto           *pDispModeEx = &dispModeEx;
