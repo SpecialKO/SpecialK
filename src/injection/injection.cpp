@@ -2939,6 +2939,22 @@ void SK_Inject_WakeUpSKIF (void)
   }
 }
 
+// Semicolons separate the paths in the DLL search order, so a game in a path
+//   that has one (e.g. STEINS;GATE) never finds its local wrapper DLL.
+//
+//  * If a wrapper is running there, then global injection had to load it.
+//
+//  SKIF uses global injection for these games, and needs the same signals from
+//    the wrapper that it would get from the global DLL. Wrappers in any other
+//      path must not send them, or they would stop a service that is still
+//        waiting for a different game.
+static bool
+SK_Inject_IsWrapperLoadedByInjector (void)
+{
+  return
+    wcschr (SK_GetHostPath (), L';') != nullptr;
+}
+
 void SK_Inject_BroadcastExitNotify (bool force)
 {
   if (! force)
@@ -2987,7 +3003,7 @@ void SK_Inject_BroadcastExitNotify (bool force)
   if (! force)
   {
     // The signal below is only for global injection
-    if (! SK_IsInjected ())
+    if (! (SK_IsInjected () || SK_Inject_IsWrapperLoadedByInjector ()))
       return;
   }
 
@@ -3026,7 +3042,7 @@ void SK_Inject_BroadcastInjectionNotify (bool force)
   if (! force)
   {
     // The original signal below denotes successful global injection
-    if (! SK_IsInjected ())
+    if (! (SK_IsInjected () || SK_Inject_IsWrapperLoadedByInjector ()))
       return;
   }
 
