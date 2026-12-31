@@ -2,6 +2,7 @@
 ==========
  + Remove unnecessary keyboard input processing from SK_ImGui_KeyboardProc,
      particularly invalid command console KeyUp/KeyDown logic.
+ + Let local DLLs stop SKIF's service in paths with a semicolon.           #476
  + Fix a stack overflow in 32-bit games whose window uses DefWindowProc.   #477
 
 26.12.31.1
