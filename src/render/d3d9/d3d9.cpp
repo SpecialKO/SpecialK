@@ -2316,6 +2316,14 @@ HRESULT
 STDMETHODCALLTYPE
 D3D9TestCooperativeLevel_Override (IDirect3DDevice9 *This)
 {
+  // The device may really be lost; a game that is told to reset it while its window is
+  //   in the background brings itself back to the front.
+  const HRESULT hrReal =
+    D3D9Device_TestCooperativeLevel_Original (This);
+
+  if (FAILED (hrReal))
+    return hrReal;
+
   if (trigger_reset == reset_stage_e::Initiate)
   {
     trigger_reset = reset_stage_e::Respond;
@@ -2329,7 +2337,7 @@ D3D9TestCooperativeLevel_Override (IDirect3DDevice9 *This)
     return D3DERR_DEVICENOTRESET;
   }
 
-  return D3D9Device_TestCooperativeLevel_Original (This);
+  return hrReal;
 }
 
 __declspec (noinline)

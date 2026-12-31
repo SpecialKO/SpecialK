@@ -7013,7 +7013,17 @@ ChangeDisplaySettingsExA_Detour (
      ((lpDevMode->dmPelsHeight       != dev_mode.dmPelsHeight)       && (lpDevMode->dmFields & DM_PELSHEIGHT)       != 0x0))
   {
     if (lpDevMode == nullptr)
+    {
+      // This restores the desktop's resolution. D3D9 does it when a fullscreen game loses focus,
+      //   and the device is not lost without it; some games then wait for that forever.
+      if (std::exchange (called, false))
+      {
+        lRet =
+          ChangeDisplaySettingsExA_Original (lpszDeviceName, nullptr, hWnd, dwFlags, lParam);
+      }
+
       return lRet;
+    }
 
     if (dwFlags != CDS_TEST)
     {
@@ -7150,7 +7160,17 @@ ChangeDisplaySettingsExW_Detour (
      ((lpDevMode->dmPelsHeight       != dev_mode.dmPelsHeight)       && (lpDevMode->dmFields & DM_PELSHEIGHT)       != 0x0))
   {
     if (lpDevMode == nullptr)
+    {
+      // This restores the desktop's resolution. D3D9 does it when a fullscreen game loses focus,
+      //   and the device is not lost without it; some games then wait for that forever.
+      if (std::exchange (called, false))
+      {
+        lRet =
+          ChangeDisplaySettingsExW_Original (lpszDeviceName, nullptr, hWnd, dwFlags, lParam);
+      }
+
       return lRet;
+    }
 
     if (dwFlags != CDS_TEST)
     {
