@@ -1598,6 +1598,8 @@ SK_D3D9_ShouldProcessPresentCall (SK_D3D9_PresentSource Source)
 }
 
 
+static void SK_D3D9_TrackFocusLoss (HRESULT hrPresent);
+
 __inline
 HRESULT
 STDMETHODCALLTYPE
@@ -1773,6 +1775,9 @@ SK_D3D9_Present_GrandCentral ( sk_d3d9_swap_dispatch_s* dispatch )
               pparams.Windowed, pparams.PresentationInterval,
               pparams.BackBufferCount, pparams.Flags, pparams.hDeviceWindow );
     }
+
+    if (config.render.d3d9.force_d3d9ex)
+      SK_D3D9_TrackFocusLoss (hr);
 
     // These are only possible in D3D9Ex; games that were forced to use it do not know
     //   them, and may try to recover from a device loss that has not happened.
@@ -2311,11 +2316,71 @@ D3D9QueryInterface_Override ( IDirect3DDevice9  *This,
     D3D9Device_QueryInterface_Original (This, riid, ppvObj);
 }
 
+// D3D9Ex devices are not lost when a fullscreen game loses focus. Some games expect it, stop
+//   drawing when their window comes back and wait for D3DERR_DEVICENOTRESET.
+static volatile LONG    __SK_D3D9_FocusLost   = FALSE;
+static volatile LONG64  __SK_D3D9_LastPresent = 0;
+
+static void
+SK_D3D9_TrackFocusLoss (HRESULT hrPresent)
+{
+  WriteULong64Release (
+    reinterpret_cast <volatile ULONG64 *> (&__SK_D3D9_LastPresent), GetTickCount64 ()
+  );
+
+  if (hrPresent == S_PRESENT_OCCLUDED || (! game_window.active))
+    WriteRelease (&__SK_D3D9_FocusLost, TRUE);
+
+  else if (hrPresent == D3D_OK)
+    WriteRelease (&__SK_D3D9_FocusLost, FALSE);
+}
+
+static bool
+SK_D3D9_IsGameWaitingForReset (void)
+{
+  if (! config.render.d3d9.force_d3d9ex)
+    return false;
+
+  if (! game_window.active || IsIconic (game_window.hWnd))
+  {
+    WriteRelease (&__SK_D3D9_FocusLost, TRUE);
+    return false;
+  }
+
+  if (! ReadAcquire (&__SK_D3D9_FocusLost))
+    return false;
+
+  // Games that keep drawing do not need this
+  static ULONG64 active_since = 0;
+  static ULONG64 last_poll    = 0;
+
+  const ULONG64 now =
+    GetTickCount64 ();
+
+  if (now - std::exchange (last_poll, now) > 250ULL)
+    active_since = now;
+
+  const ULONG64 last_present =
+    ReadULong64Acquire (reinterpret_cast <volatile ULONG64 *> (&__SK_D3D9_LastPresent));
+
+  return
+    ( now - active_since > 500ULL &&
+      now - last_present > 500ULL );
+}
+
 __declspec (noinline)
 HRESULT
 STDMETHODCALLTYPE
 D3D9TestCooperativeLevel_Override (IDirect3DDevice9 *This)
 {
+  // The device may really be lost; a game that is told to reset it while its window is
+  //   in the background brings itself back to the front.
+  const HRESULT hrReal =
+    D3D9Device_TestCooperativeLevel_Original (This);
+
+  if (FAILED (hrReal))
+    return hrReal;
+
   if (trigger_reset == reset_stage_e::Initiate)
   {
     trigger_reset = reset_stage_e::Respond;
@@ -2329,7 +2394,18 @@ D3D9TestCooperativeLevel_Override (IDirect3DDevice9 *This)
     return D3DERR_DEVICENOTRESET;
   }
 
-  return D3D9Device_TestCooperativeLevel_Original (This);
+  if (SK_D3D9_IsGameWaitingForReset ())
+  {
+    SK_LOGi0 (L"Game is waiting for a device reset after losing focus.");
+
+    WriteRelease (&__SK_D3D9_FocusLost, FALSE);
+
+    trigger_reset = reset_stage_e::Respond;
+
+    return D3DERR_DEVICENOTRESET;
+  }
+
+  return hrReal;
 }
 
 __declspec (noinline)
