@@ -1,4 +1,10 @@
-﻿27.1.1.6
+﻿27.1.1.7
+========
+ + Fix crash in OpenGL games that use more than one HDC for a window.      #484
+ + Fix crash in OpenGL games that play videos using DirectDraw.            #485
+ + Fix startup crash if a game uses a local OpenGL32.dll early.            #486
+
+27.1.1.6
 ========
  + Fix double key presses in games using exclusive DirectInput keyboard.   #483
 
