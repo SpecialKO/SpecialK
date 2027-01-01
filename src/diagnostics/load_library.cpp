@@ -494,8 +494,12 @@ SK_TraceLoadLibrary (       HMODULE hCallingMod,
            StrStrIW (wszCallingMod,     L"Direct3D9")  ||
 
            // NVIDIA's User-Mode D3D Frontend
-           StrStrI  (lpFileName, SK_TEXT("nvd3dum.dll")) ||
-           StrStrIW (wszCallingMod,     L"nvd3dum.dll")  ) )
+           //
+           //   * DirectDraw uses it as well. Creating a D3D9 device for SK's hooks while the
+           //       driver is starting up for DirectDraw crashes the game.
+           ( ( StrStrI  (lpFileName, SK_TEXT("nvd3dum.dll")) ||
+               StrStrIW (wszCallingMod,     L"nvd3dum.dll") ) &&
+               SK_IsModuleLoaded           (L"d3d9.dll") ) ) )
       SK_RunOnce (SK_BootD3D9   ());
 #ifdef _M_IX86
     else if ( (! (SK_GetDLLRole () & DLL_ROLE::D3D8)) && config.apis.d3d8.hook &&
