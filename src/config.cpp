@@ -4848,7 +4848,20 @@ auto DeclKeybind =
   }
 
   if (! apis.d3d11.hook->load  (config.apis.dxgi.d3d11.hook))
+  {
     config.apis.dxgi.d3d11.hook = true;
+
+#ifdef _M_IX86
+    // Hooking DXGI loads the D3D11 driver and costs about 70 MiB of address space. D3D9 games
+    //   that are limited to 2 GiB may run out of memory (e.g. Sine Mora EX).
+    if ( StrStrIW (SK_GetModuleName (SK_GetDLL ()).c_str (), L"d3d9.dll") != nullptr &&
+         (! SK_PE32_IsLargeAddressAware ()) )
+    {
+      config.apis.dxgi.d3d11.hook = false;
+      config.apis.dxgi.d3d12.hook = false; // Would turn D3D11 on again
+    }
+#endif
+  }
 
   if (apis.d3d12.hook->load (config.apis.dxgi.d3d12.hook))
   {
