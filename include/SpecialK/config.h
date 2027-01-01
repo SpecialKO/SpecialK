@@ -1857,6 +1857,7 @@ enum class SK_GAME_ID
   DragonQuestXI,                // DRAGON QUEST XI.exe
   AssassinsCreed_Odyssey,       // ACOdyssey.exe
   JustCause3,                   // JustCause3.exe
+  JustCause4,                   // JustCause4.exe
   CallOfCthulhu,                // CallOfCthulhu.exe
   TrailsOfColdSteel,            // ed8.exe
   Sekiro,                       // sekiro.exe

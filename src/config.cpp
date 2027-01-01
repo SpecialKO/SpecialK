@@ -193,6 +193,7 @@ SK_GetCurrentGameID (void) noexcept
           { L"ACOdyssey.exe",                          SK_GAME_ID::AssassinsCreed_Odyssey       },
           { L"ACOrigins.exe",                          SK_GAME_ID::AssassinsCreed_Odyssey       },
           { L"JustCause3.exe",                         SK_GAME_ID::JustCause3                   },
+          { L"JustCause4.exe",                         SK_GAME_ID::JustCause4                   },
           { L"ed8.exe",                                SK_GAME_ID::TrailsOfColdSteel            },
           { L"sekiro.exe",                             SK_GAME_ID::Sekiro                       },
           { L"Octopath_Traveler-Win64-Shipping.exe",   SK_GAME_ID::OctopathTraveler             },
@@ -3685,13 +3686,13 @@ auto DeclKeybind =
       case SK_GAME_ID::JustCause3:
       {
         // This game has multiple windows, we can't hook the wndproc
-        config.window.dont_hook_wndproc   = true;
-        //config.system.display_debug_out = true;
-        config.steam.force_load_steamapi  = true;
-        config.steam.auto_inject          = true;
-        config.steam.auto_pump_callbacks  = true;
-        config.platform.silent            = true;
-        config.steam.disable_integration  = true;
+        config.window.dont_hook_wndproc  = true;
+        config.steam.disable_integration = true;
+      } break;
+
+      case SK_GAME_ID::JustCause4:
+      {
+        config.steam.disable_integration = true;
       } break;
 
       case SK_GAME_ID::Hello_Kitty_Island_Adventure:
