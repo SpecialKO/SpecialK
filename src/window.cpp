@@ -9119,7 +9119,11 @@ bool
 WINAPI
 SK_DWM_HideWindow (HWND hWnd)
 {
+#if 0
+  // This will cause deadlocks at shutdown if ReShade is loaded, assume
+  //   that other mods may have the same problem and just avoid doing it.
   SK_ShowWindowAsync (hWnd, SW_HIDE);
+#endif
 
   // Nothing may be loaded while crashing / exiting, so this only works if the
   //   delay-loaded import was already bound by SK_DWM_BindImports (...)
