@@ -1,4 +1,9 @@
-﻿27.1.1.9
+﻿27.1.1.10
+=========
+ + Added workaround for RenoDX to avoid creating a D3D12 WARP device, because it
+     will crash.
+
+27.1.1.9
 ========
  + Added thread id/name, CPU busy time and task start time to PerfEvent summary
      at DLL unload for Initialization Profiling.

@@ -560,6 +560,7 @@ struct sk_config_t
     bool        is_addon              = false;  // True if ReShade AddOn registration succeeded
     bool        is_addon_hookless     = false;  // True if ReShade has no hooked effect runtimes
     bool        has_local_ini         = false;  // Using local ReShade.ini instead of SK's
+    bool        has_renodx            = false;  // Does unsafe stuff we have to workaround
     bool        allow_unsafe_addons   = false;
     bool        allow_addon_with_reno =  true;  // Deprecated
     bool        allow_runtime_tracking=  true;  // Required for the draw_first setting to work

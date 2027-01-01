@@ -1515,7 +1515,15 @@ SK_ReShadeAddOn_Init (HMODULE reshade_module)
         {
           // It's already loaded...
           if (GetModuleHandleW (path.filename ().wstring ().data ()))
+          {
+            if (StrStrIW (path.wstring ().c_str (), L"renodx"))
+            {
+              config.reshade.has_renodx = true;
+                             has_renodx = true;
+            }
+
             continue;           // ReShade goes by the filename (i.e. XYZ.AddOn64), not the full path
+          }
 
           const auto filename      = path.filename ().wstring  ();
           const auto filename_utf8 = path.filename ().u8string ();
@@ -1534,7 +1542,8 @@ SK_ReShadeAddOn_Init (HMODULE reshade_module)
           {
             if (StrStrIW (path.wstring ().c_str (), L"renodx"))
             {
-              has_renodx = true;
+              config.reshade.has_renodx = true;
+                             has_renodx = true;
             }
 
             //dll_log->LogEx (false, L"success!\n");
