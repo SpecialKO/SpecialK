@@ -51,6 +51,9 @@ SK_Crash_HandleException ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo,
 //
 //          .pdata -> Unwind Info -> __except Filters -> Functions They Call
 //
+//       Some builds (e.g. Wuchang: Fallen Feathers on Xbox / Microsoft Store) have a
+//         small wrapper between the filter and ReportCrash, which has to be followed.
+//
 //    -> It is told apart from anything else that a filter may call by the counter
 //         that makes it report only the first crash.
 //
@@ -126,6 +129,69 @@ SK_UE_IsReportCrash (const BYTE *pFunc, const BYTE *pEnd)
   }
 
   return false;
+}
+
+// Looks for calls to ReportCrash in the function (or filter) at the given RVA, and in
+//   the functions that it calls if max_depth > 0.
+//
+//  Returns false if there is more than one candidate.
+static bool
+SK_UE_FindReportCrashCalls ( const BYTE             *pImage, DWORD dwImageSize,
+                             const RUNTIME_FUNCTION *pFuncs, DWORD count,
+                                   DWORD             start,  int   max_depth,
+                                   DWORD            *pFound )
+{
+  const auto* pFunc =
+    SK_PE_FindFunction (pFuncs, count, start);
+
+  if (pFunc == nullptr)
+    return true;
+
+  const DWORD dwEnd =
+    std::min (pFunc->EndAddress, start + 0x100UL);
+
+  for ( DWORD rva = start ; rva < dwEnd ; )
+  {
+    hde64s            disasm = { };
+    hde64_disasm (pImage + rva, &disasm);
+
+    if (disasm.len == 0 || (disasm.flags & F_ERROR))
+      break;
+
+    rva += disasm.len;
+
+    // call rel32, or jmp rel32 (tail call)
+    if (disasm.opcode != 0xE8 && disasm.opcode != 0xE9)
+      continue;
+
+    const DWORD target =
+      rva + disasm.imm.imm32;
+
+    if (target == *pFound || target >= dwImageSize)
+      continue;
+
+    const auto* pTarget =
+      SK_PE_FindFunction (pFuncs, count, target);
+
+    // Also rules out any jmp that stays inside of the function
+    if (pTarget == nullptr || pTarget->BeginAddress != target)
+      continue;
+
+    if (SK_UE_IsReportCrash (pImage + target, pImage + dwImageSize))
+    {
+      if (*pFound != 0)
+        return false; // Ambiguous
+
+      *pFound = target;
+    }
+
+    else if ( max_depth > 0 &&
+              (! SK_UE_FindReportCrashCalls ( pImage, dwImageSize, pFuncs, count,
+                                                target, max_depth - 1, pFound )) )
+      return false;
+  }
+
+  return true;
 }
 
 // Returns the RVA of ReportCrash, or 0 if there is not exactly one candidate
@@ -209,46 +275,10 @@ SK_UE_FindReportCrash (const BYTE *pImage)
         if (scope.JumpTarget == 0 || scope.HandlerAddress <= 1)
           continue;
 
-        const auto* pFilter =
-          SK_PE_FindFunction (pFuncs, count, scope.HandlerAddress);
-
-        if (pFilter == nullptr)
-          continue;
-
-        const DWORD dwFilterEnd =
-          std::min (pFilter->EndAddress, scope.HandlerAddress + 0x100UL);
-
-        for ( DWORD rva = scope.HandlerAddress ; rva < dwFilterEnd ; )
-        {
-          hde64s            disasm = { };
-          hde64_disasm (pImage + rva, &disasm);
-
-          if (disasm.len == 0 || (disasm.flags & F_ERROR))
-            break;
-
-          rva += disasm.len;
-
-          if (disasm.opcode != 0xE8)
-            continue;
-
-          const DWORD target =
-            rva + disasm.imm.imm32;
-
-          if (target == found || target >= dwImageSize)
-            continue;
-
-          const auto* pTarget =
-            SK_PE_FindFunction (pFuncs, count, target);
-
-          if ( pTarget == nullptr || pTarget->BeginAddress != target ||
-               (! SK_UE_IsReportCrash (pImage + target, pImage + dwImageSize)) )
-            continue;
-
-          if (found != 0)
-            return 0; // Ambiguous
-
-          found = target;
-        }
+        // Filter -> ReportCrash, or Filter -> Wrapper -> ReportCrash
+        if (! SK_UE_FindReportCrashCalls ( pImage, dwImageSize, pFuncs, count,
+                                             scope.HandlerAddress, 1, &found ))
+          return 0; // Ambiguous
       }
     }
   }
