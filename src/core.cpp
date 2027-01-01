@@ -629,6 +629,9 @@ extern void BasicInit (void);
     SK_Steam_FetchOptionalPlugIn ();
   }
 
+  std::optional <SK_AutoEventMarker>
+    StepMarker (std::in_place, L"[ Plug-In Init ]");
+
   for (auto& init_fn : plugin_mgr->init_fns)
              init_fn ();
 
@@ -712,9 +715,14 @@ extern void BasicInit (void);
 #endif
   }
 
+  StepMarker.emplace (L"[ Boot Modules ]");
+
   // Setup the compatibility back end, which monitors loaded libraries,
   //   blacklists bad DLLs and detects render APIs...
   SK_EnumLoadedModules  (SK_ModuleEnum::PostLoad);
+
+  StepMarker.reset ();
+
   SK_Memory_InitHooks   ();
 
   SK_InitRenderBackends ();
@@ -734,7 +742,11 @@ extern void BasicInit (void);
   {
     if (config.render.framerate.target_fps_bg > 0.0f)
     {
+      StepMarker.emplace (L"[ Set VSYNC Mode: Passive ]");
+
       SK_NvAPI_DRS_SetDWORD (VSYNCMODE_ID, VSYNCMODE_PASSIVE);
+
+      StepMarker.reset ();
     }
   }
 

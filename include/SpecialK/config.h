@@ -919,6 +919,7 @@ struct sk_config_t
         bool  create_swapchain4hwnd=  true;
       } hooks;
       bool    always_allow_quickhook=false;
+      bool    use_warp_for_dev_hooks= true;
     } dxgi;
 
     struct {

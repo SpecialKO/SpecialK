@@ -1072,6 +1072,7 @@ struct {
     sk::ParameterBool*    allow_d3d12_footguns    = nullptr;
     sk::ParameterBool*    fake_fullscreen_mode    = nullptr;
     sk::ParameterFloat*   vram_budget_scale       = nullptr;
+    sk::ParameterBool*    use_warp_dev_for_hooks  = nullptr;
   } dxgi;
 
   struct {
@@ -2350,6 +2351,8 @@ auto DeclKeybind =
     ConfigEntry (render.dxgi.fake_fullscreen_mode,       L"Lie to games and tell them they're in FSE, all the while, "
                                                          L"they are actually running a fullscreen borderless window.", dll_ini,         L"Render.DXGI",           L"FakeFullscreenMode"),
     ConfigEntry (render.dxgi.vram_budget_scale,          L"Multiplier for reported VRAM budget for D3D12 era engines.",dll_ini,         L"Render.DXGI",           L"VRAMBudgetScale"),
+    ConfigEntry (render.dxgi.use_warp_dev_for_hooks,     L"Create dummy D3D11/12 devices using WARP instead of HW "
+                                                         L"driver, because HW drivers are extremely slow to init.",    dll_ini,         L"Render.DXGI",           L"HookWARPDriver"),
 
     ConfigEntry (render.d3d12.max_anisotropy,            L"Maximum Anisotropic Filter Level",                          dll_ini,         L"Render.D3D12",          L"MaxAnisotropy"),
     ConfigEntry (render.d3d12.force_anisotropic,         L"Forced Anisotropic Filtering",                              dll_ini,         L"Render.D3D12",          L"ForceAnisotropic"),
@@ -5501,10 +5504,11 @@ auto DeclKeybind =
     }
   }
 
-  render.dxgi.vram_budget_scale->load    (config.render.dxgi.vram_budget_scale);
-  render.dxgi.fake_fullscreen_mode->load (config.render.dxgi.fake_fullscreen_mode);
-  render.dxgi.allow_d3d12_footguns->load (config.render.dxgi.allow_d3d12_footguns);
-  render.dxgi.debug_layer->load          (config.render.dxgi.debug_layer);
+  render.dxgi.vram_budget_scale->load      (config.render.dxgi.vram_budget_scale);
+  render.dxgi.fake_fullscreen_mode->load   (config.render.dxgi.fake_fullscreen_mode);
+  render.dxgi.allow_d3d12_footguns->load   (config.render.dxgi.allow_d3d12_footguns);
+  render.dxgi.debug_layer->load            (config.render.dxgi.debug_layer);
+  render.dxgi.use_warp_dev_for_hooks->load (config.render.dxgi.use_warp_for_dev_hooks);
 
   if (((sk::iParameter *)render.dxgi.exception_mode)->load ())
   {
@@ -7833,6 +7837,8 @@ SK_SaveConfig ( std::wstring name,
       render.dxgi.enable_factory_cache->store (config.render.dxgi.use_factory_cache);
       render.dxgi.skip_redundant_modes->store (config.render.dxgi.skip_mode_changes);
       render.dxgi.warn_if_vram_exceeds->store (config.render.dxgi.warn_if_vram_exceeds);
+      render.dxgi.use_warp_dev_for_hooks->
+                                        store (config.render.dxgi.use_warp_for_dev_hooks);
 
       render.d3d12.max_anisotropy->store      (config.render.d3d12.max_anisotropy);
       render.d3d12.force_anisotropic->store   (config.render.d3d12.force_anisotropic);

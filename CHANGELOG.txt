@@ -4,6 +4,15 @@
      at DLL unload for Initialization Profiling.
  + Added virtual markers for "[First Frame Drawn]" and "[Basic Init Finished]"
      to "Initialization Steps" summary in SK's log.
+ + Use WARP D3D11/D3D12 devices when setting up render hooks instead of GPU HW
+     drivers because NV takes ~150 ms to create a D3D11 device and ~300 ms to
+       create a D3D12 device and the Windows software device takes < 25 ms.
+ + Added option to control new WARP drive hooks:
+
+     [Render.DXGI]
+     HookWARPDriver={true|false}  Default: true
+
+       * Try setting to false if third-party overlays break suddenly.
 
 27.1.1.8
 ========
