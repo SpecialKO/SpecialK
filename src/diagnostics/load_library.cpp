@@ -2149,17 +2149,21 @@ SK_BootModule (const wchar_t* wszModName)
 }
 
 void
-SK_WalkModules_StepImpl (       HMODULE       hMod,
-                                wchar_t      *wszModName,
-                                bool&         rehook,
-                                bool&         new_hooks,
-                                SK_ModuleEnum when )
+SK_WalkModules (int cbNeeded, HANDLE /*hProc*/, HMODULE* hMods, SK_ModuleEnum when)
 {
-  // Get the full path to the module's file.
-  if ( GetModuleFileNameW ( hMod,
-                              wszModName,
-                                MAX_PATH ) )
+  bool rehook    = false;
+  bool new_hooks = false;
+
+  wchar_t wszModName [MAX_PATH + 2] = { };
+
+  for ( int i = 0; i < sk::narrow_cast <int> (cbNeeded / sizeof (HMODULE)); i++ )
   {
+    *wszModName = L'\0';
+
+    // Get the full path to the module's file.
+    if (! GetModuleFileNameW (hMods [i], wszModName, MAX_PATH))
+      continue;
+
     if (SK_LoadLibrary_IsPinnable (wszModName))
          SK_LoadLibrary_PinModule (wszModName);
 
@@ -2220,24 +2224,6 @@ SK_WalkModules_StepImpl (       HMODULE       hMod,
         }
       }
     }
-  }
-}
-
-void
-SK_WalkModules (int cbNeeded, HANDLE /*hProc*/, HMODULE* hMods, SK_ModuleEnum when)
-{
-  bool rehook    = false;
-  bool new_hooks = false;
-
-  wchar_t wszModName [MAX_PATH + 2] = { };
-
-  for ( int i = 0; i < sk::narrow_cast <int> (cbNeeded / sizeof (HMODULE)); i++ )
-  {
-    *wszModName = L'\0';
-
-    SK_WalkModules_StepImpl ( hMods [i],
-                            wszModName, rehook,
-                                     new_hooks, when );
   }
 
   if (rehook)
