@@ -646,10 +646,12 @@ struct TouchFingerData { // 4
 /*2.4*/ uint32_t FingerY     : 12;
 };
 
+#pragma pack(push,1)
 struct TouchData { // 9
 /*0*/ TouchFingerData Finger [2];
 /*8*/ uint8_t         Timestamp;
 };
+#pragma pack(pop)
 
 #pragma pack(push,1)
 template <int N> struct BTCRC {
@@ -954,6 +956,10 @@ struct SK_HID_DualSense_GetStateData // 63
 /*55  */ uint8_t    AesCmac [8];
 };
 #pragma pack(pop)
+
+// Padding would move everything after it to the wrong place in the report
+static_assert (sizeof (TouchData)                     ==  9);
+static_assert (sizeof (SK_HID_DualSense_GetStateData) == 63);
 
 #pragma pack(push,1)
 struct SK_HID_DualShock4_SetStateData // 47
@@ -1840,12 +1846,12 @@ SK_HID_PlayStationDevice::request_input_report (void)
                   }
 
                   pDevice->battery.state =
-                    (SK_HID_PlayStationDevice::PowerState)((((BYTE *)pDualSense)[52] & 0xF0) >> 4);
+                    (SK_HID_PlayStationDevice::PowerState)pDualSense->PowerState;
 
                   batteryPercent =
                     std::clamp (
-                      ( pDevice->battery.state == Charging    ? static_cast <float> (std::min (11, ((BYTE *)pDualSense)[52] & 0xF)) - 1 :
-                        pDevice->battery.state == Discharging ? static_cast <float> (std::min (10, ((BYTE *)pDualSense)[52] & 0xF))     :
+                      ( pDevice->battery.state == Charging    ? static_cast <float> (std::min (11, pDualSense->PowerPercent & 0xF)) - 1 :
+                        pDevice->battery.state == Discharging ? static_cast <float> (std::min (10, pDualSense->PowerPercent & 0xF))     :
                                                                                                           0.0f) * 10.0f +
                       ( pDevice->battery.state == Charging    ? 0.0f :
                         pDevice->battery.state == Discharging ? 5.0f :

@@ -2109,6 +2109,9 @@
     <ClInclude Include="include\SpecialK\render\d3d9\d3d9_screenshot.h">
       <Filter>Header Files\Backends\Render\D3D9</Filter>
     </ClInclude>
+    <ClInclude Include="include\SpecialK\render\d3d9\d3d9_shadow_surface.h">
+      <Filter>Header Files\Backends\Render\D3D9</Filter>
+    </ClInclude>
     <ClInclude Include="include\SpecialK\utility\lazy_global.h">
       <Filter>Header Files\Utility</Filter>
     </ClInclude>
@@ -3632,6 +3635,9 @@
     <ClCompile Include="src\render\d3d9\d3d9_screenshot.cpp">
       <Filter>Source Files\Backends\Render\D3D9</Filter>
     </ClCompile>
+    <ClCompile Include="src\render\d3d9\d3d9_shadow_surface.cpp">
+      <Filter>Source Files\Backends\Render\D3D9</Filter>
+    </ClCompile>
     <ClCompile Include="src\render\d3d11\d3d11_utility.cpp">
       <Filter>Source Files\Backends\Render\D3D11</Filter>
     </ClCompile>
@@ -3959,6 +3965,9 @@
     <ClCompile Include="src\plugins\unity.cpp">
       <Filter>Source Files\Plugins</Filter>
     </ClCompile>
+    <ClCompile Include="src\plugins\unreal.cpp">
+      <Filter>Source Files\Plugins</Filter>
+    </ClCompile>
     <ClCompile Include="src\storefront\gog.cpp">
       <Filter>Source Files\Storefronts\Galaxy</Filter>
     </ClCompile>
@@ -3996,6 +4005,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\plugins\lords_of_the_fallen2.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\injection\injection_uwp.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

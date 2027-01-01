@@ -2606,6 +2606,14 @@ struct SK_D3D11_RenderCtx {
   std::vector <FrameCtx> frames_;
 
   void present (IDXGISwapChain*      pSwapChain);
+
+  // Performs HDR processing before ReShade draws, for use when ReShade's Present hook
+  //   runs before SK's. The next call to present (...) will skip HDR processing.
+  void process_hdr_early (HWND hWnd);
+
+  bool reshade_presents_first = false; // Hook order observed the last time SK presented
+  bool hdr_processed_early    = false;
+
   void release (IDXGISwapChain*      pSwapChain);
   bool init    (IDXGISwapChain*      pSwapChain,
                 ID3D11Device*        pDevice,

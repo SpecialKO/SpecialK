@@ -1,5 +1,5 @@
 ﻿//
-// Copyright 2025 - 2026 Andon "Kaldaien" Coleman
+// Copyright 2025 - 2027 Andon "Kaldaien" Coleman
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to
@@ -24,6 +24,7 @@
 #include <SpecialK/render/d3d11/d3d11_core.h>
 #include <SpecialK/nvapi.h>
 #include <imgui/font_awesome.h>
+#include <safetyhook/safetyhook.hpp>
 
 #ifdef  __SK_SUBSYSTEM__
 #undef  __SK_SUBSYSTEM__
@@ -622,6 +623,9 @@ static mono_jit_init_pfn
 using  mono_jit_init_version_pfn      = MonoDomain* (*)(const char *root_domain_name, const char *runtime_version);
 static mono_jit_init_version_pfn
        mono_jit_init_version_Original = nullptr;
+using  mono_jit_cleanup_pfn           = void        (*)(MonoDomain *domain);
+static mono_jit_cleanup_pfn
+       mono_jit_cleanup_Original      = nullptr;
 
 void SK_Unity_OnInitMono (MonoDomain* domain = nullptr);
 
@@ -672,6 +676,71 @@ mono_jit_init_version_Detour (const char *root_domain_name, const char *runtime_
   }
 
   return domain;
+}
+
+// Unity shuts its managed runtime down before it destroys the game's window, and SK's threads must
+//   not use the runtime after that. Mono even aborts the game if a thread attaches that late
+//     (Assertion at mono-threads.c, condition `result' not met).
+//
+//  * Threads created by SK must only use the runtime between a successful call to
+//      SK_Unity_EnterManaged (...) and SK_Unity_LeaveManaged (...).
+static volatile LONG SK_Unity_ManagedShutdown = FALSE;
+static volatile LONG SK_Unity_ManagedThreads  = 0;
+
+static
+void
+SK_Unity_LeaveManaged (void)
+{
+  InterlockedDecrement (&SK_Unity_ManagedThreads);
+}
+
+static
+bool
+SK_Unity_EnterManaged (void)
+{
+  InterlockedIncrement (&SK_Unity_ManagedThreads);
+
+  if (InterlockedCompareExchange (&SK_Unity_ManagedShutdown, FALSE, FALSE) == FALSE)
+  {
+    // Don't go into the runtime during shutdown, just abort whatever is going on.
+    if (! ReadAcquire (&__SK_DLL_Ending))
+      return true;
+  }
+
+  SK_Unity_LeaveManaged ();
+
+  return false;
+}
+
+// Call this right before the managed runtime shuts down.
+static
+void
+SK_Unity_BeginManagedShutdown (void)
+{
+  InterlockedExchange (&SK_Unity_ManagedShutdown, TRUE);
+
+  // SK's threads leave within a few milliseconds, but do not hang the game if one is stuck.
+  const DWORD dwStart =
+    SK_timeGetTime ();
+
+  while (ReadAcquire (&SK_Unity_ManagedThreads) > 0 && SK_timeGetTime () - dwStart < 1000UL)
+    SK_SleepEx (1UL, FALSE);
+}
+
+static void SK_Unity_DisableMonoHooks (void);
+
+static
+void
+mono_jit_cleanup_Detour (MonoDomain *domain)
+{
+  SK_LOG_FIRST_CALL
+
+  SK_Unity_BeginManagedShutdown ();
+
+  // Mono is about to free the code these hooks have modified
+  SK_Unity_DisableMonoHooks     ();
+
+  mono_jit_cleanup_Original (domain);
 }
 
 #include <aetherim/image.hpp>
@@ -854,6 +923,15 @@ SK_Unity_HookMonoInit (void)
     static_cast_p2p <void> (&mono_jit_exec_Original),
                            &pfnMonoJitExec );
   SK_QueueEnableHook (      pfnMonoJitExec );
+
+  // Unity calls mono_unity_jit_cleanup, which jumps to mono_jit_cleanup.
+  void*                   pfnMonoJitCleanup = nullptr;
+  SK_CreateDLLHook (  loaded_mono_dll,
+                            "mono_jit_cleanup",
+                             mono_jit_cleanup_Detour,
+    static_cast_p2p <void> (&mono_jit_cleanup_Original),
+                           &pfnMonoJitCleanup );
+  SK_QueueEnableHook (      pfnMonoJitCleanup );
   SK_ApplyQueuedHooks();
 
   // If this was pre-loaded, then the above hooks never run and we should initialize everything immediately...
@@ -907,16 +985,16 @@ struct {
   } InControl;
 } SK_Unity_MonoClasses;
 
-typedef int (__fastcall *il2cpp_init_pfn)(const char* domain_name);
-typedef int (__fastcall *il2cpp_init_utf16_pfn)(const wchar_t* domain_name);
-typedef void (__fastcall *il2cpp_shutdown_pfn)(void);
+typedef int  (__cdecl *il2cpp_init_pfn)(const char* domain_name);
+typedef int  (__cdecl *il2cpp_init_utf16_pfn)(const wchar_t* domain_name);
+typedef void (__cdecl *il2cpp_shutdown_pfn)(void);
 
 static il2cpp_init_pfn       il2cpp_init_Original       = nullptr;
 static il2cpp_init_utf16_pfn il2cpp_init_utf16_Original = nullptr;
 static il2cpp_shutdown_pfn   il2cpp_shutdown_Original   = nullptr;
 
 int
-__fastcall
+__cdecl
 il2cpp_init_Detour (const char* domain_name)
 {
   SK_LOG_FIRST_CALL
@@ -929,7 +1007,7 @@ il2cpp_init_Detour (const char* domain_name)
 }
 
 int
-__fastcall
+__cdecl
 il2cpp_init_utf16_Detour (const wchar_t* domain_name)
 {
   SK_LOG_FIRST_CALL
@@ -943,10 +1021,12 @@ il2cpp_init_utf16_Detour (const wchar_t* domain_name)
 }
 
 void
-__fastcall
+__cdecl
 il2cpp_shutdown_Detour (void)
 {
   SK_LOG_FIRST_CALL
+
+  SK_Unity_BeginManagedShutdown ();
 
   return
     il2cpp_shutdown_Original ();
@@ -993,6 +1073,14 @@ SK_Unity_Hookil2cppInit (void)
       static_cast_p2p <void> (&il2cpp_init_utf16_Original),
                            &pfnil2cpp_init_utf16 );
     SK_QueueEnableHook (    pfnil2cpp_init_utf16 );
+
+    void*                   pfnil2cpp_shutdown = nullptr;
+    SK_CreateDLLHook (       L"GameAssembly.dll",
+                              "il2cpp_shutdown",
+                               il2cpp_shutdown_Detour,
+      static_cast_p2p <void> (&il2cpp_shutdown_Original),
+                           &pfnil2cpp_shutdown );
+    SK_QueueEnableHook (    pfnil2cpp_shutdown );
 
     SK_ApplyQueuedHooks ();
 
@@ -1697,30 +1785,122 @@ SK_Unity_SetInputPollingFreq (float PollingHz)
 #endif
 }
 
-using UnityEngine_Time_set_fixedDeltaTime_pfn = void (*)(MonoObject*, float deltaTime);
-using UnityEngine_Time_set_timeScale_pfn      = void (*)(MonoObject*, float timeScale);
+// Mono's JIT compiled code may be located anywhere, and there is no guarantee that MinHook
+//   can allocate memory within +/- 2 GiB of it. SafetyHook does not need nearby memory; it
+//     will use a 14-byte absolute jump if a 5-byte relative jump is not possible.
+static SafetyHookInline UnityEngine_Time_set_fixedDeltaTime_Hook         { };
+static SafetyHookInline UnityEngine_Time_set_timeScale_Hook              { };
+static SafetyHookInline UnityEngine_Application_set_targetFrameRate_Hook { };
+static SafetyHookInline UnityEngine_Application_get_targetFrameRate_Hook { };
+
+static SafetyHookInline InControl_NativeInputDevice_Vibrate_Hook      { };
+static SafetyHookInline InControl_NativeInputDevice_Update_Hook       { };
+static SafetyHookInline InControl_InputDevice_OnAttached_Hook         { };
+static SafetyHookInline Rewired_Joystick_get_supportsVibration_Hook   { };
+static SafetyHookInline Rewired_Joystick_get_vibrationMotorCount_Hook { };
+static SafetyHookInline Rewired_Joystick_SetVibration_Hook            { };
+static SafetyHookInline Rewired_Joystick_StopVibration_Hook           { };
+static SafetyHookInline VibrationController_Rumble_Hook               { };
+
+static
+bool
+SK_Unity_CreateMonoHook ( SafetyHookInline  &hook,
+                          const wchar_t     *wszName,
+                          void              *pTarget,
+                          void              *pDetour,
+                          void             **ppOriginal )
+{
+  if (pTarget == nullptr)
+    return false;
+
+  // Start disabled, because the detour cannot run until ppOriginal is initialized.
+  auto result =
+    SafetyHookInline::create (pTarget, pDetour, SafetyHookInline::StartDisabled);
+
+  if (! result)
+  {
+    SK_LOGi0 ( L"Failed to Create Hook for '%ws' [Address: %p]! (SafetyHook Error: %d)",
+                 wszName, pTarget, static_cast <int> (result.error ().type) );
+
+    return false;
+  }
+
+  hook        = std::move (*result);
+  *ppOriginal = hook.original <void *> ();
+
+  if (auto enabled = hook.enable (); ! enabled)
+  {
+    SK_LOGi0 ( L"Failed to Enable Hook for '%ws' [Address: %p]! (SafetyHook Error: %d)",
+                 wszName, pTarget, static_cast <int> (enabled.error ().type) );
+
+    return false;
+  }
+
+  SK_LOGi1 (L"Hooked '%ws' [Address: %p]", wszName, pTarget);
+
+  return true;
+}
+
+// Restores the original code, but keeps the trampolines because a thread may still be using one.
+static
+void
+SK_Unity_DisableMonoHooks (void)
+{
+  for ( auto* hook : { &UnityEngine_Time_set_fixedDeltaTime_Hook,
+                       &UnityEngine_Time_set_timeScale_Hook,
+                       &UnityEngine_Application_set_targetFrameRate_Hook,
+                       &UnityEngine_Application_get_targetFrameRate_Hook,
+                       &InControl_NativeInputDevice_Vibrate_Hook,
+                       &InControl_NativeInputDevice_Update_Hook,
+                       &InControl_InputDevice_OnAttached_Hook,
+                       &Rewired_Joystick_get_supportsVibration_Hook,
+                       &Rewired_Joystick_get_vibrationMotorCount_Hook,
+                       &Rewired_Joystick_SetVibration_Hook,
+                       &Rewired_Joystick_StopVibration_Hook,
+                       &VibrationController_Rumble_Hook } )
+  {
+    std::ignore = hook->disable ();
+  }
+}
+
+// These are static methods; when compiled by Mono, there is no "this" pointer or MethodInfo*.
+using UnityEngine_Time_set_fixedDeltaTime_pfn = void (*)(float deltaTime);
+using UnityEngine_Time_set_timeScale_pfn      = void (*)(float timeScale);
 
 static UnityEngine_Time_set_fixedDeltaTime_pfn UnityEngine_Time_set_fixedDeltaTime_Original = nullptr;
 static UnityEngine_Time_set_timeScale_pfn      UnityEngine_Time_set_timeScale_Original      = nullptr;
 
-void
-UnityEngine_Time_set_fixedDeltaTime_Detour (MonoObject* __this, float fixedDeltaTime)
+// Returns 0.0f if the game's own fixed delta time should be used.
+//
+//   The config UI initializes time_fixed_delta_time to the original value, that is not an override
+//     and must not prevent games from changing it (i.e. for slow-motion).
+static
+float
+SK_Unity_GetFixedDeltaTimeOverride (void)
 {
-  SK_LOG_FIRST_EXTERNAL_CALL
-
-  if (SK_Unity_Cfg.time_fixed_delta_time != 0.0f &&
-      SK_Unity_Cfg.time_fixed_delta_time != fixedDeltaTime)
-  {
-    return
-      UnityEngine_Time_set_fixedDeltaTime_Original (__this, SK_Unity_Cfg.time_fixed_delta_time);
-  }
+  const float fixed_delta_time =
+    SK_Unity_Cfg.time_fixed_delta_time;
 
   return
-    UnityEngine_Time_set_fixedDeltaTime_Original (__this, fixedDeltaTime);
+    fixed_delta_time != SK_Unity_OriginalFixedDeltaTime ? fixed_delta_time
+                                                        : 0.0f;
 }
 
 void
-UnityEngine_Time_set_timeScale_Detour (MonoObject* __this, float timeScale)
+UnityEngine_Time_set_fixedDeltaTime_Detour (float fixedDeltaTime)
+{
+  SK_LOG_FIRST_EXTERNAL_CALL
+
+  const float override_value =
+    SK_Unity_GetFixedDeltaTimeOverride ();
+
+  return
+    UnityEngine_Time_set_fixedDeltaTime_Original (
+      override_value != 0.0f ? override_value : fixedDeltaTime );
+}
+
+void
+UnityEngine_Time_set_timeScale_Detour (float timeScale)
 {
   SK_LOG_FIRST_CALL
 
@@ -1731,22 +1911,22 @@ UnityEngine_Time_set_timeScale_Detour (MonoObject* __this, float timeScale)
     );
   }
 
-  UnityEngine_Time_set_timeScale_Original (__this, timeScale);
+  UnityEngine_Time_set_timeScale_Original (timeScale);
 }
 
-using UnityEngine_Application_set_targetFrameRate_pfn = void (*)(MonoObject*, int frameRate);
-using UnityEngine_Application_get_targetFrameRate_pfn = int  (*)(MonoObject*);
+using UnityEngine_Application_set_targetFrameRate_pfn = void (*)(int frameRate);
+using UnityEngine_Application_get_targetFrameRate_pfn = int  (*)(void);
 
 static UnityEngine_Application_set_targetFrameRate_pfn UnityEngine_Application_set_targetFrameRate_Original = nullptr;
 static UnityEngine_Application_get_targetFrameRate_pfn UnityEngine_Application_get_targetFrameRate_Original = nullptr;
 
 int
-UnityEngine_Application_get_targetFrameRate_Detour (MonoObject* __this)
+UnityEngine_Application_get_targetFrameRate_Detour (void)
 {
   SK_LOG_FIRST_CALL
 
   int original_target_framerate =
-    UnityEngine_Application_get_targetFrameRate_Original (__this);
+    UnityEngine_Application_get_targetFrameRate_Original ();
 
   if (__target_fps_now > 0.0f)
   {
@@ -1758,35 +1938,44 @@ UnityEngine_Application_get_targetFrameRate_Detour (MonoObject* __this)
 }
 
 void
-UnityEngine_Application_set_targetFrameRate_Detour (MonoObject* __this, int targetFrameRate)
+UnityEngine_Application_set_targetFrameRate_Detour (int targetFrameRate)
 {
   SK_LOG_FIRST_EXTERNAL_CALL
 
   if (__target_fps_now > 0.0f)
   {
     return
-      UnityEngine_Application_set_targetFrameRate_Original (__this, -1);
+      UnityEngine_Application_set_targetFrameRate_Original (-1);
   }
 
   return
-    UnityEngine_Application_set_targetFrameRate_Original (__this, targetFrameRate);
+    UnityEngine_Application_set_targetFrameRate_Original (targetFrameRate);
 }
 
-using  UnityEngine_Application_get_targetFrameRate_il2cpp_pfn = int (*)(void*);
+// Static methods in il2cpp do not have a "this" pointer, their arguments come first:
+//
+//   ([args...], MethodInfo*)                              <-- Verified in Unity 2018.4 - 2022.3
+//
+//  il2cpp in older versions of Unity may pass an unused pointer before the arguments:
+//
+//   (void* __this /* unused */, [args...], MethodInfo*)
+//
+//  These detours work with either one, by forwarding every possible argument as-is.
+using  UnityEngine_Application_get_targetFrameRate_il2cpp_pfn = int (*)(void*, void*);
 static UnityEngine_Application_get_targetFrameRate_il2cpp_pfn
        UnityEngine_Application_get_targetFrameRate_il2cpp_Original = nullptr;
 
-using  UnityEngine_Application_set_targetFrameRate_il2cpp_pfn = void (*)(void*, int);
+using  UnityEngine_Application_set_targetFrameRate_il2cpp_pfn = void (*)(void*, void*, void*);
 static UnityEngine_Application_set_targetFrameRate_il2cpp_pfn
        UnityEngine_Application_set_targetFrameRate_il2cpp_Original = nullptr;
 
 int
-UnityEngine_Application_get_targetFrameRate_il2cpp_Detour (void* __this)
+UnityEngine_Application_get_targetFrameRate_il2cpp_Detour (void* arg0, void* arg1)
 {
   SK_LOG_FIRST_CALL
 
   int original_target_framerate =
-    UnityEngine_Application_get_targetFrameRate_il2cpp_Original (__this);
+    UnityEngine_Application_get_targetFrameRate_il2cpp_Original (arg0, arg1);
 
   if (__target_fps_now > 0.0f)
   {
@@ -1798,64 +1987,67 @@ UnityEngine_Application_get_targetFrameRate_il2cpp_Detour (void* __this)
 }
 
 void
-UnityEngine_Application_set_targetFrameRate_il2cpp_Detour (void* __this, int targetFrameRate)
+UnityEngine_Application_set_targetFrameRate_il2cpp_Detour (void* arg0, void* arg1, void* arg2)
 {
   SK_LOG_FIRST_EXTERNAL_CALL
 
   if (__target_fps_now > 0.0f)
   {
+    // The framerate is either arg0 or arg1; this method does not use the other one.
+    void* const unlimited =
+      reinterpret_cast <void *> (static_cast <intptr_t> (-1));
+
     return
-      UnityEngine_Application_set_targetFrameRate_il2cpp_Original (__this, -1);
+      UnityEngine_Application_set_targetFrameRate_il2cpp_Original (unlimited, unlimited, arg2);
   }
 
   return
-    UnityEngine_Application_set_targetFrameRate_il2cpp_Original (__this, targetFrameRate);
+    UnityEngine_Application_set_targetFrameRate_il2cpp_Original (arg0, arg1, arg2);
 }
 
-using  UnityEngine_Time_get_fixedDeltaTime_il2cpp_pfn = float (*)(void*);
+using  UnityEngine_Time_get_fixedDeltaTime_il2cpp_pfn = float (*)(void*, void*);
 static UnityEngine_Time_get_fixedDeltaTime_il2cpp_pfn
        UnityEngine_Time_get_fixedDeltaTime_il2cpp_Original = nullptr;
 
 float
-UnityEngine_Time_get_fixedDeltaTime_il2cpp_Detour (void* __this)
+UnityEngine_Time_get_fixedDeltaTime_il2cpp_Detour (void* arg0, void* arg1)
 {
   SK_LOG_FIRST_CALL
 
   float original_fixed_delta_time =
-    UnityEngine_Time_get_fixedDeltaTime_il2cpp_Original (__this);
+    UnityEngine_Time_get_fixedDeltaTime_il2cpp_Original (arg0, arg1);
 
-  if (SK_Unity_Cfg.time_fixed_delta_time != 0.0f &&
-      SK_Unity_Cfg.time_fixed_delta_time != original_fixed_delta_time)
-  {
-    return
-      SK_Unity_Cfg.time_fixed_delta_time;
-  }
+  const float override_value =
+    SK_Unity_GetFixedDeltaTimeOverride ();
 
   return
-    original_fixed_delta_time;
+    override_value != 0.0f ? override_value : original_fixed_delta_time;
 }
 
-#ifdef SK_UNITY_SET_FIXEDDELTATIME_HOOK_DOES_NOT_KILL_PERFORMANCE_IN_PRINCE_OF_PERSIA
-using  UnityEngine_Time_set_fixedDeltaTime_il2cpp_pfn = void (*)(void*, float deltaTime);
+// Floating-point arguments are passed in different registers than pointers, so arg0 and arg1 must
+//   be float in order to forward them. This method does not use __this or MethodInfo*.
+using  UnityEngine_Time_set_fixedDeltaTime_il2cpp_pfn = void (*)(float, float, void*);
 static UnityEngine_Time_set_fixedDeltaTime_il2cpp_pfn
        UnityEngine_Time_set_fixedDeltaTime_il2cpp_Original = nullptr;
 
 void
-UnityEngine_Time_set_fixedDeltaTime_il2cpp_Detour (void* __this, float fixedDeltaTime)
+UnityEngine_Time_set_fixedDeltaTime_il2cpp_Detour (float arg0, float arg1, void* arg2)
 {
   SK_LOG_FIRST_EXTERNAL_CALL
 
-  if (SK_Unity_Cfg.time_fixed_delta_time != 0.0f &&
-      SK_Unity_Cfg.time_fixed_delta_time != fixedDeltaTime)
+  const float override_value =
+    SK_Unity_GetFixedDeltaTimeOverride ();
+
+  if (override_value != 0.0f)
   {
+    // The fixed delta time is either arg0 or arg1; this method does not use the other one.
     return
-      UnityEngine_Time_set_fixedDeltaTime_il2cpp_Original (__this, SK_Unity_Cfg.time_fixed_delta_time);
+      UnityEngine_Time_set_fixedDeltaTime_il2cpp_Original (override_value, override_value, arg2);
   }
 
   return
-    UnityEngine_Time_set_fixedDeltaTime_il2cpp_Original (__this, fixedDeltaTime);
+    UnityEngine_Time_set_fixedDeltaTime_il2cpp_Original (arg0, arg1, arg2);
 }
-#endif
 
 static MonoMethod* set_targetFrameRate_mono   = nullptr;
 static Method*     set_targetFrameRate_il2cpp = nullptr;
@@ -1903,9 +2095,10 @@ SK_Unity_UpdateTimingOverrides (void)
       {
         SK_Thread_SetCurrentPriority (THREAD_PRIORITY_LOWEST);
 
-        bool attached = false;
-        bool il2cpp   = false;
-        bool mono     = false;
+        bool attached   = false;
+        bool il2cpp     = false;
+        bool mono       = false;
+        bool in_managed = false;
 
         while (! ReadAcquire (&__SK_DLL_Ending))
         {
@@ -1952,6 +2145,15 @@ SK_Unity_UpdateTimingOverrides (void)
             {
               if (! attached)
               {
+                in_managed =
+                  SK_Unity_EnterManaged ();
+
+                if (! in_managed)
+                {
+                  SK_LOGi0 (L"Unity Framerate Override: Managed runtime has shut down");
+                  break;
+                }
+
                 Il2cpp::thread_attach (Il2cpp::get_domain ());
 
                 attached = true;
@@ -1967,6 +2169,10 @@ SK_Unity_UpdateTimingOverrides (void)
                 Il2cpp::thread_detach (Il2cpp::thread_current ());
 
                 attached = false;
+
+                SK_Unity_LeaveManaged ();
+
+                in_managed = false;
               }
             }
 
@@ -1974,6 +2180,15 @@ SK_Unity_UpdateTimingOverrides (void)
             {
               if (! attached)
               {
+                in_managed =
+                  SK_Unity_EnterManaged ();
+
+                if (! in_managed)
+                {
+                  SK_LOGi0 (L"Unity Framerate Override: Managed runtime has shut down");
+                  break;
+                }
+
                 AttachThread ();
 
                 attached = true;
@@ -1989,6 +2204,10 @@ SK_Unity_UpdateTimingOverrides (void)
                 DetachCurrentThreadIfNotNative ();
 
                 attached = false;
+
+                SK_Unity_LeaveManaged ();
+
+                in_managed = false;
               }
             }
           }
@@ -2025,6 +2244,9 @@ SK_Unity_UpdateTimingOverrides (void)
           __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
 
+        if (in_managed)
+          SK_Unity_LeaveManaged ();
+
         SK_Thread_CloseSelf ();
 
         WriteRelease (&timing_thread, 0);
@@ -2044,6 +2266,12 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
   {
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
+      if (! SK_Unity_EnterManaged ())
+      {
+        SK_Thread_CloseSelf ();
+        return 0;
+      }
+
       AttachThread ();
 
       SK_RunOnce (LoadMonoAssembly ("UnityEngine.CoreModule"));
@@ -2063,6 +2291,20 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
       static MonoMethod* set_timeScale = klass != nullptr ? SK_mono_class_get_method_from_name (klass, "set_timeScale", 1) : nullptr;
       static MonoMethod* get_timeScale = klass != nullptr ? SK_mono_class_get_method_from_name (klass, "get_timeScale", 0) : nullptr;
 
+      // Get the original value before hooking set_fixedDeltaTime, or it may already be SK's override
+      if (get_fixedDeltaTime != nullptr && SK_Unity_OriginalFixedDeltaTime == 0.0f)
+      {
+        MonoObject* exc = nullptr;
+        MonoObject* obj =
+          SK_mono_runtime_invoke (get_fixedDeltaTime, nullptr, nullptr, &exc);
+
+        // Check again, another thread may have finished this and installed the hook
+        if (obj != nullptr && SK_Unity_OriginalFixedDeltaTime == 0.0f)
+        {
+          SK_Unity_OriginalFixedDeltaTime = *(float *)SK_mono_object_unbox (obj);
+        }
+      }
+
       if (set_fixedDeltaTime_mono != nullptr &&
           set_timeScale           != nullptr)
       {
@@ -2075,32 +2317,18 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
           pfnUnityEngine_Time_set_timeScale =
             CompileMethod ("UnityEngine", "Time", "set_timeScale",      1, core_module_file);
 
-/*
-#ifdef SK_UNITY_SET_FIXEDDELTATIME_HOOK_DOES_NOT_KILL_PERFORMANCE_IN_PRINCE_OF_PERSIA
-          if (pfnUnityEngine_Time_set_fixedDeltaTime != nullptr)
-          {
-            SK_CreateFuncHook (      L"UnityEngine.Time.set_fixedDeltaTime",
-                                    pfnUnityEngine_Time_set_fixedDeltaTime,
-                                       UnityEngine_Time_set_fixedDeltaTime_Detour,
-              static_cast_p2p <void> (&UnityEngine_Time_set_fixedDeltaTime_Original) );
-          }
-#endif
-*/
+          // mono_compile_method returns the code address, do not dereference it (unlike il2cpp)
+          SK_Unity_CreateMonoHook ( UnityEngine_Time_set_fixedDeltaTime_Hook,
+                                  L"UnityEngine.Time.set_fixedDeltaTime",
+                                 pfnUnityEngine_Time_set_fixedDeltaTime,
+                                    UnityEngine_Time_set_fixedDeltaTime_Detour,
+           static_cast_p2p <void> (&UnityEngine_Time_set_fixedDeltaTime_Original) );
 
-          if (pfnUnityEngine_Time_set_timeScale != nullptr)
-          {
-            SK_CreateFuncHook (      L"UnityEngine.Time.set_timeScale",
-                                    pfnUnityEngine_Time_set_timeScale,
-                                       UnityEngine_Time_set_timeScale_Detour,
-              static_cast_p2p <void> (&UnityEngine_Time_set_timeScale_Original) );
-          }
-
-          if (         pfnUnityEngine_Time_set_fixedDeltaTime != nullptr &&
-              *(void**)pfnUnityEngine_Time_set_fixedDeltaTime != nullptr) SK_QueueEnableHook (*(void**)pfnUnityEngine_Time_set_fixedDeltaTime);
-          if (         pfnUnityEngine_Time_set_timeScale      != nullptr &&
-              *(void**)pfnUnityEngine_Time_set_timeScale      != nullptr) SK_QueueEnableHook (*(void**)pfnUnityEngine_Time_set_timeScale);
-
-          SK_ApplyQueuedHooks ();
+          SK_Unity_CreateMonoHook ( UnityEngine_Time_set_timeScale_Hook,
+                                  L"UnityEngine.Time.set_timeScale",
+                                 pfnUnityEngine_Time_set_timeScale,
+                                    UnityEngine_Time_set_timeScale_Detour,
+           static_cast_p2p <void> (&UnityEngine_Time_set_timeScale_Original) );
         );
       }
 
@@ -2121,28 +2349,17 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
           pfnUnityEngine_Application_get_targetFrameRate =
             CompileMethod ("UnityEngine", "Application", "get_targetFrameRate", 0, core_module_file);
 
-          if (pfnUnityEngine_Application_set_targetFrameRate != nullptr)
-          {
-            SK_CreateFuncHook (      L"UnityEngine.Application.set_targetFrameRate",
-                                    pfnUnityEngine_Application_set_targetFrameRate,
-                                       UnityEngine_Application_set_targetFrameRate_Detour,
-              static_cast_p2p <void> (&UnityEngine_Application_set_targetFrameRate_Original) );
-          }
+          SK_Unity_CreateMonoHook ( UnityEngine_Application_set_targetFrameRate_Hook,
+                                  L"UnityEngine.Application.set_targetFrameRate",
+                                 pfnUnityEngine_Application_set_targetFrameRate,
+                                    UnityEngine_Application_set_targetFrameRate_Detour,
+           static_cast_p2p <void> (&UnityEngine_Application_set_targetFrameRate_Original) );
 
-          if (pfnUnityEngine_Application_get_targetFrameRate != nullptr)
-          {
-            SK_CreateFuncHook (      L"UnityEngine.Application.get_targetFrameRate",
-                                    pfnUnityEngine_Application_get_targetFrameRate,
-                                       UnityEngine_Application_get_targetFrameRate_Detour,
-              static_cast_p2p <void> (&UnityEngine_Application_get_targetFrameRate_Original) );
-          }
-
-          if (         pfnUnityEngine_Application_set_targetFrameRate != nullptr &&
-              *(void**)pfnUnityEngine_Application_set_targetFrameRate != nullptr) SK_QueueEnableHook (*(void**)pfnUnityEngine_Application_set_targetFrameRate);
-          if (         pfnUnityEngine_Application_get_targetFrameRate != nullptr &&
-              *(void**)pfnUnityEngine_Application_get_targetFrameRate != nullptr) SK_QueueEnableHook (*(void**)pfnUnityEngine_Application_get_targetFrameRate);
-
-          SK_ApplyQueuedHooks ();
+          SK_Unity_CreateMonoHook ( UnityEngine_Application_get_targetFrameRate_Hook,
+                                  L"UnityEngine.Application.get_targetFrameRate",
+                                 pfnUnityEngine_Application_get_targetFrameRate,
+                                    UnityEngine_Application_get_targetFrameRate_Detour,
+           static_cast_p2p <void> (&UnityEngine_Application_get_targetFrameRate_Original) );
         );
       }
 
@@ -2193,18 +2410,6 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
       if (set_fixedDeltaTime_mono != nullptr &&
           get_fixedDeltaTime      != nullptr)
       {
-        if (SK_Unity_OriginalFixedDeltaTime == 0.0f)
-        {
-          MonoObject* exc = nullptr;
-          MonoObject* obj =
-            SK_mono_runtime_invoke (get_fixedDeltaTime, nullptr, nullptr, &exc);
-
-          if (obj != nullptr)
-          {
-            SK_Unity_OriginalFixedDeltaTime = *(float *)SK_mono_object_unbox (obj);
-          }
-        }
-
         if (fixed_delta_time_static != 0.0f)
         {
           // If this is not 0.0f or 1.0f, then set_fixedDeltaTime (...) potentially
@@ -2245,7 +2450,8 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
 
       DetachCurrentThreadIfNotNative ();
 
-      SK_Thread_CloseSelf ();
+      SK_Unity_LeaveManaged ();
+      SK_Thread_CloseSelf   ();
 
       return 0;
     }, L"[SK] SetFixedDeltaTime_mono");
@@ -2255,6 +2461,12 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
   {
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
+      if (! SK_Unity_EnterManaged ())
+      {
+        SK_Thread_CloseSelf ();
+        return 0;
+      }
+
       Il2cpp::thread_attach (Il2cpp::get_domain ());
 
       static il2cpp::Wrapper wrapper;
@@ -2276,6 +2488,19 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
       static Method* set_vSyncCount = klass3 != nullptr ? klass3->get_method ("set_vSyncCount", 1) : nullptr;
       static Method* get_vSyncCount = klass3 != nullptr ? klass3->get_method ("get_vSyncCount", 0) : nullptr;
 
+      // Get the original value before hooking get_fixedDeltaTime, or this would return SK's override
+      if (get_fixedDeltaTime != nullptr && SK_Unity_OriginalFixedDeltaTime == 0.0f)
+      {
+        void* exc = nullptr;
+        void* obj = Il2cpp::method_call (get_fixedDeltaTime, nullptr, nullptr, &exc);
+
+        // Check again, another thread may have finished this and installed the hook
+        if (obj != nullptr && SK_Unity_OriginalFixedDeltaTime == 0.0f)
+        {
+          SK_Unity_OriginalFixedDeltaTime = *(float *)Il2cpp::object_unbox (obj);
+        }
+      }
+
       SK_RunOnce (
         bool hooks = false;
 
@@ -2294,8 +2519,6 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
           hooks = true;
         }
 
-/*
-#ifdef SK_UNITY_SET_FIXEDDELTATIME_HOOK_DOES_NOT_KILL_PERFORMANCE_IN_PRINCE_OF_PERSIA
         void* pfnUnityEngine_Time_set_fixedDeltaTime = nullptr;
               pfnUnityEngine_Time_set_fixedDeltaTime = set_fixedDeltaTime_il2cpp;
 
@@ -2310,8 +2533,6 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
 
           hooks = true;
         }
-#endif
-*/
 
         void* pfnUnityEngine_Application_get_targetFrameRate = nullptr;
               pfnUnityEngine_Application_get_targetFrameRate = get_targetFrameRate;
@@ -2386,17 +2607,6 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
           SK_Unity_FullIl2cppEngineTime = false;
         }
 
-        if (SK_Unity_OriginalFixedDeltaTime == 0.0f)
-        {
-          void* exc = nullptr;
-          void* obj = Il2cpp::method_call (get_fixedDeltaTime, nullptr, nullptr, &exc);
-
-          if (obj != nullptr)
-          {
-            SK_Unity_OriginalFixedDeltaTime = *(float *)Il2cpp::object_unbox (obj);
-          }
-        }
-
         if (fixed_delta_time_static != 0.0f && set_fixedDeltaTime_il2cpp != nullptr)
         {
           void* params [1] = { &fixed_delta_time_static };
@@ -2416,7 +2626,8 @@ SK_Unity_SetFixedDeltaTime (float fixed_delta_time)
 
       Il2cpp::thread_detach (Il2cpp::thread_current ());
 
-      SK_Thread_CloseSelf ();
+      SK_Unity_LeaveManaged ();
+      SK_Thread_CloseSelf   ();
 
       return 0;
     }, L"[SK] SetFixedDeltaTime_il2cpp");
@@ -2449,6 +2660,12 @@ SK_Unity_UpdateGlyphOverride (void)
   {
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
+      if (! SK_Unity_EnterManaged ())
+      {
+        SK_Thread_CloseSelf ();
+        return 0;
+      }
+
       AttachThread ();
 
       static auto assemblyInControl = SK_Unity_MonoAssemblies.assemblyInControl;
@@ -2493,6 +2710,7 @@ SK_Unity_UpdateGlyphOverride (void)
       SK_Unity_GlyphCacheDirty = true;
 
       SK_mono_thread_detach (SK_mono_thread_current ());
+      SK_Unity_LeaveManaged          ();
       SK_Thread_CloseSelf            ();
 
       return 0;
@@ -2503,6 +2721,12 @@ SK_Unity_UpdateGlyphOverride (void)
   {
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
+      if (! SK_Unity_EnterManaged ())
+      {
+        SK_Thread_CloseSelf ();
+        return 0;
+      }
+
       Il2cpp::thread_attach (Il2cpp::get_domain ());
 
       static auto assemblyInControl = SK_Unity_il2cppAssemblies.assemblyInControl;
@@ -2548,6 +2772,7 @@ SK_Unity_UpdateGlyphOverride (void)
       SK_Unity_GlyphCacheDirty = true;
 
       Il2cpp::thread_detach (Il2cpp::thread_current ());
+      SK_Unity_LeaveManaged          ();
       SK_Thread_CloseSelf            ();
 
       return 0;
@@ -2649,9 +2874,9 @@ static void InControl_NativeInputDevice_Vibrate_Detour (MonoObject* __this, floa
     SK_Unity_InControl_SetDeviceStyle (__this);
 }
 
-using InControl_InputDevice_OnAttached_il2cpp_pfn    = void (__fastcall *)(void*);
-using InControl_NativeInputDevice_Vibrate_il2cpp_pfn = void (__fastcall *)(void*, float leftSpeed, float rightSpeed);
-using InControl_NativeInputDevice_Update_il2cpp_pfn  = void (__fastcall *)(void*, ULONG updateTick, float deltaTime);
+using InControl_InputDevice_OnAttached_il2cpp_pfn    = void (__cdecl *)(void*);
+using InControl_NativeInputDevice_Vibrate_il2cpp_pfn = void (__cdecl *)(void*, float leftSpeed, float rightSpeed);
+using InControl_NativeInputDevice_Update_il2cpp_pfn  = void (__cdecl *)(void*, ULONG updateTick, float deltaTime);
 
 static InControl_InputDevice_OnAttached_il2cpp_pfn    InControl_InputDevice_OnAttached_il2cpp_Original    = nullptr;
 static InControl_NativeInputDevice_Vibrate_il2cpp_pfn InControl_NativeInputDevice_Vibrate_il2cpp_Original = nullptr;
@@ -2683,7 +2908,7 @@ static void SK_Unity_InControl_SetDeviceStyle_il2cpp (void* device)
   method->invoke (device, params);
 }
 
-static void __fastcall InControl_InputDevice_OnAttached_il2cpp_Detour (void* __this)
+static void __cdecl InControl_InputDevice_OnAttached_il2cpp_Detour (void* __this)
 {
   SK_LOG_FIRST_CALL
 
@@ -2692,7 +2917,7 @@ static void __fastcall InControl_InputDevice_OnAttached_il2cpp_Detour (void* __t
   SK_Unity_InControl_SetDeviceStyle_il2cpp (__this);
 }
 
-static void __fastcall InControl_NativeInputDevice_Update_il2cpp_Detour (void* __this, ULONG updateTick, float deltaTime)
+static void __cdecl InControl_NativeInputDevice_Update_il2cpp_Detour (void* __this, ULONG updateTick, float deltaTime)
 {
   SK_LOG_FIRST_CALL
 
@@ -2719,7 +2944,7 @@ static void __fastcall InControl_NativeInputDevice_Update_il2cpp_Detour (void* _
     SK_Unity_InControl_SetDeviceStyle_il2cpp (__this);
 }
 
-static void __fastcall InControl_NativeInputDevice_Vibrate_il2cpp_Detour (void* __this, float leftSpeed, float rightSpeed)
+static void __cdecl InControl_NativeInputDevice_Vibrate_il2cpp_Detour (void* __this, float leftSpeed, float rightSpeed)
 {
   SK_LOG_FIRST_CALL
 
@@ -2749,21 +2974,21 @@ struct {
   DWORD until      =    0;
 } static motors_ [2];
 
-using  VibrationController_Rumble_il2cpp_pfn = void(__fastcall *)(void*,void*,float level, float duration);
+using  VibrationController_Rumble_il2cpp_pfn = void(__cdecl *)(void*,void*,float level, float duration);
 static VibrationController_Rumble_il2cpp_pfn
        VibrationController_Rumble_il2cpp_Original = nullptr;
 
-using  Rewired_Joystick_get_supportsVibration_il2cpp_pfn = bool(__fastcall *)(void*);
+using  Rewired_Joystick_get_supportsVibration_il2cpp_pfn = bool(__cdecl *)(void*);
 static Rewired_Joystick_get_supportsVibration_il2cpp_pfn
        Rewired_Joystick_get_supportsVibration_il2cpp_Original = nullptr;
 
-using  Rewired_Joystick_get_vibrationMotorCount_il2cpp_pfn = int(__fastcall *)(void*);
+using  Rewired_Joystick_get_vibrationMotorCount_il2cpp_pfn = int(__cdecl *)(void*);
 static Rewired_Joystick_get_vibrationMotorCount_il2cpp_pfn
        Rewired_Joystick_get_vibrationMotorCount_il2cpp_Original = nullptr;
 
-using Rewired_Joystick_SetVibration4_il2cpp_pfn  = void(__fastcall *)(void*, float leftMotorLevel, float rightMotorLevel, float leftMotorDuration, float rightMotorDuration);
-using Rewired_Joystick_SetVibration2_il2cpp_pfn  = void(__fastcall *)(void*, float leftMotorLevel, float rightMotorLevel);
-using Rewired_Joystick_StopVibration_il2cpp_pfn  = void(__fastcall *)(void*);
+using Rewired_Joystick_SetVibration4_il2cpp_pfn  = void(__cdecl *)(void*, float leftMotorLevel, float rightMotorLevel, float leftMotorDuration, float rightMotorDuration);
+using Rewired_Joystick_SetVibration2_il2cpp_pfn  = void(__cdecl *)(void*, float leftMotorLevel, float rightMotorLevel);
+using Rewired_Joystick_StopVibration_il2cpp_pfn  = void(__cdecl *)(void*);
 
 static Rewired_Joystick_SetVibration4_il2cpp_pfn
        Rewired_Joystick_SetVibration4_il2cpp_Original = nullptr;
@@ -2836,7 +3061,7 @@ void Rewired_Joystick_SetVibration_Impl (float leftMotorLevel, float rightMotorL
 
 static
 void
-__fastcall
+__cdecl
 VibrationController_Rumble_il2cpp_Detour (void* __this, void* __player, float level, float duration)
 {
   SK_LOG_FIRST_CALL
@@ -2848,7 +3073,7 @@ VibrationController_Rumble_il2cpp_Detour (void* __this, void* __player, float le
 
 static
 void
-__fastcall
+__cdecl
 Rewired_Joystick_SetVibration4_il2cpp_Detour (void* __this, float leftMotorLevel, float rightMotorLevel, float leftMotorDuration, float rightMotorDuration)
 {
   SK_LOG_FIRST_CALL
@@ -2860,7 +3085,7 @@ Rewired_Joystick_SetVibration4_il2cpp_Detour (void* __this, float leftMotorLevel
 
 static
 void
-__fastcall
+__cdecl
 Rewired_Joystick_SetVibration2_il2cpp_Detour (void* __this, float leftMotorLevel, float rightMotorLevel)
 {
   SK_LOG_FIRST_CALL
@@ -2872,7 +3097,7 @@ Rewired_Joystick_SetVibration2_il2cpp_Detour (void* __this, float leftMotorLevel
 
 static
 void
-__fastcall
+__cdecl
 Rewired_Joystick_StopVibration_il2cpp_Detour (void* __this)
 {
   SK_LOG_FIRST_CALL
@@ -2888,7 +3113,7 @@ Rewired_Joystick_StopVibration_il2cpp_Detour (void* __this)
 
 static
 bool
-__fastcall
+__cdecl
 Rewired_Joystick_get_supportsVibration_il2cpp_Detour (void* __this)
 {
   SK_LOG_FIRST_CALL
@@ -2914,7 +3139,7 @@ Rewired_Joystick_get_supportsVibration_il2cpp_Detour (void* __this)
 
 static
 int
-__fastcall
+__cdecl
 Rewired_Joystick_get_vibrationMotorCount_il2cpp_Detour (void* __this)
 {
   SK_LOG_FIRST_CALL
@@ -2956,6 +3181,13 @@ SK_Unity_SetupInputHooks_il2cpp (void)
   SK_RunOnce (
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
+      if (! SK_Unity_EnterManaged ())
+      {
+        SetEvent (hil2cppInitFinished);
+        SK_Thread_CloseSelf ();
+        return 0;
+      }
+
       Il2cpp::thread_attach (Il2cpp::get_domain ());
 
       SK_Unity_il2cppAssemblies.assemblyCSharp           = Aetherim.get_image ("Assembly-CSharp.dll");
@@ -3143,6 +3375,7 @@ SK_Unity_SetupInputHooks_il2cpp (void)
       SetEvent (hil2cppInitFinished);
 
       Il2cpp::thread_detach (Il2cpp::thread_current ());
+      SK_Unity_LeaveManaged          ();
       SK_Thread_CloseSelf            ();
 
       return 0;
@@ -3290,6 +3523,13 @@ SK_Unity_SetupInputHooks (void)
   SK_RunOnce (
     SK_Thread_CreateEx ([](LPVOID)->DWORD
     {
+      if (! SK_Unity_EnterManaged ())
+      {
+        SetEvent (hMonoInitFinished);
+        SK_Thread_CloseSelf ();
+        return 0;
+      }
+
       AttachThread ();
 
       // Optional, may not exist.
@@ -3347,30 +3587,6 @@ SK_Unity_SetupInputHooks (void)
           CompileMethod ("InControl", "NativeInputDevice", "Update",     2, assemblyInControl_filename);
         pfnInControl_InputDevice_OnAttached =
           CompileMethod ("InControl",       "InputDevice", "OnAttached", 0, assemblyInControl_filename);
-
-        if (pfnInControl_NativeInputDevice_Vibrate != nullptr)
-        {
-          SK_CreateFuncHook (      L"InControl.NativeInputDevice.Vibrate",
-                                  pfnInControl_NativeInputDevice_Vibrate,
-                                     InControl_NativeInputDevice_Vibrate_Detour,
-            static_cast_p2p <void> (&InControl_NativeInputDevice_Vibrate_Original) );
-        }
-
-        if (pfnInControl_NativeInputDevice_Update != nullptr)
-        {
-          SK_CreateFuncHook (      L"InControl.NativeInputDevice.Update",
-                                  pfnInControl_NativeInputDevice_Update,
-                                     InControl_NativeInputDevice_Update_Detour,
-            static_cast_p2p <void> (&InControl_NativeInputDevice_Update_Original) );
-        }
-
-        if (pfnInControl_InputDevice_OnAttached != nullptr)
-        {
-          SK_CreateFuncHook (      L"InControl.InputDevice.OnAttached",
-                                  pfnInControl_InputDevice_OnAttached,
-                                     InControl_InputDevice_OnAttached_Detour,
-            static_cast_p2p <void> (&InControl_InputDevice_OnAttached_Original) );
-        }
       }
 
       if (SK_Unity_MonoAssemblies.assemblyRewired != nullptr)
@@ -3384,19 +3600,19 @@ SK_Unity_SetupInputHooks (void)
 
         if (pfnRewired_Joystick_get_supportsVibration != nullptr)
         {
-          SK_CreateFuncHook (      L"Rewired.Joystick.get_supportsVibration",
-                                  pfnRewired_Joystick_get_supportsVibration,
-                                     Rewired_Joystick_get_supportsVibration_Detour,
-            static_cast_p2p <void> (&Rewired_Joystick_get_supportsVibration_Original) );
-          SK_QueueEnableHook     (pfnRewired_Joystick_get_supportsVibration);
+          SK_Unity_CreateMonoHook ( Rewired_Joystick_get_supportsVibration_Hook,
+                                  L"Rewired.Joystick.get_supportsVibration",
+                                 pfnRewired_Joystick_get_supportsVibration,
+                                    Rewired_Joystick_get_supportsVibration_Detour,
+           static_cast_p2p <void> (&Rewired_Joystick_get_supportsVibration_Original) );
 
           if (pfnVibrationController_Rumble != nullptr)
           {
-            SK_CreateFuncHook (      L"VibrationController.Rumble",
-                                    pfnVibrationController_Rumble,
-                                       VibrationController_Rumble_Detour,
-              static_cast_p2p <void> (&VibrationController_Rumble_Original) );
-            SK_QueueEnableHook     (pfnVibrationController_Rumble);
+            SK_Unity_CreateMonoHook ( VibrationController_Rumble_Hook,
+                                    L"VibrationController.Rumble",
+                                   pfnVibrationController_Rumble,
+                                      VibrationController_Rumble_Detour,
+             static_cast_p2p <void> (&VibrationController_Rumble_Original) );
           }
 
           else
@@ -3404,29 +3620,27 @@ SK_Unity_SetupInputHooks (void)
             void* pfnRewired_Joystick_get_vibrationMotorCount =
               CompileMethod ("Rewired", "Joystick", "get_vibrationMotorCount", 0, "Rewired_Core");
 
-            SK_CreateFuncHook (      L"Rewired.Joystick.get_vibrationMotorCount",
-                                    pfnRewired_Joystick_get_vibrationMotorCount,
-                                       Rewired_Joystick_get_vibrationMotorCount_Detour,
-              static_cast_p2p <void> (&Rewired_Joystick_get_vibrationMotorCount_Original) );
-            SK_QueueEnableHook     (pfnRewired_Joystick_get_vibrationMotorCount);
+            SK_Unity_CreateMonoHook ( Rewired_Joystick_get_vibrationMotorCount_Hook,
+                                    L"Rewired.Joystick.get_vibrationMotorCount",
+                                   pfnRewired_Joystick_get_vibrationMotorCount,
+                                      Rewired_Joystick_get_vibrationMotorCount_Detour,
+             static_cast_p2p <void> (&Rewired_Joystick_get_vibrationMotorCount_Original) );
 
             void* pfnRewired_Joystick_SetVibration =
               CompileMethod ("Rewired", "Joystick", "SetVibration", 4, "Rewired_Core");
 
-            SK_CreateFuncHook (      L"Rewired.Joystick.SetVibration",
-                                    pfnRewired_Joystick_SetVibration,
-                                       Rewired_Joystick_SetVibration_Detour,
-              static_cast_p2p <void> (&Rewired_Joystick_SetVibration_Original) );
-            SK_QueueEnableHook     (pfnRewired_Joystick_SetVibration);
+            SK_Unity_CreateMonoHook ( Rewired_Joystick_SetVibration_Hook,
+                                    L"Rewired.Joystick.SetVibration",
+                                   pfnRewired_Joystick_SetVibration,
+                                      Rewired_Joystick_SetVibration_Detour,
+             static_cast_p2p <void> (&Rewired_Joystick_SetVibration_Original) );
           }
 
-          SK_CreateFuncHook (      L"Rewired.Joystick.StopVibration",
-                                  pfnRewired_Joystick_StopVibration,
-                                     Rewired_Joystick_StopVibration_Detour,
-            static_cast_p2p <void> (&Rewired_Joystick_StopVibration_Original) );
-          SK_QueueEnableHook     (pfnRewired_Joystick_StopVibration);
-
-          SK_ApplyQueuedHooks ();
+          SK_Unity_CreateMonoHook ( Rewired_Joystick_StopVibration_Hook,
+                                  L"Rewired.Joystick.StopVibration",
+                                 pfnRewired_Joystick_StopVibration,
+                                    Rewired_Joystick_StopVibration_Detour,
+           static_cast_p2p <void> (&Rewired_Joystick_StopVibration_Original) );
 
           SK_Unity_FixablePlayStationRumble = true;
         }
@@ -3436,11 +3650,23 @@ SK_Unity_SetupInputHooks (void)
            pfnInControl_NativeInputDevice_Update  != nullptr &&
            pfnInControl_InputDevice_OnAttached    != nullptr )
       {
-        SK_QueueEnableHook (pfnInControl_NativeInputDevice_Vibrate);
-        SK_QueueEnableHook (pfnInControl_NativeInputDevice_Update);
-        SK_QueueEnableHook (pfnInControl_InputDevice_OnAttached);
+        SK_Unity_CreateMonoHook ( InControl_NativeInputDevice_Vibrate_Hook,
+                                L"InControl.NativeInputDevice.Vibrate",
+                               pfnInControl_NativeInputDevice_Vibrate,
+                                  InControl_NativeInputDevice_Vibrate_Detour,
+         static_cast_p2p <void> (&InControl_NativeInputDevice_Vibrate_Original) );
 
-        SK_ApplyQueuedHooks ();
+        SK_Unity_CreateMonoHook ( InControl_NativeInputDevice_Update_Hook,
+                                L"InControl.NativeInputDevice.Update",
+                               pfnInControl_NativeInputDevice_Update,
+                                  InControl_NativeInputDevice_Update_Detour,
+         static_cast_p2p <void> (&InControl_NativeInputDevice_Update_Original) );
+
+        SK_Unity_CreateMonoHook ( InControl_InputDevice_OnAttached_Hook,
+                                L"InControl.InputDevice.OnAttached",
+                               pfnInControl_InputDevice_OnAttached,
+                                  InControl_InputDevice_OnAttached_Detour,
+         static_cast_p2p <void> (&InControl_InputDevice_OnAttached_Original) );
 
         SK_Unity_FixablePlayStationRumble = true;
 
@@ -3455,6 +3681,7 @@ SK_Unity_SetupInputHooks (void)
       SetEvent (hMonoInitFinished);
 
       SK_mono_thread_detach (SK_mono_thread_current ());
+      SK_Unity_LeaveManaged          ();
       SK_Thread_CloseSelf            ();
 
       return 0;

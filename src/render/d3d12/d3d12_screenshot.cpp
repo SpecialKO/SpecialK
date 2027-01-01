@@ -581,15 +581,16 @@ SK_D3D12_CaptureScreenshot (
   auto& d3d12_rbk =
     _d3d12_rbk.get ();
 
-  bool bRecording =
-    d3d12_rbk.frames_ [d3d12_rbk._pSwapChain->GetCurrentBackBufferIndex ()].bCmdListRecording;
+  auto& frame =
+    d3d12_rbk.frames_ [d3d12_rbk._pSwapChain->GetCurrentBackBufferIndex ()];
 
-  if (! bRecording)
+  if (! frame.bCmdListRecording)
   {
     // This can now happen if post-Present screenshots are taken
     //SK_ReleaseAssert (!"D3D12 Screenshot Initiated While SK Was Not Recording A Command List!");
 
-    d3d12_rbk.frames_ [d3d12_rbk._pSwapChain->GetCurrentBackBufferIndex ()].begin_cmd_list ();
+    if (! frame.begin_cmd_list ())
+      return E_FAIL;
 
     beforeState = D3D12_RESOURCE_STATE_PRESENT;
     afterState  = D3D12_RESOURCE_STATE_PRESENT;
@@ -620,8 +621,12 @@ SK_D3D12_CaptureScreenshot (
                   D3D12_RESOURCE_STATE_COPY_SOURCE, afterState );
 
 
-  d3d12_rbk.frames_ [d3d12_rbk._pSwapChain->GetCurrentBackBufferIndex ()].exec_cmd_list  ();
-  d3d12_rbk.frames_ [d3d12_rbk._pSwapChain->GetCurrentBackBufferIndex ()].begin_cmd_list ();
+  // If execution fails, the frame may have been destroyed; do not touch it again.
+  if (! frame.exec_cmd_list ())
+    return E_FAIL;
+
+  // Failure here does not affect the screenshot, and present (...) checks for it.
+  frame.begin_cmd_list ();
 
   // Create a fence
   hr =
@@ -1140,13 +1145,19 @@ SK_D3D12_ProcessScreenshotQueueEx ( SK_ScreenshotStage stage_ = SK_ScreenshotSta
                 std::string                                title = "";
                 std::swap (enqueued_titles.stages [stage], title);
 
-                screenshot_queue.push (
+                auto *pScreenshot =
                   new SK_D3D12_Screenshot (
                     pDev, rb.d3d12.command_queue, (IDXGISwapChain3 *)
                           rb.swapchain.p,
                             allow_sound, clipboard_only, title
-                  )
-                );
+                  );
+
+                // Failed captures never finish, and would hang anything that
+                //   waits for the queue to empty.
+                if (pScreenshot->isValid ())
+                  screenshot_queue.push (pScreenshot);
+                else
+                  delete pScreenshot;
               }
             }
 

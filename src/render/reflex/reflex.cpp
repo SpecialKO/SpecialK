@@ -791,9 +791,16 @@ SK_NvAPI_HookReflex (void)
   static bool          init = false;
   if (! std::exchange (init, true))
   {
-    const auto wszLibName =
-      SK_RunLHIfBitness (64, L"nvapi64.dll",
-                             L"nvapi.dll");
+    const wchar_t* wszLibName =
+      SK_RunLHIfBitness (64, L"nvapi64_impl.dll",
+                             L"nvapi_impl.dll");
+
+    if (! SK_GetModuleHandleW (wszLibName))
+    {
+      wszLibName = SK_RunLHIfBitness (64, L"nvapi64.dll",
+                                          L"nvapi.dll");
+    }
+
     HMODULE hLib =
       SK_Modules->LoadLibraryLL (wszLibName);
 
@@ -936,36 +943,11 @@ SK_RenderBackend_V2::setLatencyMarkerNV (NV_LATENCY_MARKER_TYPE marker) const no
     if (! (pDev11 || pDev12))
       return false; // Uh... what?
 
-#ifdef DEBUG
-    SK_ReleaseAssert (SK_ComQIPtr <IDXGISwapChain> (swapchain.p) != nullptr);
-#endif
-
-    SK_ComPtr <IDXGISwapChain1>
-        pSwapChain ((IDXGISwapChain1*)swapchain.p);
-    if (pSwapChain.p != nullptr)
-    {
-      // This fails in some ReShade setups, we need to write private data to
-      //   the SwapChain device and see if reading it back works... but for now,
-      //     just ignore the problem outright.
-#if 0
-      SK_ComPtr                  <ID3D11Device>            pSwapDev11;
-      SK_ComPtr                  <ID3D12Device>            pSwapDev12;
-
-      if (                        pDev11.p != nullptr)
-      pSwapChain->GetDevice ( IID_ID3D11Device,  (void **)&pSwapDev11.p );
-      if (                        pDev12.p != nullptr)
-      pSwapChain->GetDevice ( IID_ID3D12Device,  (void **)&pSwapDev12.p );
-      
-      if (! ((pDev11.p != nullptr && pDev11.IsEqualObject (pSwapDev11.p)) ||
-             (pDev12.p != nullptr && pDev12.IsEqualObject (pSwapDev12.p))))
-      {
-        return false; // Nope, let's get the hell out of here!
-      }
-#endif
-    }
-
     if (marker == RENDERSUBMIT_END)
     {
+      SK_ComPtr <IDXGISwapChain1>
+          pSwapChain ((IDXGISwapChain1*)swapchain.p);
+
       latency.submitQueuedFrame (pSwapChain.p);
     }
 
@@ -985,8 +967,11 @@ SK_RenderBackend_V2::setLatencyMarkerNV (NV_LATENCY_MARKER_TYPE marker) const no
       }
 
       if (swapchain.p != nullptr &&
-          config.render.framerate.pre_render_limit != -1)
+          config.render.framerate.pre_render_limit != -1 && marker != INPUT_SAMPLE)
       {
+        // ReShade is hold an input lock while marker == INPUT_SAMPLE,
+        //   and its SwapChain wrapper will deadlock us if we try to query the SwapChain
+        //     interface below...
         SK_ComQIPtr <IDXGISwapChain>
             pChain (      swapchain);
         if (pChain.p != nullptr)
@@ -2108,7 +2093,26 @@ SK_Reflex_CalculateSleepMinIntervalForVulkan (bool bLowLatency)
     
     // Set VRR framerate limit accordingly
     reflex_interval =
-      static_cast <UINT> (round (1000000.0 / dReflexFPS));
+      static_cast <UINT> (round (1000000.0 / dReflexFPS)) - 1;
+  }
+
+  // Reflex Low Latency mode does basically nothing without a framerate limit,
+  //   so on fixed-refresh displays have it apply one in Low Latency mode.
+  else if ( rb.present_interval > 0 && bLowLatency &&
+            display.signal.timing.vsync_freq.Denominator != 0 )
+  {
+    const double dRefresh =
+      ( ( static_cast <double> (display.signal.timing.vsync_freq.Numerator)     /
+          static_cast <double> (display.signal.timing.vsync_freq.Denominator) ) /
+          static_cast <double> (rb.present_interval) )
+
+        // If no framerate limit is enabled by SK, then slightly lower Reflex's
+        //   otherwise frame queuing will never end.
+        * (__target_fps_now <= 0.f ? 0.998 : 1.0);
+
+    // Set fixed-refresh framerate limit accordingly
+    reflex_interval =
+      static_cast <UINT> (round (1000000.0 / dRefresh)) - 1;
   }
 
   const bool applyUserOverride =

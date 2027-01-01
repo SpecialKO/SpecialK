@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
 * This file is part of Special K.
 *
 * Special K is free software : you can redistribute it
@@ -33,10 +31,13 @@
 #include <SpecialK/render/d3d9/d3d9_backend.h>
 #include <SpecialK/render/dxgi/dxgi_util.h>
 
+#include <dwmapi.h>
+#pragma comment (lib, "dwmapi.lib")
+
 static constexpr int SK_MAX_WINDOW_DIM = 16384;
 
 // WS_SYSMENU keeps the window's icon unchanged (but is invalid without WS_CAPTION!)
-#define SK_BORDERLESS    ( WS_VISIBLE | WS_POPUP | WS_MINIMIZEBOX | WS_CLIPSIBLINGS )
+#define SK_BORDERLESS    ( WS_VISIBLE | WS_POPUP | WS_MINIMIZEBOX | WS_CLIPSIBLINGS | WS_CLIPCHILDREN )
 #define SK_BORDERLESS_EX ( WS_EX_APPWINDOW )
 
 #define SK_LOG_LEVEL_UNTESTED
@@ -462,6 +463,8 @@ public:
         {
           if (! config.window.unconfine_cursor)
           {
+            SK_Window_RebaseGameClipRect ();
+
             SK_ClipCursor   (&game_window.cursor_clip);
             SK_AdjustWindow ();
           }
@@ -506,6 +509,8 @@ public:
 
         else
         {
+          SK_Window_RebaseGameClipRect ();
+
           SK_ClipCursor   (&game_window.cursor_clip);
           SK_AdjustWindow ();
         }
@@ -1125,9 +1130,12 @@ SK_Input_ClearKeyboardState (void)
       if (SK_GetCurrentRenderBackend ().windows.sdl ||
           SK_GetCurrentRenderBackend ().windows.unity)
       {
+// It is not clear what game this was referring to, but it is not a good behavior to have :(
+#if 0
         // SDL has issues if we try to block keyboard input in the background.
         if (SK_GetCurrentRenderBackend ().windows.sdl && config.input.keyboard.org_disabled_to_game == SK_InputEnablement::DisabledInBackground)
                                                          config.input.keyboard.org_disabled_to_game  = SK_InputEnablement::Enabled;
+#endif
 
         INPUT inputs [256] = {};
         int   num_inputs   =  0;
@@ -1987,7 +1995,7 @@ ClipCursor_Detour (const RECT *lpRect)
 
               if (active)
               {
-                game_window.cursor_clip = _rect;
+                SK_Window_SetGameClipRect (_rect);
               }
 
               else
@@ -2023,15 +2031,15 @@ ClipCursor_Detour (const RECT *lpRect)
       // Mouse cursor movement caused by cursor clipping keeps the cursor in the game, so
       //   this is a valid clip rect.
       else
-        game_window.cursor_clip = _rect;
+        SK_Window_SetGameClipRect (_rect);
     }
   }
 
   else if (! config.window.confine_cursor)
   {
     // Save a nullptr clip rect as an infinite rect
-    game_window.cursor_clip = { LONG_MIN, LONG_MIN,
-                                LONG_MAX, LONG_MAX };
+    SK_Window_SetGameClipRect ({ LONG_MIN, LONG_MIN,
+                                 LONG_MAX, LONG_MAX });
 
     return SK_ClipCursor (nullptr);
   }
@@ -2530,6 +2538,54 @@ SK_IsClipRectFinite (_In_ const tagRECT *lpRect)
   return (! ( SK_IsRectZero       (lpRect) ||
               SK_IsRectInfinite   (lpRect) ||
               SK_IsRectFullscreen (lpRect) ) );
+}
+
+void
+SK_Window_SetGameClipRect (const RECT& rect)
+{
+  game_window.cursor_clip         = rect;
+  game_window.       clip_follows = false;
+
+  // Only a clip rect inside the window is relative to it (a game may also clip to a monitor)
+  if (game_window.hWnd != 0 && SK_IsClipRectFinite (&rect))
+  {
+    RECT  rcWindow = { };
+    POINT origin   = { 0, 0 };
+
+    if ( SK_GetWindowRect (game_window.hWnd, &rcWindow) &&
+         ClientToScreen   (game_window.hWnd, &origin)   &&
+         rect.left  >= rcWindow.left  && rect.top    >= rcWindow.top &&
+         rect.right <= rcWindow.right && rect.bottom <= rcWindow.bottom )
+    {
+      game_window.clip_origin  = origin;
+      game_window.clip_follows = true;
+    }
+  }
+}
+
+void
+SK_Window_RebaseGameClipRect (void)
+{
+  if ((! game_window.clip_follows) || game_window.hWnd == 0)
+    return;
+
+  POINT origin = { 0, 0 };
+
+  if (! ClientToScreen (game_window.hWnd, &origin))
+    return;
+
+  const LONG dx = origin.x - game_window.clip_origin.x,
+             dy = origin.y - game_window.clip_origin.y;
+
+  if (dx != 0 || dy != 0)
+  {
+    OffsetRect (&game_window.cursor_clip, dx, dy);
+
+    game_window.clip_origin = origin;
+
+    SK_LOGi1 ( L"Window moved by (%li, %li); moved the game's cursor clip rect along",
+                 dx, dy );
+  }
 }
 
 BOOL
@@ -4217,35 +4273,8 @@ SK_AdjustClipRect (void)
         clip = game_window.actual.window;
       }
 
-      // TODO: Transform clip rectangle using existing rectangle
-      //
-      else
-      {
-        SK_LOG2 ( ( L"Need to transform original clip rect..." ),
-                    L"Cursor Mgr" );
-
-      ////SK_ReleaseAssert (SK_Window_HasBorder () == !config.window.borderless);
-        //
-        //if (! SK_Window_HasBorder ())
-        //{
-        //  clip.left   = game_window.actual.window.left + game_window.actual.client.left;
-        //  clip.top    = game_window.actual.window.top  + game_window.actual.client.top;
-        //  clip.right  = game_window.actual.window.left + game_window.actual.client.right;
-        //  clip.bottom = game_window.actual.window.top  + game_window.actual.client.bottom;
-        //}
-        //
-        //else
-        //{
-        //  clip.left   = game_window.actual.window.left;
-        //  clip.top    = game_window.actual.window.top;
-        //  clip.right  = game_window.actual.window.right;
-        //  clip.bottom = game_window.actual.window.bottom;
-        //}
-      }
-
       DescribeClipRect (L"OUT ", &clip);
 
-      //if (! wm_dispatch->moving_windows.count (game_window.hWnd))
       if (SK_IsGameWindowActive ())
           SK_ClipCursor (&clip);
       else
@@ -5189,6 +5218,18 @@ GetMessageA_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterM
 {
   SK_LOG_FIRST_CALL
 
+  if (lpMsg == nullptr)
+  {
+    SK_SetLastError (ERROR_INVALID_PARAMETER);
+    return -1;
+  }
+
+  if (hWnd != 0 && ! IsWindow (hWnd))
+  {
+    SK_SetLastError (ERROR_INVALID_WINDOW_HANDLE);
+    return -1;
+  }
+
   DWORD dwWait = WAIT_TIMEOUT;
   MSG      msg = { };
 
@@ -5277,6 +5318,18 @@ WINAPI
 GetMessageW_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax)
 {
   SK_LOG_FIRST_CALL
+
+  if (lpMsg == nullptr)
+  {
+    SK_SetLastError (ERROR_INVALID_PARAMETER);
+    return -1;
+  }
+
+  if (hWnd != 0 && ! IsWindow (hWnd))
+  {
+    SK_SetLastError (ERROR_INVALID_WINDOW_HANDLE);
+    return -1;
+  }
 
   DWORD dwWait = WAIT_TIMEOUT;
   MSG      msg = { };
@@ -7916,9 +7969,44 @@ SK_CRAPCOM_SurrogateWindowProc ( _In_  HWND   hWnd,
     CallWindowProcA (__SK_CRAPCOM_RealWndProc, hWnd, uMsg, wParam, lParam);
 };
 
+// Was the window's class registered using DefWindowProc{A|W} as its procedure?
+//
+//  * The address of the class procedure is not enough to tell; in 32-bit games,
+//      it is the function in User32 that DefWindowProc{A|W} forwards to.
+static bool
+SK_Window_IsClassProcDefault (HWND hWnd)
+{
+  const HMODULE hModUser32 =
+    SK_GetModuleHandle (L"user32");
+
+  const auto def_proc_w = (WNDPROC)SK_GetProcAddress (hModUser32, "DefWindowProcW");
+  const auto def_proc_a = (WNDPROC)SK_GetProcAddress (hModUser32, "DefWindowProcA");
+
+  const auto hInstance = (HINSTANCE)GetClassLongPtrW (hWnd, GCLP_HMODULE);
+  const ATOM atomClass =      (ATOM)GetClassLongW    (hWnd, GCW_ATOM);
+
+  WNDCLASSEXW wnd_class_w = { .cbSize = sizeof (WNDCLASSEXW) };
+  WNDCLASSEXA wnd_class_a = { .cbSize = sizeof (WNDCLASSEXA) };
+
+  if ( GetClassInfoExW (hInstance, MAKEINTRESOURCEW (atomClass), &wnd_class_w) &&
+       ( wnd_class_w.lpfnWndProc == def_proc_w ||
+         wnd_class_w.lpfnWndProc == def_proc_a ) )
+    return true;
+
+  if ( GetClassInfoExA (hInstance, MAKEINTRESOURCEA (atomClass), &wnd_class_a) &&
+       ( wnd_class_a.lpfnWndProc == def_proc_w ||
+         wnd_class_a.lpfnWndProc == def_proc_a ) )
+    return true;
+
+  return false;
+}
+
 void
 SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
 {
+  const bool is_def_class_proc =
+    SK_Window_IsClassProcDefault (hWnd);
+
   if (SK_Win32_IsDummyWindowClass (hWnd))
   {
     return;
@@ -8022,6 +8110,15 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
     alt_proc = ( target_proc == class_proc ? wnd_proc :
                                            class_proc );
 
+  // Never hook DefWindowProc as if it belonged to the game; hook the window's
+  //   own procedure, or replace it if that is DefWindowProc as well.
+  if (is_def_class_proc)
+  {
+    target_proc = wnd_proc;
+    alt_proc    = wnd_proc;
+    ignore_proc = (wnd_proc == class_proc);
+  }
+
   const bool
     hook_func = (! config.window.dont_hook_wndproc) &&
                 (! ignore_proc);
@@ -8075,14 +8172,18 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
   {
     target_proc = wnd_proc;
 
+    // Replacing the class procedure has no effect on a window that already exists
+    const bool replace_class_proc =
+      (target_proc == class_proc) && (! is_def_class_proc);
+
     dll_log->Log ( L"[Window Mgr]  >> Hooking was impossible; installing new "
                    L"%s procedure instead (this may be undone "
-                   L"by other software).", target_proc == class_proc ?
+                   L"by other software).", replace_class_proc ?
                    L"Class" : L"Window"   );
 
     game_window.WndProc_Original = target_proc;
 
-    if (target_proc == class_proc)
+    if (replace_class_proc)
     {
       if (game_window.unicode)
         SetClassLongPtrW ( (HWND)hWnd, GCLP_WNDPROC, (LONG_PTR)SK_DetourWindowProc );
@@ -8148,6 +8249,11 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
           config.input.gamepad.scepad.hide_ds4_v2_pid =  SK_Enabled;
           changed = true;
       }
+
+      if (config.input.gamepad.scepad.show_ds4_v1_as_v2 == SK_NoPreference) {
+          config.input.gamepad.scepad.show_ds4_v1_as_v2 =  SK_Disabled;
+          changed = true;
+      }
     }
 
     if ( config.apis.last_known != SK_RenderAPI::Reserved &&
@@ -8165,8 +8271,7 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
       }
     }
 
-                   
-    if (changed)
+    if (changed && SK_IsFirstRun ())
     {
       config.utility.save_async ();
 
@@ -8185,6 +8290,10 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
   else if (! _wcsicmp (wszClassName, L"UnrealWindow"))
   {
     SK_GetCurrentRenderBackend ().windows.unreal = true;
+
+    // If the UE "plugin" ever does anything more than workaround UE's
+    extern void SK_UE_HookCrashReporter (void); // plugins/unreal.cpp
+                SK_UE_HookCrashReporter ();
 
     DisableProcessWindowsGhosting ();
 
@@ -8993,6 +9102,36 @@ SK_DWM_EnableMMCSS (BOOL enable)
   return
     ( DwmEnableMMCSS != nullptr ) ?
       DwmEnableMMCSS (  enable  ) : E_NOTIMPL;
+}
+
+static std::atomic_bool __SK_DWM_ImportsReady = false;
+
+void
+WINAPI
+SK_DWM_BindImports (void)
+{
+  if (SUCCEEDED (__HrLoadAllImportsForDll ("dwmapi.dll")))
+    __SK_DWM_ImportsReady = true;
+}
+
+// Does not require the window to process its message loop, see window.h
+bool
+WINAPI
+SK_DWM_HideWindow (HWND hWnd)
+{
+  SK_ShowWindowAsync (hWnd, SW_HIDE);
+
+  // Nothing may be loaded while crashing / exiting, so this only works if the
+  //   delay-loaded import was already bound by SK_DWM_BindImports (...)
+  if (! __SK_DWM_ImportsReady)
+    return false;
+
+  BOOL bCloak = TRUE;
+
+  return
+    SUCCEEDED (
+      DwmSetWindowAttribute (hWnd, DWMWA_CLOAK, &bCloak, sizeof (bCloak))
+    );
 }
 
 void
@@ -9806,7 +9945,7 @@ SK_Window_CreateTopMostFixupThread (void)
         }
       };
 
-      SK_ShowWindowAsync (game_window.hWnd, SW_HIDE);
+      SK_DWM_HideWindow (game_window.hWnd);
 
       SK_Thread_CloseSelf ();
 
@@ -10227,6 +10366,9 @@ public:
                         const std::wstring_view       path)
                      -> bool
                         {
+                          if (concat_buffer.empty ())
+                            return true;
+
                           const auto fs_path   = std::filesystem::path (path);
                           auto       directory = fs_path.parent_path   (    );
                           auto       filename  = fs_path.filename      (    );
@@ -10296,6 +10438,9 @@ public:
                       const std::wstring_view       path)
                    -> bool
                       {
+                        if (concat_buffer.empty ())
+                          return true;
+
                         const auto fs_path   = std::filesystem::path (path);
                         auto       directory = fs_path.parent_path   (    );
                         auto       filename  = fs_path.filename      (    );
@@ -10434,6 +10579,9 @@ public:
                         const std::wstring_view       path)
                      -> bool
                         {
+                          if (concat_buffer.empty ())
+                            return true;
+
                           const auto fs_path   = std::filesystem::path (path);
                           auto       directory = fs_path.parent_path   (    );
                           auto       filename  = fs_path.filename      (    );
@@ -10503,6 +10651,9 @@ public:
                       const std::wstring_view       path)
                    -> bool
                       {
+                        if (concat_buffer.empty ())
+                          return true;
+
                         const auto fs_path   = std::filesystem::path (path);
                         auto       directory = fs_path.parent_path   (    );
                         auto       filename  = fs_path.filename      (    );

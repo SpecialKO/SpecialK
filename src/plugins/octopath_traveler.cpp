@@ -311,6 +311,7 @@ SK_OPT_PresentFirstFrame (IUnknown* pSwapChain, UINT SyncInterval, UINT Flags)
 
   while (0 == InterlockedAdd (&__OPT_init, 0)) SK_Sleep (16);
 
+#if 0
   // Creates frametime inconsistency since there are two threads
   //   that the game is known to present the swapchain from.
   config.render.framerate.sleepless_render = false;
@@ -329,6 +330,7 @@ SK_OPT_PresentFirstFrame (IUnknown* pSwapChain, UINT SyncInterval, UINT Flags)
       return 0;
     }
   );
+#endif
 
   return S_OK;
 }

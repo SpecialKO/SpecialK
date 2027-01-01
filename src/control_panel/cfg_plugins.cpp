@@ -522,6 +522,7 @@ SK::ControlPanel::PlugIns::Draw (void)
     {
       fileDialog.SetTitle       ("Select a Plug-In DLL");
       fileDialog.SetTypeFilters (  { ".dll", ".asi",
+                                     ".addon",
               SK_RunLHIfBitness (64, ".addon64"    ,
                                      ".addon32") } );
       fileDialog.Open ();

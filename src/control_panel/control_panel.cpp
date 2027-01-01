@@ -602,13 +602,24 @@ SK_ImGui_ReportModeSwitchFailure (void)
 bool  SK_ImGui_UnconfirmedDisplayChanges = false;
 DWORD SK_ImGui_DisplayChangeTime         = 0;
 
+struct SK_Display_OriginalINIValues {
+  SK_Display_OriginalINIValues (void) : x            (config.display.resolution.override.x),
+                                        y            (config.display.resolution.override.y),
+                                        refresh_rate (config.display.refresh_rate) { };
+
+  int   x;
+  int   y;
+  float refresh_rate;
+};
+
 void
-SK_ImGui_ConfirmDisplaySettings (bool *pDirty_, std::string display_name_, DEVMODEW& orig_mode_)
+SK_ImGui_ConfirmDisplaySettings (bool *pDirty_, std::string display_name_, DEVMODEW& orig_mode_, SK_Display_OriginalINIValues orig_ini_ = SK_Display_OriginalINIValues ())
 {
-  static bool              *pDirty = nullptr;
-  static std::string  display_name = "";
-  static DEVMODEW        orig_mode = { };
-  static DWORD         dwInitiated = DWORD_MAX;
+  static bool                          *pDirty = nullptr;
+  static std::string              display_name = "";
+  static DEVMODEW                    orig_mode = { };
+  static SK_Display_OriginalINIValues orig_ini = { };
+  static DWORD                     dwInitiated = DWORD_MAX;
 
   // We're initiating
   if (pDirty_ != nullptr)
@@ -616,6 +627,7 @@ SK_ImGui_ConfirmDisplaySettings (bool *pDirty_, std::string display_name_, DEVMO
     pDirty       = pDirty_;
     display_name = std::move (display_name_);
     orig_mode    = orig_mode_;
+    orig_ini     = orig_ini_;
     dwInitiated  = SK_timeGetTime ();
 
     if (config.display.confirm_mode_changes)
@@ -623,7 +635,7 @@ SK_ImGui_ConfirmDisplaySettings (bool *pDirty_, std::string display_name_, DEVMO
       SK_ImGui_UnconfirmedDisplayChanges = true;
     } SK_ImGui_DisplayChangeTime         = dwInitiated;
 
-         *pDirty = true;
+    *pDirty = true;
   }
 
   if (SK_ImGui_UnconfirmedDisplayChanges)
@@ -641,6 +653,14 @@ SK_ImGui_ConfirmDisplaySettings (bool *pDirty_, std::string display_name_, DEVMO
       pDirty       = nullptr;
       orig_mode    = { };
       display_name.clear ();
+
+      if (config.display.resolution.save)
+      {
+        config.display.resolution.override.x = orig_ini.x;
+        config.display.resolution.override.y = orig_ini.y;
+        config.display.refresh_rate          = orig_ini.refresh_rate;
+        config.display.resolution.applied    = true;
+      }
 
       SK_ImGui_UnconfirmedDisplayChanges = false;
 
@@ -1241,6 +1261,8 @@ SK_Display_ResolutionSelectUI (bool bMarkDirty)
                                         0, 0x0/*CDS_UPDATEREGISTRY*/, nullptr)
            )
         {
+          SK_ImGui_ConfirmDisplaySettings (&dirty, display_name, dm_orig);
+
           if (config.display.resolution.save)
           {
             config.display.resolution.override.x = resolution.modes [resolution.idx].dmPelsWidth;
@@ -1248,8 +1270,6 @@ SK_Display_ResolutionSelectUI (bool bMarkDirty)
           }
 
           config.display.resolution.applied = true;
-
-          SK_ImGui_ConfirmDisplaySettings (&dirty, display_name, dm_orig);
         }
       }
     }
@@ -2273,7 +2293,7 @@ SK_Display_ResolutionSelectUI (bool bMarkDirty)
                   sk::NVAPI::app_name.c_str ()
           );
 
-        SK_ElevateToAdmin (wszCommand.c_str (), false);
+        SK_ElevateToAdmin (wszCommand.c_str (), false, 5000UL);
         restart_required = true;
 
         ImGui::CloseCurrentPopup ();
@@ -4040,6 +4060,27 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
                        std::filesystem::exists (brotlidec_dll,   ec) &&
                        std::filesystem::exists (brotlienc_dll,   ec)))
                 {
+                  static bool bFailedJXL;
+                              bFailedJXL = false;
+
+                  // JPEG XL needs all of its DLLs, do not enable it if any are missing
+                  constexpr auto OnFetchedJXL =
+                  []( const std::vector <uint8_t>&& data,
+                      const std::wstring_view )
+                   -> bool
+                      {
+                        if (data.empty ())
+                          bFailedJXL = true;
+
+                        if (--iFetchingJXL == 0 && (! bFailedJXL))
+                        {
+                          config.screenshots.use_jxl             = true;
+                          config.screenshots.compression_quality = 99;
+                        }
+
+                        return data.empty ();
+                      };
+
                   iFetchingJXL += (! std::filesystem::exists (jxl_dll,         ec)) ? 1 : 0;
                   iFetchingJXL += (! std::filesystem::exists (jxl_cms_dll,     ec)) ? 1 : 0;
                   iFetchingJXL += (! std::filesystem::exists (jxl_threads_dll, ec)) ? 1 : 0;
@@ -4057,18 +4098,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/jxl.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-                  
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
 
@@ -4082,18 +4112,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/jxl_threads.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
 
@@ -4107,18 +4126,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/jxl_cms.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
 
@@ -4132,18 +4140,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/brotlicommon.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
 
@@ -4157,18 +4154,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/brotlienc.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
 
@@ -4182,18 +4168,7 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
 #else
                            R"(libjxl/x86/brotlidec.dll)",
 #endif
-                  []( const std::vector <uint8_t>&&,
-                      const std::wstring_view )
-                   -> bool
-                      {
-                        if (--iFetchingJXL == 0)
-                        {
-                          config.screenshots.use_jxl             = true;
-                          config.screenshots.compression_quality = 99;
-                        }
-
-                        return false;
-                      }
+                           OnFetchedJXL
                     ), true
                   );
                 }
@@ -4234,14 +4209,18 @@ static constexpr uint32_t UPLAY_OVERLAY_PS_CRC32C  { 0x35ae281c };
                        avif_dll.wstring (),                           
                          SK_RunLHIfBitness ( 64, R"(https://sk-data.special-k.info/addon/ImageCodecs/libavif/libavif_x64.dll)",
                                                  R"(https://sk-data.special-k.info/addon/ImageCodecs/libavif/libavif_x86.dll)" ),
-                []( const std::vector <uint8_t>&&,
+                []( const std::vector <uint8_t>&& data,
                     const std::wstring_view )
                  -> bool
                     {
-                      bFetchingAVIF                          = false;
+                      bFetchingAVIF = false;
+
+                      if (data.empty ())
+                        return true;
+
                       config.screenshots.use_avif            = true;
                       config.screenshots.compression_quality = 94;
-                
+
                       return false;
                     }
                   ), true
@@ -8365,13 +8344,8 @@ SK_ImGui_KeyboardProc (int code, WPARAM wParam, LPARAM lParam)
   const bool keyboard_capture =
     SK_ImGui_WantKeyboardCapture ();
 
-  const WORD
-    repeat_count = LOWORD (lParam),
-       key_flags = HIWORD (lParam);
-
-  const bool isPressed  =                    (key_flags & KF_UP    ) == 0;
-  const bool wasPressed = repeat_count > 0 ? (key_flags & KF_UP    ) == 0
-                                           : (key_flags & KF_REPEAT) == KF_REPEAT;
+  const WORD              key_flags = HIWORD (lParam);
+  const bool isPressed = (key_flags & KF_UP) == 0;
 
   SHORT vKey =
       std::min (static_cast <SHORT> (wParam),
@@ -8379,33 +8353,22 @@ SK_ImGui_KeyboardProc (int code, WPARAM wParam, LPARAM lParam)
   auto& io =
     ImGui::GetIO ();
 
+  // Execution should probably never reach inside of this because of the Low-Level Keyboard Hook above.
+  if ((vKey == VK_LWIN || vKey == VK_RWIN) && config.input.keyboard.enable_win_key == SK_Disabled)
+  {
+    SK_RunOnce (
+      SK_LOGs0 ( L"Input Mgr.",
+                 L"Blocked Windows Key without assistance from Low-Level Keyboard Hook?!" )
+    );
+
+    return 1;
+  }
+
   if (code != HC_NOREMOVE)
   {
     if (           vKey > 7) {
       io.KeysDown [vKey] = isPressed;
       SK_ImGui_LastKeyboardInputFrame = SK_GetFramesDrawn ();
-    }
-
-    if (keyboard_capture && (! io.WantTextInput))
-    {
-      static WPARAM last_wParam = (WPARAM)~0UL;
-      static LPARAM last_lParam = (LPARAM)~0UL;
-      static DWORD  last_time   =          0UL;
-      const  DWORD       time   =
-                      SK_timeGetTime ();
-
-      const bool isDuplicate =
-       ~((std::exchange (last_wParam, wParam) != wParam)|
-         (std::exchange (last_lParam, lParam) != lParam)|
-         (std::exchange (last_time,     time) !=  time));
-
-      if (! isDuplicate)
-      {
-        if      ( isPressed && !wasPressed) SK_Console::getInstance ()->KeyDown ((BYTE)(vKey & 0xFF), 0x0);
-        else if (!isPressed &&  wasPressed) SK_Console::getInstance ()->KeyUp   ((BYTE)(vKey & 0xFF), 0x0);
-
-        return 1;
-      }
     }
   }
 
@@ -8420,11 +8383,6 @@ SK_ImGui_KeyboardProc (int code, WPARAM wParam, LPARAM lParam)
     );
 
     if (SK_ImGui_Visible || keyboard_capture) return 1;
-  }
-
-  if ((vKey == VK_LWIN || vKey == VK_RWIN) && config.input.keyboard.enable_win_key == SK_Disabled)
-  {
-    return 1;
   }
 
   return
@@ -9834,9 +9792,8 @@ SK_ImGui_Toggle (void)
     if (! config.input.ui.allow_set_cursor)
       return;
 
-    SK_COMPAT_SafeCallProc (&game_window,
-            game_window.hWnd,                       WM_SETCURSOR,
-    (WPARAM)game_window.hWnd, MAKELPARAM (HTCLIENT, WM_MOUSEMOVE));
+    SendNotifyMessage (game_window.hWnd,                       WM_SETCURSOR,
+               (WPARAM)game_window.hWnd, MAKELPARAM (HTCLIENT, WM_MOUSEMOVE));
   };
 
   Send_WM_SETCURSOR ();

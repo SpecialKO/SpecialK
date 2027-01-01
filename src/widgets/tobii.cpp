@@ -199,6 +199,13 @@ SK_UnpackTobiiStreamEngine (void)
       []( const std::vector <uint8_t>&& data,
           const std::wstring_view       file ) -> bool
       {
+        // Download failed, do not make the waiting thread time-out
+        if (data.empty ())
+        {
+          SetEvent (hTransferComplete);
+          return true;
+        }
+
         SK_LOG0 ( ( L"Unpacking Tobii Stream Engine" ),
                     L"Tobii Eyes" );
                     

@@ -32,6 +32,44 @@ namespace SK
   }
 }
 
+// dinput.dll implements three versions of its interface (DirectX 3, 5 and 7).
+//
+//   They inherit from each other and share the same CreateDevice function, so
+//     SK's IDirectInput7{A|W} hooks cover all of them.
+inline bool
+SK_DI7_IsInterfaceA (REFIID riid)
+{
+  return ( riid == IID_IDirectInputA  ||
+           riid == IID_IDirectInput2A ||
+           riid == IID_IDirectInput7A );
+}
+
+inline bool
+SK_DI7_IsInterfaceW (REFIID riid)
+{
+  return ( riid == IID_IDirectInputW  ||
+           riid == IID_IDirectInput2W ||
+           riid == IID_IDirectInput7W );
+}
+
+// Devices may be requested using any of these through CreateDeviceEx, even if
+//   that mixes ANSI and Unicode interfaces.
+inline bool
+SK_DI7_IsDeviceA (REFIID riid)
+{
+  return ( riid == IID_IDirectInputDeviceA  ||
+           riid == IID_IDirectInputDevice2A ||
+           riid == IID_IDirectInputDevice7A );
+}
+
+inline bool
+SK_DI7_IsDeviceW (REFIID riid)
+{
+  return ( riid == IID_IDirectInputDeviceW  ||
+           riid == IID_IDirectInputDevice2W ||
+           riid == IID_IDirectInputDevice7W );
+}
+
 void SK_Input_HookDI7    (void);
 void SK_Input_PreHookDI7 (void);
 
@@ -65,6 +103,14 @@ using IDirectInput7W_CreateDevice_pfn = HRESULT (WINAPI *)(
   LPUNKNOWN              pUnkOuter
 );
 
+using IDirectInput7W_CreateDeviceEx_pfn = HRESULT (WINAPI *)(
+  IDirectInput7W        *This,
+  REFGUID                rguid,
+  REFIID                 riid,
+  LPVOID                *ppvOut,
+  LPUNKNOWN              pUnkOuter
+);
+
 using IDirectInputDevice7W_GetDeviceState_pfn = HRESULT (WINAPI *)(
   LPDIRECTINPUTDEVICE7W This,
   DWORD                 cbData,
@@ -81,6 +127,14 @@ using IDirectInput7A_CreateDevice_pfn = HRESULT (WINAPI *)(
   IDirectInput7A        *This,
   REFGUID                rguid,
   LPDIRECTINPUTDEVICE7A *lplpDirectInputDevice,
+  LPUNKNOWN              pUnkOuter
+);
+
+using IDirectInput7A_CreateDeviceEx_pfn = HRESULT (WINAPI *)(
+  IDirectInput7A        *This,
+  REFGUID                rguid,
+  REFIID                 riid,
+  LPVOID                *ppvOut,
   LPUNKNOWN              pUnkOuter
 );
 

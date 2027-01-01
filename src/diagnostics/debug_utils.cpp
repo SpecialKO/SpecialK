@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
 * This file is part of Special K.
 *
 * Special K is free software : you can redistribute it
@@ -1473,6 +1471,8 @@ RtlExitUserThread_Detour (NTSTATUS ExitStatus)
 {
   SK_LOG_FIRST_CALL
 
+  SK_Thread_WaitForGameStartup ();
+
   RtlExitUserThread_Original (ExitStatus);
 }
 
@@ -1567,7 +1567,8 @@ OutputDebugStringA_Detour (LPCSTR lpOutputString)
                         _ReturnAddress ()
                       ).c_str (),        _TRUNCATE );
 
-  game_debug->LogEx (true,   L"%-72ws:  %hs", wszModule, lpOutputString);
+  game_debug->LogEx (true,   L"%-72ws:  %ws", wszModule,
+                       SK_ANSIToWideChar (lpOutputString).c_str ());
 
   if ((! strchr (lpOutputString,  '\n')))
     game_debug->LogEx    (false, L"\n");
@@ -1942,6 +1943,17 @@ ZwSetInformationThread_Detour (
   _In_ PVOID                       ThreadInformation,
   _In_ ULONG                       ThreadInformationLength )
 {
+  // Windows calls this while it initializes a new thread; until that thread has
+  //   its TLS, nothing that depends on TLS (i.e. logging) can be used here.
+  if (SK_Thread_GetTEB_FAST ()->ThreadLocalStoragePointer == nullptr)
+  {
+    return
+      ZwSetInformationThread_Original ( ThreadHandle,
+                                        ThreadInformationClass,
+                                        ThreadInformation,
+                                        ThreadInformationLength );
+  }
+
   SK_LOG_FIRST_CALL
 
   if ( ThreadInformationClass == ThreadZeroTlsCell ||
@@ -4080,6 +4092,17 @@ SK::Diagnostics::Debugger::Allow  (bool bAllow)
     }
 #endif
 
+#ifndef _EXTENDED_DEBUG
+    // Threads of the graphics driver may also end before the game's entry point runs
+    if (SK_Thread_IsEarlyExitUnsafe ())
+    {
+      SK_CreateDLLHook2 (      L"NtDll",
+                                "RtlExitUserThread",
+                                 RtlExitUserThread_Detour,
+        static_cast_p2p <void> (&RtlExitUserThread_Original) );
+    }
+#endif
+
     //if (config.system.trace_create_thread)
     //{
     //  SK_CreateDLLHook2 (      L"kernel32",
@@ -4640,7 +4663,8 @@ WINAPI
 SK_NtLdr_LockLoaderLock (ULONG Flags, ULONG* State, ULONG_PTR* Cookie)
 {
   // The lock must not be acquired until DllMain (...) returns!
-  if (ReadAcquire (&__SK_DLL_Refs) < 1)
+  //   Unless the flag to not wait is set, in which case this is fine.
+  if (ReadAcquire (&__SK_DLL_Refs) < 1 && (Flags & LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY) != LDR_LOCK_LOADER_LOCK_FLAG_TRY_ONLY)
     return STATUS_SUCCESS; // No-Op
 
   static LdrLockLoaderLock_pfn LdrLockLoaderLock =
@@ -5223,6 +5247,10 @@ SHGetKnownFolderPath_Detour ( _In_     REFKNOWNFOLDERID              rfid,
                               _In_opt_ HANDLE                        hToken,
                               _Outptr_ PWSTR *                       ppszPath )
 {
+  // Heavier duty solution that may be necessary in the future if other software starts
+  //   to hook this function (ugh, NV, we need an actual off switch).
+  //if (SK_IsModuleInCallstack (SK_GetModuleHandleW (L"sl.interposer.dll")))
+
   if (SK_GetCallerName ().find (L"sl.interposer") != std::wstring::npos)
   {
     // Give it an outlandish path that can't possibly exist, and then it should

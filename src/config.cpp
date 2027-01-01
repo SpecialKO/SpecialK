@@ -885,6 +885,7 @@ struct {
     sk::ParameterBool*    bypass_ansel            = nullptr;
     sk::ParameterBool*    streamline_compat       = nullptr;
     sk::ParameterBool*    reflex_never_sleeps     = nullptr;
+    sk::ParameterBool*    need_dx11_vulkan_interop= nullptr;
   } bugs;
 
   struct
@@ -958,6 +959,7 @@ sk::ParameterBool*        game_output             = nullptr;
 sk::ParameterBool*        handle_crashes          = nullptr;
 sk::ParameterBool*        silent_crash            = nullptr;
 sk::ParameterBool*        crash_suppression       = nullptr;
+sk::ParameterBool*        write_minidumps         = nullptr;
 sk::ParameterBool*        prefer_fahrenheit       = nullptr;
 sk::ParameterInt*         log_level               = nullptr;
 sk::ParameterBool*        trace_libraries         = nullptr;
@@ -1091,6 +1093,11 @@ struct {
     sk::ParameterBool*    prefer_10bpc            = nullptr;
     sk::ParameterBool*    upgrade_zbuffer         = nullptr;
   } gl;
+
+  struct {
+    sk::ParameterBool*    use_dxgi_present_ids    = nullptr;
+    sk::ParameterBool*    enable_debug            = nullptr;
+  } vk;
 
   struct {
     sk::ParameterBool*    force_d3d9ex            = nullptr;
@@ -1524,19 +1531,52 @@ SK_GetConfigPathEx (bool reset)
   static wchar_t
     cached_path [MAX_PATH + 2] = { };
 
-  if (reset || InterlockedCompareExchange (&init, 3, 2) == 2)
+  // Thread performing the initial path resolution (init == 3)
+  static volatile LONG resolving_tid = 0;
+
+  const LONG current_tid =
+    static_cast <LONG> (SK_GetCurrentThreadId ());
+
+  auto _ResolvePath = [&](void)
   {
     wcscpy_s ( cached_path, MAX_PATH,
                app_cache_mgr->getConfigPathFromAppPath (
                  SK_GetFullyQualifiedApp ()
                ).c_str ()
            );
+  };
 
-    InterlockedIncrement (&init);
+  // init: 2 = AppCache ready, 3 = Resolving path, 4 = Path is valid
+  if (reset)
+  {
+    _ResolvePath ();
+
+    InterlockedExchange (&init, 4);
+  }
+
+  else if (InterlockedCompareExchange (&init, 3, 2) == 2)
+  {
+    InterlockedExchange (&resolving_tid, current_tid);
+
+    _ResolvePath ();
+
+    InterlockedExchange (&resolving_tid, 0);
+    InterlockedExchange (&init,          4);
+  }
+
+  // Resolving the path may load a config file, which needs the path...
+  //
+  //   (e.g. getConfigPathForEpicApp -> SK::EOS::AppName -> SK_LoadConfig)
+  //
+  //  The app's name is already known by then, so resolve it again rather than
+  //    returning an empty path and loading an INI from the working directory.
+  else if (ReadAcquire (&init) == 3 && ReadAcquire (&resolving_tid) == current_tid)
+  {
+    _ResolvePath ();
   }
 
   else
-    SK_Thread_SpinUntilAtomicMin (&init, 3);
+    SK_Thread_SpinUntilAtomicMin (&init, 4);
 
   return
     cached_path;
@@ -1596,9 +1636,8 @@ SK_LoadConfigEx (std::wstring name, bool create)
       name = SK_GetBackend ();
   }
 
-  static std::wstring orig_name = name;
-
-  if (name.empty ()) name = orig_name;
+  if (name.empty ())
+    return false;
 
   SK_ScopedLocale _locale (L"en_us.utf8");
 
@@ -2110,6 +2149,7 @@ auto DeclKeybind =
     ConfigEntry (handle_crashes,                         L"Use Custom Crash Handler",                                  dll_ini,         L"SpecialK.System",       L"UseCrashHandler"),
     ConfigEntry (silent_crash,                           L"Disable Crash Sound",                                       dll_ini,         L"SpecialK.System",       L"NoCrashSound"),
     ConfigEntry (crash_suppression,                      L"Try to Recover from Exceptions that Would Cause a Crash",   dll_ini,         L"SpecialK.System",       L"EnableCrashSuppression"),
+    ConfigEntry (write_minidumps,                        L"Write a Minidump (logs/crash/.../crash.dmp) on Crash",      dll_ini,         L"SpecialK.System",       L"WriteMinidumps"),
     ConfigEntry (debug_wait,                             L"Halt Special K Initialization Until Debugger is Attached",  dll_ini,         L"SpecialK.System",       L"WaitForDebugger"),
     ConfigEntry (debug_output,                           L"Print Application's Debug Output in real-time",             dll_ini,         L"SpecialK.System",       L"DebugOutput"),
     ConfigEntry (game_output,                            L"Log Application's Debug Output",                            dll_ini,         L"SpecialK.System",       L"GameOutput"),
@@ -2251,6 +2291,11 @@ auto DeclKeybind =
     ConfigEntry (render.gl.prefer_10bpc,                 L"Use 10-bpc in SDR if the game's pixel type allows it",      dll_ini,         L"OpenGL.System",         L"Prefer10bpc"),
     ConfigEntry (render.gl.upgrade_zbuffer,              L"Use the most precise Z-buffer possible (usually 24-bit)",   dll_ini,         L"OpenGL.System",         L"UpgradeZBuffer"),
 
+    // Vulkan
+    //////////////////////////////////////////////////////////////////////////
+    ConfigEntry (render.vk.use_dxgi_present_ids,         L"Use DXGI Interop Present IDs instead of native Vulkan.",    dll_ini,         L"Vulkan.System",         L"UsePresentIDsFromDXGI"),
+    ConfigEntry (render.vk.enable_debug,                 L"Enable Vulkan Debug Output (best with Validation Layer)",   dll_ini,         L"Vulkan.System",         L"EnableDebug"),
+
     // D3D9
     //////////////////////////////////////////////////////////////////////////
 
@@ -2353,6 +2398,7 @@ auto DeclKeybind =
     ConfigEntry (nvidia.bugs.bypass_ansel,               L"Forcefully block nvcamera{64}.dll",                         dll_ini,         L"NVIDIA.Bugs",           L"DisableAnselShimLoader"),
     ConfigEntry (nvidia.bugs.streamline_compat,          L"Alternate DXGI/D3D11/D3D12 Hook Implementation for NV BUG", dll_ini,         L"NVIDIA.Bugs",           L"StreamlineCompatibilityMode"),
     ConfigEntry (nvidia.bugs.reflex_never_sleeps,        L"Compat hack for games that use DLSS FrameGen without Sleep",dll_ini,         L"NVIDIA.Bugs",           L"ReflexNeverSleeps"),
+    ConfigEntry (nvidia.bugs.need_dx11_vulkan_interop,   L"Compat hack for cases where D3D12/VK interop does not work",dll_ini,         L"NVIDIA.Bugs",           L"RequireDx11ForVkInterop"),
     ConfigEntry (nvidia.sli.compatibility,               L"SLI Compatibility Bits",                                    dll_ini,         L"NVIDIA.SLI",            L"CompatibilityBits"),
     ConfigEntry (nvidia.sli.num_gpus,                    L"SLI GPU Count",                                             dll_ini,         L"NVIDIA.SLI",            L"NumberOfGPUs"),
     ConfigEntry (nvidia.sli.mode,                        L"SLI Mode",                                                  dll_ini,         L"NVIDIA.SLI",            L"Mode"),
@@ -2896,6 +2942,7 @@ auto DeclKeybind =
         config.textures.d3d11.cache                 = false;
         config.window.dont_hook_wndproc             =  true;
         config.compatibility.disable_debug_features =  true;
+        config.compatibility.init_on_separate_thread= false;
         config.apis.d3d9.hook                       = false;
         config.apis.d3d9ex.hook                     = false;
         break;
@@ -3975,47 +4022,6 @@ auto DeclKeybind =
         config.input.gamepad.dualsense.trigger_effect_l = playstation_trigger_effect::Vibration;
         config.input.gamepad.dualsense.trigger_effect_r = playstation_trigger_effect::Vibration;
 
-        if (SK_IsCurrentGame (SK_GAME_ID::ForzaHorizon5))
-        {
-          if (SK_IsInjected () && ((! PathFileExists (L"dxgi.dll")) &&
-                                   (! PathFileExists (L"d3d12.dll"))))
-          {
-#if 0
-            wchar_t      wszProfileSKinny [MAX_PATH] = {};
-            PathAppendW (wszProfileSKinny, SK_GetConfigPath ());
-            PathAppendW (wszProfileSKinny,    L"SKinny.ignore");
-
-            if (! (PathFileExists (L"SKinny.ignore") ||
-                   PathFileExists (wszProfileSKinny)))
-            {
-              if (IDYES ==
-                  SK_MessageBox (
-                    L"Special K has Compatibility Issues with this Game\r\n\r\n"
-                    L" * Please use Local Injection or SKinny\r\n\r\n"
-                    L"Click Yes for more info on SKinny.", L"Special K Incompatibility",
-                      MB_YESNO|MB_ICONWARNING))
-              {
-                SK_Util_OpenURI (L"https://github.com/SpecialKO/SKinny/releases", SW_RESTORE);
-              }
-            }
-#else
-            if (SK_IsModuleLoaded (L"sl.interposer.dll") && IDOK ==
-                SK_MessageBox (
-                  L"Special K has Frame Gen Compatibility Issues in this Game\r\n\r\n"
-                  L"   * Please use Local Injection for best results\r\n\r\n" 
-                    L"Click OK to switch to Local Injection (game restart required).", L"Special K Incompatibility",
-                    MB_OKCANCEL|MB_ICONWARNING))
-            {
-              SK_File_FullCopy (
-                SK_GetModuleFullName (SK_GetDLL ()).c_str (),
-                L"dxgi.dll"
-              );
-              SK_TerminateProcess (SK_GetCurrentProcess (), 0);
-            }
-#endif
-          }
-        }
-
         // Prevent VRR disable when using game's framerate limiter
         config.render.framerate.sync_interval_clamp = 1;
 
@@ -5001,6 +5007,8 @@ auto DeclKeybind =
                            ->load (config.compatibility.reshade_mode);
   nvidia.bugs.reflex_never_sleeps
                            ->load (config.nvidia.bugs.reflex_never_sleeps);
+  nvidia.bugs.need_dx11_vulkan_interop
+                           ->load (config.nvidia.bugs.need_dx11_vk_interop);
 
   if (amd.adl.disable->load (config.apis.ADL.enable))
      config.apis.ADL.enable = (! amd.adl.disable->get_value ());
@@ -5332,6 +5340,12 @@ auto DeclKeybind =
 #endif
   render.gl.prefer_10bpc->load    (config.render.gl.prefer_10bpc);
   render.gl.upgrade_zbuffer->load (config.render.gl.upgrade_zbuffer);
+
+
+  // Vulkan
+  //
+  render.vk.enable_debug->load         (config.render.vk.debug.enable);
+  render.vk.use_dxgi_present_ids->load (config.render.vk.use_dxgi_present_ids);
 
 
   // DXGI
@@ -6550,6 +6564,7 @@ auto DeclKeybind =
   handle_crashes->load      (config.system.handle_crashes);
   silent_crash->load        (config.system.silent_crash);
   crash_suppression->load   (config.system.suppress_crashes);
+  write_minidumps->load     (config.system.write_minidumps);
   debug_wait->load          (config.system.wait_for_debugger);
   debug_output->load        (config.system.display_debug_out);
   game_output->load         (config.system.game_output);
@@ -7054,6 +7069,9 @@ SK_DeleteConfig (std::wstring name)
       name = SK_GetBackend ();
   }
 
+  if (name.empty ())
+    return false;
+
 
   wchar_t wszFullName [ MAX_PATH + 2 ] = { };
 
@@ -7089,6 +7107,9 @@ SK_SaveConfig ( std::wstring name,
     else
       name = SK_GetBackend ();
   }
+
+    if (name.empty ())
+      return;
 
   //
   // Shutting down before initialization would be damn near fatal if we didn't catch this! :)
@@ -7231,6 +7252,7 @@ SK_SaveConfig ( std::wstring name,
   nvidia.bugs.snuffed_ansel->store            (config.nvidia.bugs.snuffed_ansel);
   nvidia.bugs.bypass_ansel->store             (config.nvidia.bugs.bypass_ansel);
   nvidia.bugs.reflex_never_sleeps->store      (config.nvidia.bugs.reflex_never_sleeps);
+  nvidia.bugs.need_dx11_vulkan_interop->store (config.nvidia.bugs.need_dx11_vk_interop);
 
   input.keyboard.catch_alt_f4->store          (config.input.keyboard.catch_alt_f4);
   input.keyboard.bypass_alt_f4->store         (config.input.keyboard.override_alt_f4);
@@ -7849,6 +7871,9 @@ SK_SaveConfig ( std::wstring name,
     render.gl.upgrade_zbuffer->store (config.render.gl.upgrade_zbuffer);
   }
 
+  render.vk.enable_debug->store         (config.render.vk.debug.enable);
+  render.vk.use_dxgi_present_ids->store (config.render.vk.use_dxgi_present_ids);
+
   reshade_cfg.draw_first->store               (config.reshade.draw_first);
   reshade_cfg.allow_runtime_tracking->store   (config.reshade.allow_runtime_tracking);
   reshade_cfg.require_fg_pacing_fix->store    (config.reshade.require_fg_pacing_fix);
@@ -8030,6 +8055,7 @@ SK_SaveConfig ( std::wstring name,
   }
 
   silent_crash->store                          (config.system.silent_crash);
+  write_minidumps->store                       (config.system.write_minidumps);
 
   game_output->store                           (config.system.game_output);
 
@@ -8928,6 +8954,13 @@ SK_AppCache_Manager::addAppToCache ( const wchar_t* wszFullPath,
     if (StrStrIW (wszFullPath, LR"(SteamApps\common\)") == nullptr)
         return false;
 
+    // No name: Steam's manifest for the game could not be read (Steam rewrites it as games start and stop).
+    //
+    //   Keep the name that is known: an empty one sends this start to the profile <program.exe>.  A game that
+    //     is not known yet still starts there, and moves to its own profile once the name can be read.
+    if (*wszAppName == L'\0')
+      return false;
+
     iSK_INISection& rev_map =
       app_cache_db->get_section (L"AppID_Cache.RevMap");
     iSK_INISection& fwd_map =
@@ -9153,6 +9186,17 @@ SK_AppCache_Manager::getConfigPathFromAppPath (const wchar_t* wszPath) const
 
   // Not mapped for this Windows user: the names SKIF shares with all users (e.g. games in the itch.io sandbox)
   if (std::wstring shared  = SK_AppCache_GetSharedProfileName (wszPath);
+                 ! shared.empty ())
+  {
+    auto ret =
+      getConfigPathForGenericApp (shared.c_str ());
+
+    if (! ret.empty ())
+      return ret;
+  }
+
+  // Try the parent process as a last resort, if it has a profile, use that.
+  if (std::wstring shared  = SK_AppCache_GetSharedProfileName (SK_GetParentProcessPath ());
                  ! shared.empty ())
   {
     auto ret =
@@ -9877,10 +9921,8 @@ sk_config_t::utility_functions_s::save_async (void)
         dwWaitState =
           WaitForMultipleObjectsEx (2, hEvents, FALSE, INFINITE, FALSE);
 
-        if (dwWaitState == WAIT_OBJECT_0)
-          break;
-
-        if (dwWaitState == WAIT_OBJECT_0 + 1)
+        if (dwWaitState == WAIT_OBJECT_0 ||
+            dwWaitState == WAIT_OBJECT_0 + 1)
         {
           const wchar_t* config_name = SK_GetBackend ();
 
@@ -9888,6 +9930,9 @@ sk_config_t::utility_functions_s::save_async (void)
             config_name = L"SpecialK";
 
           SK_SaveConfig (config_name);
+
+          if (dwWaitState == WAIT_OBJECT_0)
+            break;
 
           // Throttle this stuff
           if ( WAIT_OBJECT_0 ==

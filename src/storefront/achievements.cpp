@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -227,22 +225,7 @@ void SK_AchievementManager::loadSound (const wchar_t *wszUnlockSound)
 void
 SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
 {
-  SK_RunOnce(
-  if (PathFileExistsW (L"winhttp.dll"))
-  {
-    SK_ImGui_CreateNotification (
-      "WinHTTP.Conflict", SK_ImGui_Toast::Error,
-        "A mod is using winhttp.dll, which prevents GOG Galaxy, "
-        "parts of Special K and other mods from working correctly!\r\n"
-        "\r\n"
-        "\t " ICON_FA_INFO_CIRCLE
-           "  Use an alternate injection DLL.\r\n",
-        "Incompatible Injection DLL",
-          30000, SK_ImGui_Toast::ShowCaption |
-                 SK_ImGui_Toast::ShowTitle   |
-                 SK_ImGui_Toast::ShowOnce    |
-                 SK_ImGui_Toast::UseDuration );
-  });
+  SK_COMPAT_WarnIfIncompatibleWinHTTP ();
 
   static SK_AutoHandle hFetchEvent (
     SK_CreateEvent ( nullptr, FALSE, FALSE, nullptr )
@@ -295,16 +278,13 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
           HINTERNET hInetHTTPGetReq  = nullptr,
                     hInetHost        = nullptr,
           hInetRoot                  =
-            InternetOpen (
+            SK_COMPAT_InternetOpen (
               // Add the version number to the agent for PCGW queries, but leave it out
               //   for others since the exact agent string is used for filtering on
               //     some servers.
               StrStrIW (download.wszHostName, L"www.pcgamingwiki.com") ?
               SK_FormatStringW (L"Special K - Asset Crawler/%ws", SK_VersionStrW).c_str () :
-                                L"Special K - Asset Crawler",
-                INTERNET_OPEN_TYPE_DIRECT,
-                  nullptr, nullptr,
-                    0x00
+                                L"Special K - Asset Crawler"
             );
 
           if (config.system.log_level > 0)
@@ -313,28 +293,31 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
                                                                download.wszHostPath, download.path.c_str ());
           }
 
+          DWORD dwStatusCode = 0;
+          DWORD dwReadError  = ERROR_SUCCESS;
+
           // (Cleanup On Error)
           auto CLEANUP = [&](bool clean = false) ->
           DWORD
           {
             if (! clean)
             {
-              DWORD dwLastError =
-                   GetLastError ();
+              // No status code means the request never got a response
+              const DWORD dwLastError =
+                dwStatusCode == 0 ? GetLastError ()
+                                  : dwReadError;
 
-              OutputDebugStringW (
-                ( std::wstring (L"WinInet Failure (") +
-                      std::to_wstring (dwLastError)   +
-                  std::wstring (L"): ")               +
-                         _com_error   (dwLastError).ErrorMessage ()
-                ).c_str ()
-              );
+              SK_LOG0 ( ( L"Download failed (HTTP Status=%lu, WinINet Error=%lu) for %ws:%d%ws",
+                                                     dwStatusCode, dwLastError,
+                         download.wszHostName, download.port, download.wszHostPath ),
+                           L"   HTTP   " );
             }
 
             if (hInetHTTPGetReq != nullptr) InternetCloseHandle (hInetHTTPGetReq);
             if (hInetHost       != nullptr) InternetCloseHandle (hInetHost);
             if (hInetRoot       != nullptr) InternetCloseHandle (hInetRoot);
 
+            // Finish routines are given an empty buffer if the download failed
             if ((! clean) && download.finish_routine != nullptr)
             {
               std::vector <uint8_t>               empty {};
@@ -344,8 +327,12 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
             return 0;
           };
 
+          // Skip failed requests, this thread is never re-created if it exits
           if (hInetRoot == nullptr)
-            return CLEANUP ();
+          {
+            CLEANUP ();
+            continue;
+          }
 
           DWORD_PTR dwInetCtx = 0;
 
@@ -360,7 +347,8 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
 
           if (hInetHost == nullptr)
           {
-            return CLEANUP ();
+            CLEANUP ();
+            continue;
           }
 
           hInetHTTPGetReq =
@@ -378,16 +366,18 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
                                             (DWORD_PTR)&dwInetCtx );
 
 
+          if (hInetHTTPGetReq == nullptr)
+          {
+            CLEANUP ();
+            continue;
+          }
+
           // Wait 2500 msecs for a dead connection, then give up
           //
           InternetSetOptionW ( hInetHTTPGetReq, INTERNET_OPTION_RECEIVE_TIMEOUT,
                                  &ulTimeout,    sizeof (ULONG) );
 
-
-          if (hInetHTTPGetReq == nullptr)
-          {
-            return CLEANUP ();
-          }
+          bool success = false;
 
           if ( HttpSendRequestW ( hInetHTTPGetReq,
                                     nullptr,
@@ -395,7 +385,6 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
                                         nullptr,
                                           0 ) )
           {
-            DWORD dwStatusCode        = 0;
             DWORD dwStatusCode_Len    = sizeof (DWORD);
 
             DWORD dwContentLength     = 0;
@@ -410,8 +399,19 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
                                  &dwStatusCode_Len,
                                    nullptr );
 
-            if (dwStatusCode == 200 || dwStatusCode == 403 /* json errors */)
-            {                       // ^^ If Content Type == json
+            wchar_t wszContentType [128] = { };
+            DWORD   dwContentType_Len    = sizeof (wszContentType) - sizeof (wchar_t);
+
+            HttpQueryInfoW ( hInetHTTPGetReq,
+                               HTTP_QUERY_CONTENT_TYPE,
+                                 wszContentType,
+                                   &dwContentType_Len,
+                                     nullptr );
+
+            // 403 may have a JSON error message that finish routines understand
+            if ( dwStatusCode == 200 ||
+                (dwStatusCode == 403 && StrStrIW (wszContentType, L"json") != nullptr) )
+            {
               HttpQueryInfo ( hInetHTTPGetReq,
                                 HTTP_QUERY_CONTENT_LENGTH |
                                 HTTP_QUERY_FLAG_NUMBER,
@@ -423,11 +423,16 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
               std::vector <uint8_t> concat_buffer;
                                     concat_buffer.reserve (dwContentLength);
 
-              while ( InternetQueryDataAvailable ( hInetHTTPGetReq,
-                                                     &dwSizeAvailable,
-                                                       0x00, NULL )
-                )
+              while (true)
               {
+                if (! InternetQueryDataAvailable ( hInetHTTPGetReq,
+                                                     &dwSizeAvailable,
+                                                       0x00, NULL ))
+                {
+                  dwReadError = GetLastError ();
+                  break;
+                }
+
                 if (dwSizeAvailable > 0)
                 {
                   DWORD dwSizeRead = 0;
@@ -447,14 +452,11 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
                     concat_buffer.insert ( concat_buffer.cend   (),
                                             http_chunk.cbegin   (),
                                               http_chunk.cbegin () + dwSizeRead );
-
-                    if (dwSizeRead < dwSizeAvailable)
-                      break;
                   }
 
                   else
                   {
-                    steam_log->Log (L"InternetReadFile (...) failed, %d", GetLastError ());
+                    dwReadError = GetLastError ();
                     break;
                   }
                 }
@@ -463,10 +465,16 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
                   break;
               }
 
+              // Content-Length is optional, but the download must match if present
+              success =
+                dwReadError == ERROR_SUCCESS && (! concat_buffer.empty ()) &&
+                  (dwContentLength == 0 || dwContentLength == concat_buffer.size ());
+
               // Write the original file to disk if no finish routine exists,
               //   or if it returns false
-              if (    download.finish_routine == nullptr ||
-                   (! download.finish_routine (std::move (concat_buffer), download.path)) )
+              if (    success &&
+                     (download.finish_routine == nullptr ||
+                   (! download.finish_routine (std::move (concat_buffer), download.path))) )
               {
                 auto directory =
                   std::filesystem::path (download.path).parent_path ();
@@ -484,17 +492,9 @@ SK_Network_EnqueueDownload (sk_download_request_s&& req, bool high_prio)
                 }
               }
             }
-
-            else
-            {
-              SK_LOG0 ( ( L"Received unexpected HTTP Response Code: %d for %ws:%d%ws",
-                                                      dwStatusCode,
-                         download.wszHostName, download.port, download.wszHostPath ),
-                           L"   HTTP   " );
-            }
           }
 
-          CLEANUP (true);
+          CLEANUP (success);
         }
       }
 
@@ -772,10 +772,46 @@ SK_Platform_PingBackendForNonSteamGame (void)
     std::filesystem::path   lock_img (achievements_path /
         SK_FormatString   ("Locked_%s.jpg", szName));
 
-    if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
-            sk_download_request_s (unlock_img, achievement ["icon"    ].get <std::string_view> ().data ()), true);
-    if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
-            sk_download_request_s (lock_img,   achievement ["icongray"].get <std::string_view> ().data ()), true);
+    if (! (std::filesystem::exists (unlock_img, ec) &&
+           std::filesystem::exists (  lock_img, ec)))
+    {
+      // Steam's Achievement schema returned by the WebAPI includes invalid URLs for newer games, so
+      //   queue a second download request with a modernized URL if necessary.
+      bool workaround_steam_cdn_bug = false;
+
+      std::string icon     = achievement ["icon"    ].get <std::string_view> ().data ();
+      std::string icongray = achievement ["icongray"].get <std::string_view> ().data ();
+
+      for ( auto* str : { &icon,
+                          &icongray } )
+      {
+        if (str->find ("https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/") != std::string::npos)
+        {
+          *str =
+            SK_FormatString ( "https://shared.fastly.steamstatic.com/community_assets/images/apps/%d/%hs",
+              appid, str->substr (str->find_last_of ("/")).c_str ()
+            );
+
+          workaround_steam_cdn_bug = true;
+        }
+      }
+
+      // (Attempt to) download using the modified URL first.
+      //
+      //  * If the original URL actually exists remotely, it will overwrite whatever this downloads.
+      if (workaround_steam_cdn_bug)
+      {
+        if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
+                sk_download_request_s (unlock_img, icon),     true);
+        if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
+                sk_download_request_s (lock_img,   icongray), true);
+      }
+
+      if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
+              sk_download_request_s (unlock_img, achievement ["icon"    ].get <std::string_view> ().data ()), true);
+      if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
+              sk_download_request_s (lock_img,   achievement ["icongray"].get <std::string_view> ().data ()), true);
+    }
   };
 
   if ( static bool        checked_global_stats = false ;
@@ -1315,10 +1351,46 @@ SK_AchievementManager::Achievement::Achievement (int idx, const char* szName, IS
     std::filesystem::path   lock_img (achievements_path /
         SK_FormatString   ("Locked_%s.jpg", szName));
 
-    if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
-            sk_download_request_s (unlock_img, achievement ["icon"    ].get <std::string_view> ().data ()), true);
-    if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
-            sk_download_request_s (lock_img,   achievement ["icongray"].get <std::string_view> ().data ()), true);
+    if (! (std::filesystem::exists (unlock_img, ec) &&
+           std::filesystem::exists (  lock_img, ec)))
+    {
+      // Steam's Achievement schema returned by the WebAPI includes invalid URLs for newer games, so
+      //   queue a second download request with a modernized URL if necessary.
+      bool workaround_steam_cdn_bug = false;
+
+      std::string icon     = achievement ["icon"    ].get <std::string_view> ().data ();
+      std::string icongray = achievement ["icongray"].get <std::string_view> ().data ();
+
+      for ( auto* str : { &icon,
+                          &icongray } )
+      {
+        if (str->find ("https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/") != std::string::npos)
+        {
+          *str =
+            SK_FormatString ( "https://shared.fastly.steamstatic.com/community_assets/images/apps/%d/%hs",
+              config.steam.appid, str->substr (str->find_last_of ("/")).c_str ()
+            );
+
+          workaround_steam_cdn_bug = true;
+        }
+      }
+
+      // (Attempt to) download using the modified URL first.
+      //
+      //  * If the original URL actually exists remotely, it will overwrite whatever this downloads.
+      if (workaround_steam_cdn_bug)
+      {
+        if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
+                sk_download_request_s (unlock_img, icon),     true);
+        if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
+                sk_download_request_s (lock_img,   icongray), true);
+      }
+
+      if (! std::filesystem::exists (unlock_img, ec)) SK_Network_EnqueueDownload (
+              sk_download_request_s (unlock_img, achievement ["icon"    ].get <std::string_view> ().data ()), true);
+      if (! std::filesystem::exists (lock_img,   ec)) SK_Network_EnqueueDownload (
+              sk_download_request_s (lock_img,   achievement ["icongray"].get <std::string_view> ().data ()), true);
+    }
   };
 
   if ( static bool        checked_schema = false ;

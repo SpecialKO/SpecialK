@@ -56,7 +56,7 @@ extern BOOL WINAPI SK_IsWindowUnicode (HWND hWnd, SK_TLS *pTLS);
 
 DWORD
 WINAPI
-SK_DelayExecution (double dMilliseconds, BOOL bAlertable) noexcept;
+SK_DelayExecution (double dMilliseconds, BOOL bAlertable);
 
 void
 SK_MMCS_ApplyPendingTaskPriority (SK_TLS **ppTLS = nullptr)
@@ -938,7 +938,7 @@ SwitchToThread_Detour (void)
 
 DWORD
 WINAPI
-SK_DelayExecution (double dMilliseconds, BOOL bAlertable) noexcept
+SK_DelayExecution (double dMilliseconds, BOOL bAlertable)
 {
   LARGE_INTEGER
     liSleep = { };
@@ -974,49 +974,12 @@ SK_DelayExecution (double dMilliseconds, BOOL bAlertable) noexcept
 
 volatile LONG __sleep_init = FALSE;
 
-__forceinline
 DWORD
 WINAPI
-SK_SleepEx (DWORD dwMilliseconds, BOOL bAlertable) noexcept
+SK_SleepEx (DWORD dwMilliseconds, BOOL bAlertable)
 {
   if (ReadAcquire (&__SK_DLL_Ending))
     return 0;
-
-  if (ReadAcquire (&__sleep_init) == FALSE)
-    return SleepEx (dwMilliseconds, bAlertable);
-
-  // Crashes 32-bit versions of GOG Galaxy, so leave this OFF.
-#if 0
-  // Experimental stuff; no practical application beyond testing an alternate
-  //   higher-precision implementation of Sleep (...) that wastes A LOT of CPU
-  //     time for short waits...
-
-  if (dwMilliseconds == INFINITE || bAlertable || dwMilliseconds > 1)
-  {
-    return SleepEx_Original != nullptr                   ?
-           SleepEx_Original (dwMilliseconds, bAlertable) :
-           SleepEx          (dwMilliseconds, bAlertable);
-  }
-
-  SK_RunOnce (
-    SK_GetCommandProcessor ()->AddVariable (
-      "Scheduler.PreciseShortSleep",
-        new (std::nothrow) SK_IVarStub <bool> (&config.render.framerate.precise_short_sleep)
-    )
-  ); 
-
-  if (config.render.framerate.precise_short_sleep)
-  {
-    static thread_local HANDLE hTimer = (HANDLE)-1;
-
-    SK_Framerate_WaitUntilQPC (
-      SK_QueryPerf ().QuadPart + dwMilliseconds * SK_QpcTicksPerMs,
-        hTimer
-    );
-
-    return 0;
-  }
-#endif
 
   return
     SleepEx_Original != nullptr                   ?

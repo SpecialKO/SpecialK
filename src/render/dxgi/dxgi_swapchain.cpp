@@ -1091,8 +1091,8 @@ IWrapDXGISwapChain::GetFullscreenState (BOOL *pFullscreen, IDXGIOutput **ppTarge
     pReal->GetFullscreenState (pFullscreen, ppTarget);
 
   if (SUCCEEDED (hr) && pFullscreen != nullptr)
-  {
-    if (config.render.dxgi.fake_fullscreen_mode)
+  {                                                // Need to fake this state if background rendering is enabled
+    if (config.render.dxgi.fake_fullscreen_mode || (config.window.background_render && !*pFullscreen))
     {
       state_cache_s                                   state_cache;
       SK_DXGI_GetPrivateData <state_cache_s> (pReal, &state_cache);
@@ -1130,7 +1130,8 @@ IWrapDXGISwapChain::GetDesc (DXGI_SWAP_CHAIN_DESC *pDesc)
       pDesc->SampleDesc.Quality = texDesc.SampleDesc.Quality;
     }
 
-    if (config.render.dxgi.fake_fullscreen_mode)
+    // Need to fake this state if background rendering is enabled
+    if (config.render.dxgi.fake_fullscreen_mode || (config.window.background_render && pDesc->Windowed))
     {
       state_cache_s                                   state_cache;
       SK_DXGI_GetPrivateData <state_cache_s> (pReal, &state_cache);
@@ -2590,7 +2591,7 @@ SK_DXGI_SwapChain_ResizeBuffers_Impl (
     SK_DXGI_PickHDRFormat ( NewFormat, swap_desc.Windowed,
         SK_DXGI_IsFlipModelSwapEffect (swap_desc.SwapEffect) );
 
-  if (config.render.output.force_10bpc && (! __SK_HDR_16BitSwap) && SK_CanModifySwapchain ())
+  if ((config.render.output.force_10bpc || config.render.output.interop_10bpc) && (! __SK_HDR_16BitSwap) && SK_CanModifySwapchain ())
   {
     if ( DirectX::MakeTypeless (NewFormat) ==
          DirectX::MakeTypeless (DXGI_FORMAT_R8G8B8A8_UNORM) || 

@@ -77,6 +77,8 @@ WSASend_Detour (
 void
 SK_Network_InitHooks (void)
 {
+  SK_COMPAT_FixWinINetImports ();
+
   //SK_PROFILE_FIRST_CALL
   //
   //SK_CreateDLLHook2 (      L"ws2_32.dll",

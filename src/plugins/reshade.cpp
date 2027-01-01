@@ -411,6 +411,32 @@ SK_ReShadeAddOn_GetRuntimeForSwapChain (IDXGISwapChain* pSwapChain) noexcept
   return nullptr;
 }
 
+// The last frame (SK_GetFramesDrawn) that ReShade's Present hook processed, per-window
+Concurrency::concurrent_unordered_map <HWND, volatile ULONG64> ReShadeLastPresent;
+
+bool
+SK_ReShadeAddOn_HasPresentedThisFrame (IDXGISwapChain* pSwapChain) noexcept
+{
+  // SK is responsible for presenting hookless runtimes, and always does so after drawing effects.
+  if (config.reshade.is_addon_hookless || pSwapChain == nullptr)
+    return false;
+
+  SK_ComQIPtr <IDXGISwapChain1>
+      pSwapChain1 (pSwapChain);
+  if (pSwapChain1 == nullptr)
+    return false;
+
+  HWND                  hWnd = 0;
+  pSwapChain1->GetHwnd (&hWnd);
+
+  const auto last_present =
+    ReShadeLastPresent.find (hWnd);
+
+  return
+    last_present != ReShadeLastPresent.end () &&
+      ReadULong64Acquire (&last_present->second) == SK_GetFramesDrawn ();
+}
+
 void
 SK_ReShadeAddOn_CleanupRTVs (reshade::api::device *device, bool must_wait)
 {
@@ -432,8 +458,7 @@ SK_ReShadeAddOn_CleanupRTVs (reshade::api::device *device, bool must_wait)
 
   if (must_wait)
   {
-    for ( auto& frame : _d3d12_rbk->frames_ )
-      frame.wait_for_gpu ();
+    _d3d12_rbk->drain_queue ();
   }
   
   while (! dxgi_rtvs.empty ())
@@ -505,13 +530,7 @@ SK_ReShadeAddOn_DestroyRuntime (reshade::api::effect_runtime *runtime)
 
   SK_ReShadeAddOn_CleanupRTVs (runtime, true);
 
-  if (! _d3d12_rbk->frames_.empty ())
-  {
-    for ( auto& frame : _d3d12_rbk->frames_ )
-    {
-      frame.wait_for_gpu ();
-    }
-  }
+  _d3d12_rbk->drain_queue ();
 
   const auto hwnd =
     (HWND)runtime->get_hwnd ();
@@ -535,13 +554,7 @@ SK_ReShadeAddOn_DestroyDevice (reshade::api::device *device)
   if (ReadAcquire (&__SK_DLL_Ending) || device == nullptr)
     return;
 
-  if (! _d3d12_rbk->frames_.empty ())
-  {
-    for ( auto& frame : _d3d12_rbk->frames_ )
-    {
-      frame.wait_for_gpu ();
-    }
-  }
+  _d3d12_rbk->drain_queue ();
 
   const auto api =
     device->get_api ();
@@ -570,13 +583,7 @@ SK_ReShadeAddOn_DestroySwapChain (reshade::api::swapchain *swapchain)
   if (ReadAcquire (&__SK_DLL_Ending) || swapchain == nullptr)
     return;
 
-  if (! _d3d12_rbk->frames_.empty ())
-  {
-    for ( auto& frame : _d3d12_rbk->frames_ )
-    {
-      frame.wait_for_gpu ();
-    }
-  }
+  _d3d12_rbk->drain_queue ();
 
   SK_ReleaseAssert (swapchain->get_device () != nullptr);
   SK_ReleaseAssert (swapchain->get_native () !=       0);
@@ -1257,19 +1264,66 @@ SK_ReShadeAddOn_Present (       reshade::api::command_queue *queue,
   if (device == nullptr)
     return;
 
-  if (device->get_api () == reshade::api::device_api::d3d12)
+  const auto api =
+    device->get_api ();
+
+  if (api == reshade::api::device_api::d3d12 ||
+      api == reshade::api::device_api::d3d11)
   {
     auto runtime =
       SK_ReShadeAddOn_GetRuntimeForHWND ((HWND)swapchain->get_hwnd ());
 
-    SK_ReShadeAddOn_CleanupRTVs (runtime, false);
+    if (api == reshade::api::device_api::d3d12)
+    {
+      SK_ReShadeAddOn_CleanupRTVs (runtime, false);
+    }
+
+    // We have ReShade triggers, but none of them triggered... pass a null rtv for both
+    //   linear and sRGB, and ReShade will skip processing this frame.
+    //
+    //  * This must happen before ReShade presents; it does nothing if SK already drew.
+    else if (runtime != nullptr && queue != nullptr       &&
+             SK_D3D11_Shaders->hasReShadeTriggers ()      &&
+          (! SK_D3D11_Shaders->reshade_triggered))
+    {
+      runtime->render_effects (
+        queue->get_immediate_command_list (), { 0 }, { 0 }
+      );
+    }
+
+    // User wants ReShade to draw after HDR processing, but if ReShade presents before SK does,
+    //   then this is the last opportunity to process HDR before ReShade draws.
+    if ( config.reshade.is_addon && (! config.reshade.draw_first) &&
+                                    (! config.reshade.is_addon_hookless) )
+    {
+      const auto hWnd =
+        (HWND)swapchain->get_hwnd ();
+
+      // Anything ReShade has queued already needs to execute before HDR processing
+      if (queue != nullptr)
+          queue->flush_immediate_command_list ();
+
+      if (api == reshade::api::device_api::d3d12)
+      {
+        if (_d3d12_rbk.isAllocated ())
+            _d3d12_rbk->process_hdr_early (hWnd);
+      }
+
+      else if (_d3d11_rbk.isAllocated ())
+               _d3d11_rbk->process_hdr_early (hWnd);
+    }
+
+    // ReShade draws its effects and overlay immediately after this event. If that is happening
+    //   before SK draws, SK must not render effects or they will be applied to ReShade's overlay.
+    WriteULong64Release (
+      &ReShadeLastPresent [(HWND)swapchain->get_hwnd ()], SK_GetFramesDrawn ()
+    );
   }
 
   std::ignore = dirty_rects;
   std::ignore = dirty_rect_count;
   std::ignore = dest_rect;
   std::ignore = source_rect;
-  std::ignore = queue;
 }
 
 bool SK_ReShadeAddOn_HadLocalINI = true;
@@ -1455,8 +1509,9 @@ SK_ReShadeAddOn_Init (HMODULE reshade_module)
                file.path ();
 
         if (          file.is_regular_file (ec) &&
-           !_wcsicmp (path.extension ().c_str (), SK_RunLHIfBitness (64, L".addon64",
-                                                                         L".addon32")))
+          (!_wcsicmp (path.extension ().c_str (), SK_RunLHIfBitness (64, L".addon64",
+                                                                         L".addon32")) ||
+           !_wcsicmp (path.extension ().c_str (),                        L".addon")))
         {
           // It's already loaded...
           if (GetModuleHandleW (path.filename ().wstring ().data ()))
@@ -1604,13 +1659,7 @@ SK_ReShadeAddOn_DestroyEffectRuntime (reshade::api::effect_runtime *runtime)
     if (cmd_queue == nullptr)
       return;
 
-    if (! _d3d12_rbk->frames_.empty ())
-    {
-      for ( auto& frame : _d3d12_rbk->frames_ )
-      {
-        frame.wait_for_gpu ();
-      }
-    }
+    _d3d12_rbk->drain_queue ();
 
     cmd_queue->wait_idle ();
 

@@ -114,9 +114,9 @@ CoCreateInstance_Detour (
 
   if (rclsid == CLSID_DirectInput)
   {
-    if (riid == IID_IDirectInputA)
+    if (SK_DI7_IsInterfaceA (riid))
      return CoCreateInstance_DI7 (pUnkOuter, dwClsContext, riid, ppv, _ReturnAddress ());
-    if (riid == IID_IDirectInputW)
+    if (SK_DI7_IsInterfaceW (riid))
      return CoCreateInstance_DI7 (pUnkOuter, dwClsContext, riid, ppv, _ReturnAddress ());
   }
 
@@ -216,22 +216,37 @@ CoCreateInstanceEx_Detour (
   _In_    DWORD        dwCount,
   _Inout_ MULTI_QI     *pResults )
 {
-  const bool device =   (rclsid == CLSID_DirectInputDevice8 || rclsid == CLSID_DirectInputDevice);
-  const bool base   = device    ?                     false :
-                  (rclsid == CLSID_DirectInput8       || rclsid == CLSID_DirectInput);
-
-  const int version = device ? (rclsid == CLSID_DirectInputDevice8 ? 8 : 7 )
-                             : (rclsid == CLSID_DirectInput8       ? 8 : 7 );
-
-  if (device || base)
+  // CLSID_DirectInputDevice{8} is not handled by these, let COM create it normally.
+  if (rclsid == CLSID_DirectInput || rclsid == CLSID_DirectInput8)
   {
-    switch (version)
+    const bool di8 =
+      (rclsid == CLSID_DirectInput8);
+
+    const HRESULT hr = di8 ?
+      CoCreateInstanceEx_DI8 (rclsid, pUnkOuter, dwClsCtx, pServerInfo, dwCount, pResults, _ReturnAddress ()) :
+      CoCreateInstanceEx_DI7 (rclsid, pUnkOuter, dwClsCtx, pServerInfo, dwCount, pResults, _ReturnAddress ());
+
+    // This is unusual, make it obvious in the log if a game ever does it.
+    if (dwCount > 1 && pResults != nullptr)
     {
-      case 7:
-        return CoCreateInstanceEx_DI7 (rclsid, pUnkOuter, dwClsCtx, pServerInfo, dwCount, pResults, _ReturnAddress ());
-      case 8:
-        return CoCreateInstanceEx_DI8 (rclsid, pUnkOuter, dwClsCtx, pServerInfo, dwCount, pResults, _ReturnAddress ());
+      SK_LOGi0 (
+        L"CoCreateInstanceEx (...) requested %lu DirectInput %ws interfaces at once:",
+          dwCount, di8 ? L"8" : L"7"
+      );
+
+      for (DWORD i = 0; i < dwCount; ++i)
+      {
+        wchar_t wszIID [64] = L"(null)";
+
+        if (pResults [i].pIID != nullptr)
+          StringFromGUID2 (*pResults [i].pIID, wszIID, 64);
+
+        SK_LOGi0 ( L" >> Interface %lu: %ws (hr=%08x)",
+                     i, wszIID, static_cast <unsigned int> (pResults [i].hr) );
+      }
     }
+
+    return hr;
   }
 
   return CoCreateInstanceEx_Original (rclsid, pUnkOuter, dwClsCtx, pServerInfo, dwCount, pResults);

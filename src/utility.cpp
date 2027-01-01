@@ -425,6 +425,53 @@ SK_GetDocumentsDir (wchar_t* buf, uint32_t* pdwLen)
   return false;
 }
 
+_Success_(return != FALSE)
+BOOL
+WINAPI
+SK_GetUserProfileDirectoryW (
+  _In_                                       HANDLE  hToken,
+  _Out_writes_to_opt_(*lpcchSize,*lpcchSize) LPWSTR  lpProfileDir,
+  _Inout_                                    LPDWORD lpcchSize )
+{
+  using GetUserProfileDirectoryW_pfn =
+    BOOL (WINAPI *)(HANDLE, LPWSTR, LPDWORD);
+
+  // Do not initialize this using the result of LoadLibrary / GetProcAddress;
+  //   hooks on those functions may re-enter this one, and would deadlock on
+  //     the static initialization guard.
+  static std::atomic <GetUserProfileDirectoryW_pfn>
+    userenv_GetUserProfileDirectoryW = nullptr;
+
+  auto pfnGetUserProfileDirectoryW =
+    userenv_GetUserProfileDirectoryW.load ();
+
+  if (pfnGetUserProfileDirectoryW == nullptr)
+  {
+    // Bypasses SK's hooks, and the module is intentionally never freed
+    const HMODULE hModUserEnv =
+      SK_LoadLibraryExW ( L"USERENV.dll", nullptr,
+                            LOAD_LIBRARY_SEARCH_SYSTEM32 );
+
+    if (hModUserEnv != nullptr)
+    {
+      // SK_GetProcAddress is unsuitable, it applies queued hooks on first use
+      pfnGetUserProfileDirectoryW =
+        reinterpret_cast <GetUserProfileDirectoryW_pfn> (
+          GetProcAddress_Original != nullptr                                   ?
+          GetProcAddress_Original (hModUserEnv, "GetUserProfileDirectoryW")    :
+          GetProcAddress          (hModUserEnv, "GetUserProfileDirectoryW") );
+
+      userenv_GetUserProfileDirectoryW.store (pfnGetUserProfileDirectoryW);
+    }
+
+    if (pfnGetUserProfileDirectoryW == nullptr)
+      return FALSE;
+  }
+
+  return
+    pfnGetUserProfileDirectoryW (hToken, lpProfileDir, lpcchSize);
+}
+
 bool
 SK_GetUserProfileDir (wchar_t* buf, uint32_t* pdwLen)
 {
@@ -435,9 +482,9 @@ SK_GetUserProfileDir (wchar_t* buf, uint32_t* pdwLen)
   if (! OpenProcessToken (SK_GetCurrentProcess (), TOKEN_READ, &hToken.m_h))
     return false;
 
-  if (! GetUserProfileDirectoryW ( hToken.m_h, buf,
-                                     reinterpret_cast <DWORD *> (pdwLen)
-                                 )
+  if (! SK_GetUserProfileDirectoryW ( hToken.m_h, buf,
+                                        reinterpret_cast <DWORD *> (pdwLen)
+                                    )
      )
   {
     return false;
@@ -948,6 +995,44 @@ SK_GetProcAddress (const wchar_t* wszModule, const char* szFunc)
   return nullptr;
 }
 
+// Checks the export table of a loaded DLL for a name that refers to an ordinal
+bool
+SK_IsOrdinalNamed (HMODULE hMod, WORD wOrdinal) noexcept
+{
+  // The low bits are set on modules loaded as data files, which
+  //   do not have their sections mapped to the expected addresses.
+  if (hMod == nullptr || (reinterpret_cast <uintptr_t> (hMod) & 0x3) != 0)
+    return false;
+
+  const auto* pBase =
+    reinterpret_cast <const uint8_t *> (hMod);
+
+  const auto* pNT =
+    reinterpret_cast <const IMAGE_NT_HEADERS *> (
+      pBase + reinterpret_cast <const IMAGE_DOS_HEADER *> (pBase)->e_lfanew
+    );
+
+  const auto& export_dir =
+    pNT->OptionalHeader.DataDirectory [IMAGE_DIRECTORY_ENTRY_EXPORT];
+
+  if (export_dir.VirtualAddress == 0)
+    return false;
+
+  const auto* pExports =
+    reinterpret_cast <const IMAGE_EXPORT_DIRECTORY *> (pBase + export_dir.VirtualAddress);
+
+  const auto* pNameOrdinals =
+    reinterpret_cast <const WORD *> (pBase + pExports->AddressOfNameOrdinals);
+
+  for (DWORD i = 0; i < pExports->NumberOfNames; ++i)
+  {
+    if (pExports->Base + pNameOrdinals [i] == wOrdinal)
+      return true;
+  }
+
+  return false;
+}
+
 std::wstring
 SK_GetModuleFullName (HMODULE hDll)
 {
@@ -1327,6 +1412,12 @@ SK_SelfDestruct (void) noexcept
 {
   // Always cleanup PresentMon garbage before self-destructing, since
   //   it has resources outside the game process that need cleaning.
+  //
+  //  * PresentMon's thread sleeps until teardown is signaled, so signal it
+  //      first or SK_ETW_EndTracing (...) will always wait until timeout.
+  if (        __SK_DLL_TeardownEvent != nullptr)
+    SetEvent (__SK_DLL_TeardownEvent);
+
   SK_ETW_EndTracing ();
 
   // Initiate once on the calling thread
@@ -1940,7 +2031,11 @@ SK_TestRenderImports ( HMODULE hMod,
 
   if (!* dxgi)
   {
-    if (SK_GetModuleHandleW (L"DXCore.dll"))
+    // DXCore.dll is also loaded by Special K's own use of DXGI, and by the
+    //   D3D9 runtime, so on its own it does not mean the game uses DXGI
+    extern bool SK_DXGI_IsLoadedByApplication (void) noexcept;
+
+    if (SK_GetModuleHandleW (L"DXCore.dll") && SK_DXGI_IsLoadedByApplication ())
       *dxgi = true;
   }
 }
@@ -3828,6 +3923,11 @@ SK_RestartGame (const wchar_t* wszDLL, const wchar_t* wszFailMsg)
   if (SK_IsDebuggerPresent ())
     __debugbreak ();
 
+  if (WaitForSingleObject (config.utility.hSignalAsyncSave, 0) == WAIT_OBJECT_0)
+  {
+    SK_SaveConfig ();
+  }
+
   wchar_t wszShortPath [MAX_PATH + 2] = { };
   wchar_t wszFullname  [MAX_PATH + 2] = { };
 
@@ -4522,7 +4622,7 @@ SK_WinRing0_Install (void)
 }
 
 void
-SK_ElevateToAdmin (const wchar_t *wszCommand, bool bRestart)
+SK_ElevateToAdmin (const wchar_t *wszCommand, bool bRestart, DWORD dwWaitTime)
 {
   if (wszCommand == nullptr)
       wszCommand = SK_GetFullyQualifiedApp ();
@@ -4559,6 +4659,18 @@ SK_ElevateToAdmin (const wchar_t *wszCommand, bool bRestart)
 
     if (pinfo.hProcess != 0)
     {
+      if (dwWaitTime != 0)
+      {
+        if (WAIT_TIMEOUT == WaitForSingleObject (pinfo.hProcess, dwWaitTime))
+        {
+          SK_MessageBox (
+            L"Command requiring administrator privileges timed out, "
+            L"software may not function as expected.",
+            L"Special K Administrator Command Timed Out", MB_OK
+          );
+        }
+      }
+
       WaitForInputIdle (pinfo.hProcess, 150UL);
 
       SK_CloseHandle (pinfo.hThread);
@@ -4927,7 +5039,43 @@ SK_GetUserNameExA (
   _Out_writes_to_opt_(*nSize,*nSize) LPSTR                 lpNameBuffer,
   _Inout_                            PULONG                nSize )
 {
-  return GetUserNameExA (NameFormat, lpNameBuffer, nSize);
+  using GetUserNameExA_pfn =
+    BOOLEAN (SEC_ENTRY *)(EXTENDED_NAME_FORMAT, LPSTR, PULONG);
+
+  // Do not initialize this using the result of LoadLibrary / GetProcAddress;
+  //   hooks on those functions may re-enter this one (to strip usernames from
+  //     logged paths), and would deadlock on the static initialization guard.
+  static std::atomic <GetUserNameExA_pfn>
+    secur32_GetUserNameExA = nullptr;
+
+  auto pfnGetUserNameExA =
+    secur32_GetUserNameExA.load ();
+
+  if (pfnGetUserNameExA == nullptr)
+  {
+    // Bypasses SK's hooks, and the module is intentionally never freed
+    const HMODULE hModSecur32 =
+      SK_LoadLibraryExW ( L"Secur32.dll", nullptr,
+                            LOAD_LIBRARY_SEARCH_SYSTEM32 );
+
+    if (hModSecur32 != nullptr)
+    {
+      // SK_GetProcAddress is unsuitable, it applies queued hooks on first use
+      pfnGetUserNameExA =
+        reinterpret_cast <GetUserNameExA_pfn> (
+          GetProcAddress_Original != nullptr                         ?
+          GetProcAddress_Original (hModSecur32, "GetUserNameExA")    :
+          GetProcAddress          (hModSecur32, "GetUserNameExA") );
+
+      secur32_GetUserNameExA.store (pfnGetUserNameExA);
+    }
+
+    if (pfnGetUserNameExA == nullptr)
+      return FALSE;
+  }
+
+  return
+    pfnGetUserNameExA (NameFormat, lpNameBuffer, nSize);
 }
 
 _Success_(return != 0)
@@ -4938,7 +5086,43 @@ SK_GetUserNameExW (
     _Out_writes_to_opt_(*nSize,*nSize) LPWSTR               lpNameBuffer,
     _Inout_                            PULONG               nSize )
 {
-  return GetUserNameExW (NameFormat, lpNameBuffer, nSize);
+  using GetUserNameExW_pfn =
+    BOOLEAN (SEC_ENTRY *)(EXTENDED_NAME_FORMAT, LPWSTR, PULONG);
+
+  // Do not initialize this using the result of LoadLibrary / GetProcAddress;
+  //   hooks on those functions may re-enter this one (to strip usernames from
+  //     logged paths), and would deadlock on the static initialization guard.
+  static std::atomic <GetUserNameExW_pfn>
+    secur32_GetUserNameExW = nullptr;
+
+  auto pfnGetUserNameExW =
+    secur32_GetUserNameExW.load ();
+
+  if (pfnGetUserNameExW == nullptr)
+  {
+    // Bypasses SK's hooks, and the module is intentionally never freed
+    const HMODULE hModSecur32 =
+      SK_LoadLibraryExW ( L"Secur32.dll", nullptr,
+                            LOAD_LIBRARY_SEARCH_SYSTEM32 );
+
+    if (hModSecur32 != nullptr)
+    {
+      // SK_GetProcAddress is unsuitable, it applies queued hooks on first use
+      pfnGetUserNameExW =
+        reinterpret_cast <GetUserNameExW_pfn> (
+          GetProcAddress_Original != nullptr                         ?
+          GetProcAddress_Original (hModSecur32, "GetUserNameExW")    :
+          GetProcAddress          (hModSecur32, "GetUserNameExW") );
+
+      secur32_GetUserNameExW.store (pfnGetUserNameExW);
+    }
+
+    if (pfnGetUserNameExW == nullptr)
+      return FALSE;
+  }
+
+  return
+    pfnGetUserNameExW (NameFormat, lpNameBuffer, nSize);
 }
 
 // Doesn't need to be this complicated; it's a string function, might as well optimize it.
@@ -4980,9 +5164,9 @@ SK_StripUserNameFromPathA (char* szInOut)
   {
     wchar_t wszName [MAX_PATH + 2] = { };
 
-                                 uint32_t len = MAX_PATH;
+    uint32_t                            len = MAX_PATH;
     if (SK_GetUserProfileDir (wszName, &len))
-      PathStripPathW (wszName);
+      PathStripPathW         (wszName);
     else
       *wszName = L'\0';
 
@@ -4993,9 +5177,9 @@ SK_StripUserNameFromPathA (char* szInOut)
   {
     wchar_t wszName [MAX_PATH + 2] = { };
 
-                                                 DWORD dwLen = MAX_PATH;
+    DWORD                                               dwLen = MAX_PATH;
     if (SK_GetUserNameExW (NameSamCompatible, wszName, &dwLen))
-      PathStripPathW (wszName);
+      PathStripPathW                         (wszName);
     else
       *wszName = L'\0';
 
@@ -5006,7 +5190,7 @@ SK_StripUserNameFromPathA (char* szInOut)
   {
     wchar_t wszName [MAX_PATH + 2] = { };
 
-                                           DWORD dwLen = MAX_PATH;
+    DWORD                                           dwLen = MAX_PATH;
     if (! SK_GetUserNameExW (NameDisplay, wszName, &dwLen))
       *wszName = L'\0';
 
@@ -5047,7 +5231,7 @@ SK_StripUserNameFromPathW (wchar_t* wszInOut)
 {
   if (*wszUserProfile == L'\0')
   {
-                                        uint32_t len = MAX_PATH;
+    uint32_t                                     len = MAX_PATH;
     if (! SK_GetUserProfileDir (wszUserProfile, &len))
       *wszUserProfile = L'\0';
     else
@@ -5060,7 +5244,7 @@ SK_StripUserNameFromPathW (wchar_t* wszInOut)
 
   if (*wszUserName == L'\0')
   {
-                                                       DWORD dwLen = MAX_PATH;
+    DWORD                                                     dwLen = MAX_PATH;
     if (! SK_GetUserNameExW (NameSamCompatible, wszUserName, &dwLen))
       *wszUserName = L'\0';
     else
@@ -5072,7 +5256,7 @@ SK_StripUserNameFromPathW (wchar_t* wszInOut)
 
   if (*wszUserNameDisplay == L'\0')
   {
-                                                        DWORD dwLen = MAX_PATH;
+    DWORD                                                      dwLen = MAX_PATH;
     if (! SK_GetUserNameExW (NameDisplay, wszUserNameDisplay, &dwLen))
       *wszUserNameDisplay = L'\0';
 
@@ -5466,9 +5650,29 @@ SK_DescribeHRESULT (HRESULT hr)
   case D3DERR_WASSTILLDRAWING:
     return L"D3DERR_WASSTILLDRAWING";
 
+  case D3DERR_DEVICEHUNG:
+    return L"D3DERR_DEVICEHUNG";
+
+  case D3DERR_DEVICEREMOVED:
+    return L"D3DERR_DEVICEREMOVED";
+
 
   case D3DOK_NOAUTOGEN:
     return L"D3DOK_NOAUTOGEN";
+
+
+
+  case S_NOT_RESIDENT:
+    return L"S_NOT_RESIDENT";
+
+  case S_RESIDENT_IN_SHARED_MEMORY:
+    return L"S_RESIDENT_IN_SHARED_MEMORY";
+
+  case S_PRESENT_MODE_CHANGED:
+    return L"S_PRESENT_MODE_CHANGED";
+
+  case S_PRESENT_OCCLUDED:
+    return L"S_PRESENT_OCCLUDED";
 
 
     /* D3D12 */
@@ -5613,7 +5817,7 @@ SK_RecursiveMove ( const wchar_t* wszOrigDir,
         if (lock_and_move)
         {
           log_file->name = wszNew;
-          log_file->fLog = _wfopen (log_file->name.c_str (), L"a");
+          log_file->fLog = _wfopen (log_file->name.c_str (), L"at,ccs=UTF-8");
           log_file->unlock ();
         }
       }
@@ -6056,8 +6260,9 @@ SK_ImportRegistryValue ( const wchar_t *wszPath,
 
     SK_AutoCOMInit auto_com;
 
-    const               wchar_t *wszRegedit                 = L"reg.exe";
-    static thread_local wchar_t  wszCommand [MAX_PATH * 64] = { };
+    const wchar_t*     wszRegedit = L"reg.exe";
+    const std::wstring command    =
+      std::wstring (L"import \"") + wszRegFilePath + L"\"";
 
     SHELLEXECUTEINFO
       sexec_info;
@@ -6065,13 +6270,11 @@ SK_ImportRegistryValue ( const wchar_t *wszPath,
       sexec_info.fMask        = SEE_MASK_NOCLOSEPROCESS;
       sexec_info.hwnd         = SK_GetGameWindow ();
       sexec_info.lpFile       = wszRegedit;
-      sexec_info.lpParameters = wszCommand;
+      sexec_info.lpParameters = command.c_str ();
       sexec_info.lpDirectory  = wszCurrentDir;
       sexec_info.lpVerb       = L"open";
       sexec_info.nShow        = SW_HIDE;
       sexec_info.hInstApp     = nullptr;
-
-    swprintf (wszCommand, L"import \"%ws\"", wszRegFilePath);
 
     if (admin && (! SK_IsAdmin ()))
     {

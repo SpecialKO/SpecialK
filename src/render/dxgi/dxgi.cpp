@@ -441,7 +441,8 @@ static volatile ULONG __osd_frames_drawn = 0;
 
 DXGI_FORMAT
 SK_DXGI_PickHDRFormat ( DXGI_FORMAT fmt_orig, BOOL bWindowed,
-                                              BOOL bFlipModel ) noexcept
+                                              BOOL bFlipModel,
+                                              BOOL bInteropLayer ) noexcept
 {
   SK_RenderBackend& rb =
     SK_GetCurrentRenderBackend ();
@@ -454,23 +455,16 @@ SK_DXGI_PickHDRFormat ( DXGI_FORMAT fmt_orig, BOOL bWindowed,
 
   // Hack to prevent NV's Vulkan/DXGI Interop SwapChain from destroying itself
   //   if HDR is not enabled.
-  if (sk::NVAPI::nv_hardware && config.apis.NvAPI.vulkan_bridge == 1 && GetModuleHandle (L"vulkan-1.dll"))
+  if (bInteropLayer)
   {
-    // In case we are on a system with both AMD and NV GPUs, check
-    //   for AMD's Vulkan layer as an indication to bail-out
-    const bool bIsAMD =
-      SK_IsModuleLoaded (
-        SK_RunLHIfBitness (64, L"amdvlk64.dll",
-                               L"amdvlk32.dll"));
-
-    // Native scRGB, or 10-bpc SDR/HDR do not need this...
-    if (fmt_orig != DXGI_FORMAT_R16G16B16A16_FLOAT &&
-        fmt_orig != DXGI_FORMAT_R10G10B10A2_UNORM)
+    if (sk::NVAPI::nv_hardware && config.apis.NvAPI.vulkan_bridge == SK_Enabled && GetModuleHandle (L"vulkan-1.dll"))
     {
-      if (! bIsAMD)
+      // Native scRGB, or 10-bpc SDR/HDR do not need this...
+      if (fmt_orig != DXGI_FORMAT_R16G16B16A16_FLOAT &&
+          fmt_orig != DXGI_FORMAT_R10G10B10A2_UNORM)
       {
-        TenBitSwap                       = true;
-        config.render.output.force_10bpc = true;
+        TenBitSwap                         = true;
+        config.render.output.interop_10bpc = true;
       }
     }
   }
@@ -568,6 +562,16 @@ DWORD dwRenderThread = 0x0000;
 
 static volatile LONG __dxgi_ready = FALSE;
 
+// Streamline's plug-ins (or NVIDIA's present library) are loaded: waits for Special K's DXGI
+//   hooks are kept short
+bool
+SK_DXGI_IsStreamlinePresent (void)
+{
+  return
+    SK_IsModuleLoaded (L"sl.common.dll") || SK_RunLHIfBitness (64, SK_IsModuleLoaded (L"NvPresent64.dll"),
+                                                                   SK_IsModuleLoaded (L"NvPresent.dll"));
+}
+
 bool WaitForInitDXGI (DWORD dwTimeout)
 {
   extern thread_local bool
@@ -576,8 +580,7 @@ bool WaitForInitDXGI (DWORD dwTimeout)
     return true;
 
   // Waiting while Streamline has plugins loaded would deadlock us in local injection
-  if (SK_IsModuleLoaded (L"sl.common.dll") || SK_RunLHIfBitness (64, SK_IsModuleLoaded (L"NvPresent64.dll"),
-                                                                     SK_IsModuleLoaded (L"NvPresent.dll")))
+  if (SK_DXGI_IsStreamlinePresent ())
   {
     SK_Thread_SpinUntilFlaggedEx (&__dxgi_ready, 250UL);
   }
@@ -595,8 +598,10 @@ bool WaitForInitDXGI (DWORD dwTimeout)
 
 DWORD __stdcall HookDXGI (LPVOID user);
 
+// Bump the required D3D header versions up to avoid this hack
 #define D3D_FEATURE_LEVEL_12_0 (D3D_FEATURE_LEVEL)0xc000
 #define D3D_FEATURE_LEVEL_12_1 (D3D_FEATURE_LEVEL)0xc100
+#define D3D_FEATURE_LEVEL_12_2 (D3D_FEATURE_LEVEL)0xc200
 
 const char*
 SK_DXGI_DescribeScalingMode (DXGI_MODE_SCALING mode) noexcept
@@ -739,6 +744,9 @@ SK_DXGI_FeatureLevelsToStr (       int    FeatureLevels,
       break;
     case D3D_FEATURE_LEVEL_12_1:
       out += " 12_1";
+      break;
+    case D3D_FEATURE_LEVEL_12_2:
+      out += " 12_2";
       break;
     default:
       out +=
@@ -4595,7 +4603,7 @@ SK_DXGI_ResizeTarget ( IDXGISwapChain *This,
       new_new_params.Height  =  std::max ( max_y , min_y );
 
       pNewNewTargetParameters->Format =
-        SK_DXGI_PickHDRFormat (pNewNewTargetParameters->Format, FALSE, TRUE);
+        SK_DXGI_PickHDRFormat (pNewNewTargetParameters->Format, FALSE, TRUE, FALSE);
     }
 
     ret =
@@ -4878,11 +4886,23 @@ DXGISwap3_ResizeBuffers1_Override (IDXGISwapChain3* This,
   if (BufferCount != 0 && ppPresentQueue == nullptr)
     return DXGI_ERROR_INVALID_CALL;
 
+  // Do not allow DXGI_FORMAT_UNKNOWN
+  if (NewFormat == DXGI_FORMAT_UNKNOWN)
+  {
+    DXGI_SWAP_CHAIN_DESC swapDesc = { };
+    This->GetDesc      (&swapDesc);
+    SK_LOGi0 (
+      L"Replacing DXGI_FORMAT_UNKNOWN with %hs",
+        SK_DXGI_FormatToStr (swapDesc.BufferDesc.Format).data ()
+    );
+    NewFormat = swapDesc.BufferDesc.Format;
+  }
+
   SwapChainFlags =
     SK_DXGI_FixUpLatencyWaitFlag (This, SwapChainFlags);
   NewFormat      =
     SK_DXGI_PickHDRFormat ( NewFormat, swap_desc.Windowed,
-        SK_DXGI_IsFlipModelSwapEffect (swap_desc.SwapEffect) );
+        SK_DXGI_IsFlipModelSwapEffect (swap_desc.SwapEffect), FALSE );
 
 
   //
@@ -5091,6 +5111,18 @@ DXGISwap_ResizeBuffers_Override (IDXGISwapChain* This,
                      Width, Height,
   SK_DXGI_FormatToStr (NewFormat).data (),
                          SwapChainFlags );
+
+  // Do not allow DXGI_FORMAT_UNKNOWN
+  if (NewFormat == DXGI_FORMAT_UNKNOWN)
+  {
+    DXGI_SWAP_CHAIN_DESC swapDesc = { };
+    This->GetDesc      (&swapDesc);
+    SK_LOGi0 (
+      L"Replacing DXGI_FORMAT_UNKNOWN with %hs",
+        SK_DXGI_FormatToStr (swapDesc.BufferDesc.Format).data ()
+    );
+    NewFormat = swapDesc.BufferDesc.Format;
+  }
 
   return
     SK_DXGI_SwapChain_ResizeBuffers_Impl (
@@ -5669,7 +5701,7 @@ SK_DXGI_CreateSwapChain_PreInit (
         }
       }
 
-      if (config.render.output.force_10bpc && (! __SK_HDR_16BitSwap) && SK_CanModifySwapchain ())
+      if ((config.render.output.force_10bpc || config.render.output.interop_10bpc) && (! __SK_HDR_16BitSwap) && SK_CanModifySwapchain ())
       {
         if ( DirectX::MakeTypeless (pDesc->BufferDesc.Format) ==
              DirectX::MakeTypeless (DXGI_FORMAT_R8G8B8A8_UNORM) || 
@@ -5888,7 +5920,7 @@ SK_DXGI_CreateSwapChain_PreInit (
       }
 
       pDesc->BufferDesc.Format =
-        SK_DXGI_PickHDRFormat (pDesc->BufferDesc.Format, FALSE, TRUE);
+        SK_DXGI_PickHDRFormat (pDesc->BufferDesc.Format, FALSE, TRUE, !bIsD3D12);
 
       if (pDesc->SampleDesc.Count != 1)
       {
@@ -7386,15 +7418,8 @@ SK_AMD_CheckForVkInterop (LPCVOID lpReturnAddr)
   return FALSE;
 }
 
-void
-SK_NV_DisableVulkanOn12Interop (void)
-{
-  SK_RunOnce (
-    SK_LOGi0 (L"Disabling D3D12/Vulkan Interop in favor of D3D11/Vulkan Interop.")
-  );
-
-  config.compatibility.disable_dx12_vk_interop = true;
-}
+bool
+SK_NV_DisableVulkanOn12InteropIfNeeded (void);
 
 HRESULT
 STDMETHODCALLTYPE
@@ -7529,12 +7554,13 @@ _In_opt_       IDXGIOutput                     *pRestrictToOutput,
           //   interop, so add an extra test for the presence of NVIDIA's OpenGL/Vulkan driver first.
           if (nvoglv_caller || (vulkan1_caller && hModNVOGLV != 0))
           {
-            SK_LOGi0 (
-              L"Suspected NVIDIA Vulkan/D3D12 interop detected, disabling D3D12/Vulkan "
-              L"interop for the rest of the session."
-            );
-
-            SK_NV_DisableVulkanOn12Interop ();
+            if (SK_NV_DisableVulkanOn12InteropIfNeeded ())
+            {
+              SK_LOGi0 (
+                L"Suspected NVIDIA Vulkan/D3D12 interop detected, disabling D3D12/Vulkan "
+                L"interop for the rest of the session."
+              );
+            }
           }
         }
       }
@@ -7825,8 +7851,8 @@ _In_opt_       IDXGIOutput                     *pRestrictToOutput,
 
           // Shortly after this, NV's driver will check colorspace support,
           //   we will fake non-support, and it will respond by creating
-          //     a D3D11 SwapChain...
-          SK_NV_DisableVulkanOn12Interop ();
+          //     a D3D11 SwapChain (if needed)...
+          SK_NV_DisableVulkanOn12InteropIfNeeded ();
         }
       }
     }
@@ -8593,6 +8619,31 @@ DXGIGetDebugInterface1 ( UINT     Flags,
          E_NOTIMPL;
 }
 
+// Special K itself, or d3d11.dll (its D3D11CreateDevice makes a factory): CreateDXGIFactory2 does
+//   not log these calls, and does not make them wait for Special K's DXGI hooks
+static bool
+SK_DXGI_IsInternalCaller (LPCVOID pReturn)
+{
+  return
+    ( SK_GetCallingDLL (pReturn) == SK_GetDLL () ||
+      StrStrIW (SK_GetCallerName (pReturn).c_str (), L"d3d11.dll") );
+}
+
+// A game's CreateDXGIFactory / CreateDXGIFactory1 call goes on to CreateDXGIFactory2 from inside
+//   Special K, where it looks like Special K's own call and skipped the wait for Special K's DXGI
+//     hooks that a direct CreateDXGIFactory2 call gets.  A game that made its factory that way could
+//       make its device and swap chain before those hooks were in (NieR:Automata then failed with
+//         "Graphic::Startup() FAILED", 2026-12-21).  Set just before such a call made during
+//           start-up (no frame drawn yet) is passed on; CreateDXGIFactory2 takes it at entry
+static thread_local bool SK_DXGI_ForwardedAppCall = false;
+
+static bool
+SK_DXGI_IsAppCallDuringStartUp (LPCVOID pReturn)
+{
+  return
+    SK_GetFramesDrawn () == 0 && (! SK_DXGI_IsInternalCaller (pReturn));
+}
+
 HRESULT
 WINAPI CreateDXGIFactory (REFIID   riid,
                     _Out_ void   **ppFactory)
@@ -8620,6 +8671,9 @@ WINAPI CreateDXGIFactory (REFIID   riid,
   if (SK_COMPAT_IgnoreNvCameraCall ())
     return E_NOTIMPL;
 
+  SK_DXGI_ForwardedAppCall =
+    SK_DXGI_IsAppCallDuringStartUp (_ReturnAddress ());
+
   // Forward this through CreateDXGIFactory2 to initialize DXGI Debug
   if (config.render.dxgi.debug_layer)
     return CreateDXGIFactory2 (0x1, riid, ppFactory);
@@ -8638,6 +8692,15 @@ WINAPI CreateDXGIFactory1 (REFIID   riid,
 {
   // Need to know which GPU vendors APIs are supported before allowing this to proceed.
   WaitForGPUInit ();
+
+  // Skip prompting to enable VulkanBridge if we see vulkan-1 creating a DXGI factory
+  extern bool
+        SK_VK_ImplicitNvInteropDXGI;
+  if (! SK_VK_ImplicitNvInteropDXGI && riid == IID_IDXGIFactory1 && sk::NVAPI::nv_hardware)
+  {
+    SK_VK_ImplicitNvInteropDXGI =
+      SK_IsModuleInCallstack (SK_GetModuleHandle (L"vulkan-1.dll"));
+  }
 
   std::wstring iname = SK_UTF8ToWideChar (SK_GetDXGIFactoryInterfaceEx  (riid));
   int          iver  = SK_GetDXGIFactoryInterfaceVer (riid);
@@ -8667,6 +8730,9 @@ WINAPI CreateDXGIFactory1 (REFIID   riid,
 
   HRESULT hr = E_UNEXPECTED;
 
+  SK_DXGI_ForwardedAppCall =
+    SK_DXGI_IsAppCallDuringStartUp (_ReturnAddress ());
+
   // Forward this through CreateDXGIFactory2 to initialize DXGI Debug
   if (config.render.dxgi.debug_layer)
     hr = CreateDXGIFactory2 (0x1, riid, ppFactory);
@@ -8683,7 +8749,7 @@ WINAPI CreateDXGIFactory1 (REFIID   riid,
     {
       if (nvoglv_caller || vulkan1_caller)
       {
-        SK_NV_DisableVulkanOn12Interop ();
+        SK_NV_DisableVulkanOn12InteropIfNeeded ();
         
         UINT                                   uiFlagAsInterop = SK_DXGI_VK_INTEROP_TYPE_NV;
           ((IDXGIFactory *)(*ppFactory))->SetPrivateData (
@@ -8862,6 +8928,10 @@ WINAPI CreateDXGIFactory2 (UINT     Flags,
                            REFIID   riid_,
                      _Out_ void   **ppFactory)
 {
+  // Taken first, so that Special K's own calls made from here never see it
+  const bool forwarded_app_call =
+    std::exchange (SK_DXGI_ForwardedAppCall, false);
+
   // Need to know which GPU vendors APIs are supported before allowing this to proceed.
   WaitForGPUInit ();
 
@@ -8869,8 +8939,7 @@ WINAPI CreateDXGIFactory2 (UINT     Flags,
     return E_INVALIDARG;
 
   const bool silence =
-    ( SK_GetCallingDLL () == SK_GetDLL () ||
-      StrStrIW (SK_GetCallerName ().c_str (), L"d3d11.dll") );
+    SK_DXGI_IsInternalCaller (_ReturnAddress ());
 
   IID riid = riid_;
 
@@ -8939,6 +9008,30 @@ WINAPI CreateDXGIFactory2 (UINT     Flags,
   {
     SK_RunOnce (SK_BootDXGI ());
             WaitForInitDXGI ();
+  }
+
+  // The imports are set at the start of the DXGI start-up: while another thread runs it, wait
+  //   until it has hooked D3D11CreateDevice (a game's next call)
+  else if (! initializing_dxgi)
+  {
+    extern void SK_DXGI_WaitForBoot (DWORD dwTimeoutMs);
+                SK_DXGI_WaitForBoot (SK_DXGI_IsStreamlinePresent () ? 250UL : 2000UL);
+
+    // A game's CreateDXGIFactory / CreateDXGIFactory1 call waits for all of Special K's DXGI hooks,
+    //   as a direct call does below.  The "DXGI Hook Crawler" thread installs them after the
+    //     start-up: factory and swap chain hooks, and for D3D12 the device and command queue hooks
+    if (silence && forwarded_app_call && (! ReadAcquire (&__dxgi_ready)))
+    {
+      const DWORD dwStart =
+        SK_timeGetTime ();
+
+      const bool ready =
+        WaitForInitDXGI ();
+
+      SK_LOGi0 ( L"A game's factory call waited %lu ms for Special K's DXGI hooks%ws (tid=%x)",
+                   SK_timeGetTime () - dwStart, ready ? L"" : L", which are still not in",
+                     GetCurrentThreadId () );
+    }
   }
 
   if (! silence)
@@ -9703,7 +9796,7 @@ IDXGISwapChain3_CheckColorSpaceSupport_Override (
   bool vulkan1_caller = SK_IsModuleInCallstack (SK_GetModuleHandleW (L"vulkan-1"));
 
   // NVIDIA will fallback to a D3D11 SwapChain for interop if we tell it that a colorspace is unsupported.
-  if (config.compatibility.disable_dx12_vk_interop || nvoglv_caller || vulkan1_caller)
+  if (config.compatibility.disable_dx12_vk_interop || (config.nvidia.bugs.need_dx11_vk_interop && (nvoglv_caller || vulkan1_caller)))
   {   config.compatibility.disable_dx12_vk_interop = true; // Set this so it will trigger even if called by something wrapping the SwapChain
     SK_ComPtr <ID3D11Device> pDevice11;
     if (FAILED (This->GetDevice (IID_ID3D11Device, (void **)&pDevice11.p)))
@@ -10473,6 +10566,65 @@ SK_DXGI_HookFactory (IDXGIFactory* pProxyFactory)
 
     //int iver = SK_GetDXGIFactoryInterfaceVer (pFactory);
 
+    //
+    // If slInit (...) runs before SK is injected, Streamline has already replaced
+    //   the SwapChain creation functions in DXGI's VFTable with its own.
+    //
+    //  * Hooking Streamline's functions would put SK between the game and Streamline,
+    //      and the game would get a SwapChain that has no Streamline proxy.
+    //
+    //  Hook the original DXGI functions instead, so that Streamline calls SK; this is
+    //    the same order as local injection.
+    //
+    void*   vftable_copy [17] = { };
+    void**  pCopiedVFTable    = vftable_copy;
+    void*** pHookFactory      = *reinterpret_cast <void ****> (&pFactory.p);
+
+    if (bHasStreamline)
+    {
+      SK_ComQIPtr <IDXGIFactory2> pFactory2 (pFactory);
+
+      // Indices 15 and 16 only exist in IDXGIFactory2+
+      if (pFactory2.p != nullptr)
+      {
+        void** pVFTable = *pHookFactory;
+        bool   bPatched = false;
+
+        std::copy_n (pVFTable, std::size (vftable_copy), vftable_copy);
+
+        const HMODULE hModInterposer =
+          SK_GetModuleHandleW (L"sl.interposer.dll");
+
+        for (const DWORD idx : { 10UL, 15UL, 16UL })
+        {
+          if ( hModInterposer == nullptr ||
+               hModInterposer != SK_GetModuleFromAddr (pVFTable [idx]) )
+            continue;
+
+          void* pOriginal =
+            SK_GetOriginalVFTableEntry (pVFTable, idx);
+
+          if (pOriginal != nullptr)
+          {
+            SK_LOGi0 ( L"Streamline has replaced IDXGIFactory VFTable entry %lu, hooking original: %ws",
+                         idx, SK_MakePrettyAddress (pOriginal).c_str () );
+
+            vftable_copy [idx] = pOriginal;
+            bPatched           = true;
+          }
+
+          else
+          {
+            SK_LOGi0 ( L"Streamline has replaced IDXGIFactory VFTable entry %lu, and the "
+                       L"original function could not be found!", idx );
+          }
+        }
+
+        if (bPatched)
+          pHookFactory = &pCopiedVFTable;
+      }
+    }
+
     //  0 QueryInterface
     //  1 AddRef
     //  2 Release
@@ -10487,7 +10639,7 @@ SK_DXGI_HookFactory (IDXGIFactory* pProxyFactory)
     // 11 CreateSoftwareAdapter
     if (! LocalHook_IDXGIFactory_CreateSwapChain.active)
     {
-      DXGI_VIRTUAL_HOOK ( &pFactory,     10,
+      DXGI_VIRTUAL_HOOK ( &pHookFactory, 10,
                           "IDXGIFactory::CreateSwapChain",
                            DXGIFactory_CreateSwapChain_Override,
                                        CreateSwapChain_Original,
@@ -10495,7 +10647,7 @@ SK_DXGI_HookFactory (IDXGIFactory* pProxyFactory)
 
       SK_Hook_TargetFromVFTable (
         LocalHook_IDXGIFactory_CreateSwapChain,
-          (void **)&pFactory, 10 );
+          (void **)&pHookFactory, 10 );
     }
 
     if (! config.compatibility.using_wine)
@@ -10556,7 +10708,7 @@ SK_DXGI_HookFactory (IDXGIFactory* pProxyFactory)
       {
         if (! LocalHook_IDXGIFactory2_CreateSwapChainForHwnd.active)
         {
-          DXGI_VIRTUAL_HOOK ( /*&pFactory2.p*/&pFactory, 15,
+          DXGI_VIRTUAL_HOOK ( /*&pFactory2.p*/&pHookFactory, 15,
                               "IDXGIFactory2::CreateSwapChainForHwnd",
                                DXGIFactory2_CreateSwapChainForHwnd_Override,
                                             CreateSwapChainForHwnd_Original,
@@ -10564,19 +10716,19 @@ SK_DXGI_HookFactory (IDXGIFactory* pProxyFactory)
 
           SK_Hook_TargetFromVFTable (
             LocalHook_IDXGIFactory2_CreateSwapChainForHwnd,
-              (void **)/*&pFactory2.p*/&pFactory, 15 );
+              (void **)/*&pFactory2.p*/&pHookFactory, 15 );
         }
 
         if (! LocalHook_IDXGIFactory2_CreateSwapChainForCoreWindow.active)
         {
-          DXGI_VIRTUAL_HOOK ( /*&pFactory2.p*/&pFactory, 16,
+          DXGI_VIRTUAL_HOOK ( /*&pFactory2.p*/&pHookFactory, 16,
                               "IDXGIFactory2::CreateSwapChainForCoreWindow",
                                DXGIFactory2_CreateSwapChainForCoreWindow_Override,
                                             CreateSwapChainForCoreWindow_Original,
                                             CreateSwapChainForCoreWindow_pfn );
           SK_Hook_TargetFromVFTable (
             LocalHook_IDXGIFactory2_CreateSwapChainForCoreWindow,
-              (void **)/*&pFactory2.p*/&pFactory, 16 );
+              (void **)/*&pFactory2.p*/&pHookFactory, 16 );
         }
 
     ////if (! LocalHook_IDXGIFactory2_CreateSwapChainForComposition.active)
@@ -10672,12 +10824,22 @@ HookDXGI (LPVOID user)
 
   SetCurrentThreadDescription (L"[SK] DXGI Hook Crawler");
 
-  // "Normal" games don't change render APIs mid-game; Talos does, but it's
-  //   not normal :)
+
+
+  // Logic may not work as intended; if DXGI Quick Hook is enabled, frames may
+  //   have been drawn before we start applying these deferred hooks.
   if (SK_GetFramesDrawn ())
   {
+#if 0
     SK_Thread_CloseSelf ();
     return 0;
+#else
+    // Allow initialization to proceed, just log it and deal with it later.
+    SK_LOGi0 (
+      L"HookDXGI: Present hook invoked before hook crawler thread started,"
+      L" is QuickHook causing problems...?"
+    );
+#endif
   }
 
 
@@ -11176,6 +11338,38 @@ struct budget_thread_params_t
 };
 
 SK_LazyGlobal <budget_thread_params_t> budget_thread;
+
+// Special K itself loads dxgi.dll (and, through it, DXCore.dll) early on in
+//   every game: VRAM budget tracking, display / HDR enumeration and so on.
+//   Their presence therefore only says something about the game's render API
+//   if they were loaded before Special K attached, or were loaded later by a
+//   module other than Special K and DXGI's own components.
+//
+//   Evaluated during CRT initialization of Special K's DLL, before any of its
+//     own code runs. DXCore.dll is not considered: on current Windows the D3D9
+//       runtime loads it too.
+static volatile LONG SK_DXGI_AppLoadedDXGI =
+  ( GetModuleHandleW (L"dxgi.dll")   != nullptr ||
+    GetModuleHandleW (L"d3d11.dll")  != nullptr ||
+    GetModuleHandleW (L"d3d12.dll")  != nullptr ) ? TRUE : FALSE;
+
+bool
+SK_DXGI_IsLoadedByApplication (void) noexcept
+{
+  if (ReadAcquire (&SK_DXGI_AppLoadedDXGI) == FALSE)
+    return false;
+
+  return
+    SK_GetModuleHandleW (L"dxgi.dll")   != nullptr ||
+    SK_GetModuleHandleW (L"DXCore.dll") != nullptr;
+}
+
+void
+SK_DXGI_NoteApplicationLoad (void) noexcept
+{
+  if (InterlockedExchange (&SK_DXGI_AppLoadedDXGI, TRUE) == FALSE)
+    SK_LOGi0 (L"DXGI was loaded by the application; treating it as a render API candidate.");
+}
 
 void
 SK_DXGI_SignalBudgetThread (void) noexcept

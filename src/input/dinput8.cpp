@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -22,6 +20,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/render/dxgi/dxgi_util.h>
 
 #ifdef  __SK_SUBSYSTEM__
 #undef  __SK_SUBSYSTEM__
@@ -42,14 +41,14 @@ using finish_pfn = void (WINAPI *)(void);
 
 
 #define DINPUT8_CALL(_Ret, _Call) {                                      \
-  dll_log->LogEx (true, L"[   Input  ]  Calling original function: ");   \
+/*dll_log->LogEx (true, L"[   Input  ]  Calling original function: ");*/ \
   (_Ret) = (_Call);                                                      \
-  _com_error err ((_Ret));                                               \
+/*_com_error err ((_Ret));                                               \
   if ((_Ret) != S_OK)                                                    \
     dll_log->LogEx (false, L"(ret=0x%04x - %s)\n", err.WCode        (),  \
                                                    err.ErrorMessage ()); \
   else                                                                   \
-    dll_log->LogEx (false, L"(ret=S_OK)\n");                             \
+    dll_log->LogEx (false, L"(ret=S_OK)\n");                          */ \
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -375,8 +374,9 @@ UNREFERENCED_PARAMETER (user);
     if (d3d12 || SK_GetModuleHandle (L"d3d12.dll"))
       SK_BootDXGI ();
 
-    // Alternate form (or D3D10, but we don't care about that right now)
-    else if (dxgi || SK_GetModuleHandle (L"dxgi.dll"))
+    // Alternate form (or D3D10, but we don't care about that right now);
+    //   dxgi.dll may only be loaded for Special K's own use of DXGI
+    else if (dxgi || (SK_GetModuleHandle (L"dxgi.dll") && SK_DXGI_IsLoadedByApplication ()))
       SK_BootDXGI ();
 
 
@@ -576,59 +576,63 @@ CoCreateInstanceEx_DI8 (
          ) && config.input.gamepad.hook_dinput8
        )
     {
-      if (SUCCEEDED (pResults->hr) && pResults->pItf != nullptr && pResults->pIID != nullptr)
+      // More than one interface to the same object may be requested
+      for (DWORD i = 0; i < dwCount; ++i)
       {
-        if (*pResults->pIID == IID_IDirectInput8A)
+        if (SUCCEEDED (pResults [i].hr) && pResults [i].pItf != nullptr && pResults [i].pIID != nullptr)
         {
-          if (! IDirectInput8A_CreateDevice_Original)
+          if (*pResults [i].pIID == IID_IDirectInput8A)
           {
-            void** vftable = *(void***)*&pResults->pItf;
+            if (! IDirectInput8A_CreateDevice_Original)
+            {
+              void** vftable = *(void***)pResults [i].pItf;
 
-            if ( MH_OK ==
-              SK_CreateFuncHook (       L"IDirectInput8A::CreateDevice",
-                                         vftable [3],
-                                         IDirectInput8A_CreateDevice_Detour,
-                static_cast_p2p <void> (&IDirectInput8A_CreateDevice_Original) ) )
-                  fns_to_hook.push_back (vftable [3]);
+              if ( MH_OK ==
+                SK_CreateFuncHook (       L"IDirectInput8A::CreateDevice",
+                                           vftable [3],
+                                           IDirectInput8A_CreateDevice_Detour,
+                  static_cast_p2p <void> (&IDirectInput8A_CreateDevice_Original) ) )
+                    fns_to_hook.push_back (vftable [3]);
+            }
+
+            if (! IDirectInput8A_EnumDevices_Original)
+            {
+              void** vftable = *(void***)pResults [i].pItf;
+
+              if ( MH_OK ==
+                SK_CreateFuncHook (       L"IDirectInput8A::EnumDevices",
+                                           vftable [4],
+                                           IDirectInput8A_EnumDevices_Detour,
+                  static_cast_p2p <void> (&IDirectInput8A_EnumDevices_Original) ) )
+                    fns_to_hook.push_back (vftable[4]);
+            }
           }
 
-          if (! IDirectInput8A_EnumDevices_Original)
+          else if (*pResults [i].pIID == IID_IDirectInput8W)
           {
-            void** vftable = *(void***)*&pResults->pItf;
+            if (! IDirectInput8W_CreateDevice_Original)
+            {
+              void** vftable = *(void***)pResults [i].pItf;
 
-            if ( MH_OK ==
-              SK_CreateFuncHook (       L"IDirectInput8A::EnumDevices",
-                                         vftable [4],
-                                         IDirectInput8A_EnumDevices_Detour,
-                static_cast_p2p <void> (&IDirectInput8A_EnumDevices_Original) ) )
-                  fns_to_hook.push_back (vftable[4]);
-          }
-        }
+              if ( MH_OK ==
+                SK_CreateFuncHook (       L"IDirectInput8W::CreateDevice",
+                                           vftable [3],
+                                           IDirectInput8W_CreateDevice_Detour,
+                  static_cast_p2p <void> (&IDirectInput8W_CreateDevice_Original) ) )
+                    fns_to_hook.push_back (vftable [3]);
+            }
 
-        else if (*pResults->pIID == IID_IDirectInput8W)
-        {
-          if (! IDirectInput8W_CreateDevice_Original)
-          {
-            void** vftable = *(void***)*&pResults->pItf;
+            if (! IDirectInput8W_EnumDevices_Original)
+            {
+              void** vftable = *(void***)pResults [i].pItf;
 
-            if ( MH_OK ==
-              SK_CreateFuncHook (       L"IDirectInput8W::CreateDevice",
-                                         vftable [3],
-                                         IDirectInput8W_CreateDevice_Detour,
-                static_cast_p2p <void> (&IDirectInput8W_CreateDevice_Original) ) )
-                  fns_to_hook.push_back (vftable [3]);
-          }
-
-          if (! IDirectInput8W_EnumDevices_Original)
-          {
-            void** vftable = *(void***)*&pResults->pItf;
-
-            if ( MH_OK ==
-              SK_CreateFuncHook (       L"IDirectInput8W::EnumDevices",
-                                         vftable [4],
-                                         IDirectInput8W_EnumDevices_Detour,
-                static_cast_p2p <void> (&IDirectInput8W_EnumDevices_Original) ) )
-                  fns_to_hook.push_back (vftable [4]);
+              if ( MH_OK ==
+                SK_CreateFuncHook (       L"IDirectInput8W::EnumDevices",
+                                           vftable [4],
+                                           IDirectInput8W_EnumDevices_Detour,
+                  static_cast_p2p <void> (&IDirectInput8W_EnumDevices_Original) ) )
+                    fns_to_hook.push_back (vftable [4]);
+            }
           }
         }
       }
@@ -1644,12 +1648,38 @@ IDirectInputDevice8A_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE8A This,
 
 
 
-static SK_LazyGlobal <
-  concurrency::concurrent_unordered_map <uint32_t, LPDIRECTINPUTDEVICE8W>
-> devices8_w;
-static SK_LazyGlobal <
-  concurrency::concurrent_unordered_map <uint32_t, LPDIRECTINPUTDEVICE8A>
-> devices8_a;
+// Every CreateDevice call must hand the game a new device, as DirectInput does.
+//
+//   SK used to cache devices by GUID and return the cached one when the same
+//   GUID was asked for again, even from another IDirectInput8 instance. Games
+//   that set up input twice (e.g. Yomawari: Night Alone) then got back a device
+//   that already had a data format set and was acquired, so SetDataFormat
+//   failed with DIERR_ACQUIRED.
+//
+//   SK holds one reference on the system mouse and keyboard it tracks, because
+//   it calls SetCooperativeLevel on them later. When the game creates a new
+//   one, SK releases the device it tracked before. If the game still uses that
+//   device, its own references keep it alive; if not, it is destroyed (and so
+//   unacquired) as it would have been without SK.
+static void
+SK_DI8_TrackSystemDevice (REFGUID rguid, IUnknown* pDev)
+{
+  LPDIRECTINPUTDEVICE8W* ppTracked =
+    (rguid == GUID_SysMouse)    ? &_dim8->pDev :
+    (rguid == GUID_SysKeyboard) ? &_dik8->pDev : nullptr;
+
+  if (ppTracked == nullptr)
+    return;
+
+  pDev->AddRef ();
+
+  auto pOld = static_cast <IUnknown *> (
+    InterlockedExchangePointer ((PVOID *)ppTracked, pDev)
+  );
+
+  if (pOld != nullptr) // Also balances the AddRef if pDev was already tracked
+    pOld->Release ();
+}
 
 HRESULT
 WINAPI
@@ -1673,23 +1703,10 @@ IDirectInput8W_CreateDevice_Detour ( IDirectInput8W        *This,
 
   hookable = true;
 
-  uint32_t guid_crc32c = crc32c (0, &rguid, sizeof (REFGUID));
-
   const wchar_t* wszDevice = (rguid == GUID_SysKeyboard)   ? L"Default System Keyboard" :
                                 (rguid == GUID_SysMouse)   ? L"Default System Mouse"    :
                                   (rguid == GUID_Joystick) ? L"Gamepad / Joystick"      :
                                                              L"Other Device";
-
-  static auto& _devices_w =
-               devices8_w.get ();
-
-  if (hookable && _devices_w.count (guid_crc32c) && lplpDirectInputDevice != nullptr)
-  {
-    *lplpDirectInputDevice = _devices_w [guid_crc32c];
-                             _devices_w [guid_crc32c]->AddRef ();
-    return S_OK;
-  }
-
 
   if (config.system.log_level > 1)
   {
@@ -1761,15 +1778,7 @@ IDirectInput8W_CreateDevice_Detour ( IDirectInput8W        *This,
               fns_to_hook.push_back (vftable [25]);
       }
 
-      if (rguid == GUID_SysMouse)
-      {
-        _dim8->pDev = *lplpDirectInputDevice;
-      }
-      else if (rguid == GUID_SysKeyboard)
-        _dik8->pDev = *lplpDirectInputDevice;
-
-      devices8_w [guid_crc32c] = *lplpDirectInputDevice;
-      devices8_w [guid_crc32c]->AddRef ();
+      SK_DI8_TrackSystemDevice (rguid, *lplpDirectInputDevice);
     }
   }
 
@@ -1820,22 +1829,10 @@ IDirectInput8A_CreateDevice_Detour ( IDirectInput8A        *This,
 
   hookable = true;
 
-  uint32_t guid_crc32c = crc32c (0, &rguid, sizeof (REFGUID));
-
   const wchar_t* wszDevice = (rguid == GUID_SysKeyboard)   ? L"Default System Keyboard" :
                                 (rguid == GUID_SysMouse)   ? L"Default System Mouse"    :
                                   (rguid == GUID_Joystick) ? L"Gamepad / Joystick"      :
                                                              L"Other Device";
-
-  static auto& _devices_a =
-               devices8_a.get ();
-
-  if (hookable && _devices_a.count (guid_crc32c) && lplpDirectInputDevice != nullptr)
-  {
-    *lplpDirectInputDevice = _devices_a [guid_crc32c];
-                             _devices_a [guid_crc32c]->AddRef ();
-    return S_OK;
-  }
 
   if (config.system.log_level > 1)
   {
@@ -1907,15 +1904,7 @@ IDirectInput8A_CreateDevice_Detour ( IDirectInput8A        *This,
               fns_to_hook.push_back (vftable [25]);
       }
 
-      if (rguid == GUID_SysMouse)
-      {
-        _dim8->pDev = *(LPDIRECTINPUTDEVICE8W *)lplpDirectInputDevice;
-      }
-      else if (rguid == GUID_SysKeyboard)
-        _dik8->pDev = *(LPDIRECTINPUTDEVICE8W *)lplpDirectInputDevice;
-
-      devices8_a [guid_crc32c] = *lplpDirectInputDevice;
-      devices8_a [guid_crc32c]->AddRef ();
+      SK_DI8_TrackSystemDevice (rguid, *lplpDirectInputDevice);
     }
   }
 

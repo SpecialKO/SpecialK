@@ -93,6 +93,26 @@ HRESULT
 WINAPI
 SK_DWM_EnableMMCSS (BOOL enable);
 
+// Binds the delay-loaded imports from dwmapi.dll; call this during startup, from a
+//   thread that does not hold the loader lock.
+void
+WINAPI
+SK_DWM_BindImports (void);
+
+// Hides a window by having DWM cloak it.
+//
+//  * Does NOT require the window to process its message loop; it works even if the
+//      window's thread is hung or has crashed, and may be called from any thread.
+//
+//  * Only works on windows that belong to the current process.
+//
+//  * The window is invisible, but not deactivated; it may keep keyboard focus and
+//      IsWindowVisible (...) still returns TRUE (check DWMWA_CLOAKED instead).
+//
+bool
+WINAPI
+SK_DWM_HideWindow (HWND hWnd);
+
 using CreateWindowExA_pfn    = HWND (WINAPI *)(
     _In_     DWORD     dwExStyle,
     _In_opt_ LPCSTR    lpClassName,
@@ -473,6 +493,11 @@ struct sk_window_s {
   RECT        cursor_clip { LONG_MIN, LONG_MIN,
                             LONG_MAX, LONG_MAX };
 
+  // The client area's origin (screen coordinates) when the game set cursor_clip; a clip
+  //   rect inside the window is moved along with the window (SK_Window_RebaseGameClipRect)
+  POINT       clip_origin { 0, 0 };
+  bool        clip_follows     = false;
+
   // Cursor position when window activation changed
   POINT       cursor_pos  { 0, 0 };
   HCURSOR     game_cursor      = (HCURSOR)-1;
@@ -494,6 +519,7 @@ struct sk_window_s {
   void    updateDims           (void);
   bool    isCursorHovering     (void) const;
   bool    wantBackgroundRender (void) const;
+  bool    isOwnedByCaller      (void) const;
 
   SetWindowLongPtr_pfn SetWindowLongPtr = SK_SetWindowLongPtrW;
   GetWindowLongPtr_pfn GetWindowLongPtr = SK_GetWindowLongPtrW;
@@ -946,6 +972,11 @@ void SK_Win32_DestroyBackgroundWindow (void);
 
 bool WINAPI SK_IsRectZero     (_In_ const    RECT *lpRect);
 bool WINAPI SK_IsRectInfinite (_In_ const tagRECT *lpRect);
+
+// Stores the clip rect the game wants, and moves it along when the window is moved
+//   (games often set it only once, e.g. when the mouse is locked)
+void        SK_Window_SetGameClipRect    (const RECT& rect);
+void        SK_Window_RebaseGameClipRect (void);
 
 void        SK_Win32_BringBackgroundWindowToTop (void);
 void        SK_Win32_CreateBackgroundWindow     (void);

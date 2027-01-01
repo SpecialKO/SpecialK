@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -22,6 +20,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/render/dxgi/dxgi_util.h>
 
 #ifdef  __SK_SUBSYSTEM__
 #undef  __SK_SUBSYSTEM__
@@ -42,15 +41,15 @@ using finish_pfn = void (WINAPI *)(void);
 #define SK_DI7_HIDE(type)  SK_DI7_Backend->markHidden (type);
 
 
-#define DINPUT7_CALL(_Ret, _Call) {                                     \
-  dll_log->LogEx (true, L"[   Input  ]  Calling original function: ");  \
-  (_Ret) = (_Call);                                                     \
-  _com_error err ((_Ret));                                              \
-  if ((_Ret) != S_OK)                                                   \
-    dll_log->LogEx (false, L"(ret=0x%04x - %s)\n", err.WCode (),        \
-                                                   err.ErrorMessage ());\
-  else                                                                  \
-    dll_log->LogEx (false, L"(ret=S_OK)\n");                            \
+#define DINPUT7_CALL(_Ret, _Call) {                                      \
+/*dll_log->LogEx (true, L"[   Input  ]  Calling original function: ");*/ \
+  (_Ret) = (_Call);                                                      \
+/*_com_error err ((_Ret));                                               \
+  if ((_Ret) != S_OK)                                                    \
+    dll_log->LogEx (false, L"(ret=0x%04x - %s)\n", err.WCode        (),  \
+                                                   err.ErrorMessage ()); \
+  else                                                                   \
+    dll_log->LogEx (false, L"(ret=S_OK)\n");                          */ \
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -68,6 +67,9 @@ DirectInputCreateW_pfn
 IDirectInput7W_CreateDevice_pfn
         IDirectInput7W_CreateDevice_Original              = nullptr;
 
+IDirectInput7W_CreateDeviceEx_pfn
+        IDirectInput7W_CreateDeviceEx_Original            = nullptr;
+
 IDirectInputDevice7W_GetDeviceState_pfn
         IDirectInputDevice7W_GetDeviceState_Original      = nullptr;
 
@@ -76,6 +78,9 @@ IDirectInputDevice7W_SetCooperativeLevel_pfn
 
 IDirectInput7A_CreateDevice_pfn
         IDirectInput7A_CreateDevice_Original              = nullptr;
+
+IDirectInput7A_CreateDeviceEx_pfn
+        IDirectInput7A_CreateDeviceEx_Original            = nullptr;
 
 IDirectInputDevice7A_GetDeviceState_pfn
         IDirectInputDevice7A_GetDeviceState_Original      = nullptr;
@@ -96,6 +101,80 @@ IDirectInput7W_CreateDevice_Detour ( IDirectInput7W        *This,
                                      REFGUID                rguid,
                                      LPDIRECTINPUTDEVICE7W *lplpDirectInputDevice,
                                      LPUNKNOWN              pUnkOuter );
+
+HRESULT
+WINAPI
+IDirectInput7A_CreateDeviceEx_Detour ( IDirectInput7A        *This,
+                                       REFGUID                rguid,
+                                       REFIID                 riid,
+                                       LPVOID                *ppvOut,
+                                       LPUNKNOWN              pUnkOuter );
+
+HRESULT
+WINAPI
+IDirectInput7W_CreateDeviceEx_Detour ( IDirectInput7W        *This,
+                                       REFGUID                rguid,
+                                       REFIID                 riid,
+                                       LPVOID                *ppvOut,
+                                       LPUNKNOWN              pUnkOuter );
+
+// Serializes creation of all DirectInput 7 hooks; the ANSI and Unicode device
+//   hooks are mutually exclusive, so they cannot use separate locks.
+//
+//  * Never hold this while calling into DirectInput / COM, those may re-enter
+//      one of our hooks.
+static std::mutex SK_DI7_HookMutex;
+
+// Enables hooks in a single batch, call this with SK_DI7_HookMutex held.
+static void
+SK_DI7_EnableHooks (const std::vector <void *>& fns_to_hook)
+{
+  if (fns_to_hook.empty ())
+    return;
+
+  extern bool SK_CanQueuedHooksBeApplied (void);
+
+  // SK_ApplyQueuedHooks (...) does nothing until SK finishes initializing, but
+  //   the game is about to use the interface we are hooking; do not defer.
+  if (! SK_CanQueuedHooksBeApplied ())
+  {
+    for (auto fn : fns_to_hook)
+    {
+      SK_EnableHook (fn);
+    }
+
+    return;
+  }
+
+  for (auto fn : fns_to_hook)
+  {
+    SK_QueueEnableHook (fn);
+  }
+
+  SK_ApplyQueuedHooks ();
+}
+
+// CreateDeviceEx only exists in IDirectInput7{A|W}, but a game may create an
+//   older interface and use QueryInterface to get that later on.
+//
+//  * Do not call this with SK_DI7_HookMutex held.
+static void*
+SK_DI7_GetCreateDeviceEx (void* pInterface, REFIID riid7)
+{
+  void* pfnCreateDeviceEx = nullptr;
+  void* pDInput7          = nullptr;
+
+  if (SUCCEEDED (static_cast <IUnknown *> (pInterface)->QueryInterface (riid7, &pDInput7))
+                                                                    && pDInput7 != nullptr)
+  {
+    pfnCreateDeviceEx =
+      (*static_cast <void ***> (pDInput7))[9];
+
+    static_cast <IUnknown *> (pDInput7)->Release ();
+  }
+
+  return pfnCreateDeviceEx;
+}
 
 volatile LONG __di7_ready = FALSE;
 
@@ -137,51 +216,77 @@ DirectInputCreateEx ( HINSTANCE hinst,
 
   if (DirectInputCreateEx_Import != nullptr)
   {
-    if (riidltf == IID_IDirectInput7A)
+    if ( SK_DI7_IsInterfaceA (riidltf) ||
+         SK_DI7_IsInterfaceW (riidltf) )
     {
-      if ( SUCCEEDED (
-             (hr = DirectInputCreateEx_Import ( hinst, dwVersion, riidltf,
-                                                ppvOut, punkOuter )
-             )
-           ) && ppvOut != nullptr
-         )
-      {
-        if (! IDirectInput7A_CreateDevice_Original)
-        {
-          void** vftable = *(void***)*ppvOut;
+      hr =
+        DirectInputCreateEx_Import ( hinst, dwVersion, riidltf,
+                                       ppvOut, punkOuter );
+    }
+  }
 
+  if (SUCCEEDED (hr) &&  ppvOut != nullptr &&
+                        *ppvOut != nullptr)
+  {
+    void* pfnCreateDeviceEx =
+      SK_DI7_GetCreateDeviceEx ( *ppvOut,
+        SK_DI7_IsInterfaceA (riidltf) ? IID_IDirectInput7A
+                                      : IID_IDirectInput7W );
+
+    std::scoped_lock <std::mutex>
+           hook_lock (SK_DI7_HookMutex);
+
+    std::vector <void *> fns_to_hook;
+
+    void** vftable = *(void***)*ppvOut;
+
+    if (SK_DI7_IsInterfaceA (riidltf))
+    {
+      if (! IDirectInput7A_CreateDevice_Original)
+      {
+        if ( MH_OK ==
           SK_CreateFuncHook (       L"IDirectInput7A::CreateDevice",
                                      vftable [3],
                                      IDirectInput7A_CreateDevice_Detour,
-            static_cast_p2p <void> (&IDirectInput7A_CreateDevice_Original) );
+            static_cast_p2p <void> (&IDirectInput7A_CreateDevice_Original) ) )
+              fns_to_hook.push_back (vftable [3]);
+      }
 
-          SK_EnableHook (vftable [3]);
-        }
+      if (pfnCreateDeviceEx != nullptr && (! IDirectInput7A_CreateDeviceEx_Original))
+      {
+        if ( MH_OK ==
+          SK_CreateFuncHook (       L"IDirectInput7A::CreateDeviceEx",
+                                     pfnCreateDeviceEx,
+                                     IDirectInput7A_CreateDeviceEx_Detour,
+            static_cast_p2p <void> (&IDirectInput7A_CreateDeviceEx_Original) ) )
+              fns_to_hook.push_back (pfnCreateDeviceEx);
       }
     }
 
-    else if (riidltf == IID_IDirectInput7W)
+    else if (SK_DI7_IsInterfaceW (riidltf))
     {
-      if ( SUCCEEDED (
-             (hr = DirectInputCreateEx_Import ( hinst, dwVersion, riidltf,
-                                                ppvOut, punkOuter )
-             )
-           ) && ppvOut != nullptr
-         )
+      if (! IDirectInput7W_CreateDevice_Original)
       {
-        if (! IDirectInput7W_CreateDevice_Original)
-        {
-          void** vftable = *(void***)*ppvOut;
-
+        if ( MH_OK ==
           SK_CreateFuncHook (       L"IDirectInput7W::CreateDevice",
                                      vftable [3],
                                      IDirectInput7W_CreateDevice_Detour,
-            static_cast_p2p <void> (&IDirectInput7W_CreateDevice_Original) );
+            static_cast_p2p <void> (&IDirectInput7W_CreateDevice_Original) ) )
+              fns_to_hook.push_back (vftable [3]);
+      }
 
-          SK_EnableHook (vftable [3]);
-        }
+      if (pfnCreateDeviceEx != nullptr && (! IDirectInput7W_CreateDeviceEx_Original))
+      {
+        if ( MH_OK ==
+          SK_CreateFuncHook (       L"IDirectInput7W::CreateDeviceEx",
+                                     pfnCreateDeviceEx,
+                                     IDirectInput7W_CreateDeviceEx_Detour,
+            static_cast_p2p <void> (&IDirectInput7W_CreateDeviceEx_Original) ) )
+              fns_to_hook.push_back (pfnCreateDeviceEx);
       }
     }
+
+    SK_DI7_EnableHooks (fns_to_hook);
   }
 
   return hr;
@@ -210,25 +315,46 @@ DirectInputCreateA ( HINSTANCE       hinst,
 
   if (DirectInputCreateA_Import != nullptr)
   {
-    if ( SUCCEEDED (
-           (hr = DirectInputCreateA_Import ( hinst,           dwVersion,
-                                             lplpDirectInput, punkOuter )
-           )
-         ) && lplpDirectInput != nullptr
-       )
-    {
-      if (! IDirectInput7A_CreateDevice_Original)
-      {
-        void** vftable = *(void***)*lplpDirectInput;
+    hr =
+      DirectInputCreateA_Import ( hinst,           dwVersion,
+                                  lplpDirectInput, punkOuter );
+  }
 
+  if (SUCCEEDED (hr) &&  lplpDirectInput != nullptr &&
+                        *lplpDirectInput != nullptr)
+  {
+    void* pfnCreateDeviceEx =
+      SK_DI7_GetCreateDeviceEx ( *lplpDirectInput,
+        IID_IDirectInput7A );
+
+    std::scoped_lock <std::mutex>
+           hook_lock (SK_DI7_HookMutex);
+
+    std::vector <void *> fns_to_hook;
+
+    void** vftable = *(void***)*lplpDirectInput;
+
+    if (! IDirectInput7A_CreateDevice_Original)
+    {
+      if ( MH_OK ==
         SK_CreateFuncHook (       L"IDirectInput7A::CreateDevice",
                                    vftable [3],
                                    IDirectInput7A_CreateDevice_Detour,
-          static_cast_p2p <void> (&IDirectInput7A_CreateDevice_Original) );
-
-        SK_EnableHook (vftable [3]);
-      }
+          static_cast_p2p <void> (&IDirectInput7A_CreateDevice_Original) ) )
+            fns_to_hook.push_back (vftable [3]);
     }
+
+    if (pfnCreateDeviceEx != nullptr && (! IDirectInput7A_CreateDeviceEx_Original))
+    {
+      if ( MH_OK ==
+        SK_CreateFuncHook (       L"IDirectInput7A::CreateDeviceEx",
+                                   pfnCreateDeviceEx,
+                                   IDirectInput7A_CreateDeviceEx_Detour,
+          static_cast_p2p <void> (&IDirectInput7A_CreateDeviceEx_Original) ) )
+            fns_to_hook.push_back (pfnCreateDeviceEx);
+    }
+
+    SK_DI7_EnableHooks (fns_to_hook);
   }
 
   return hr;
@@ -257,25 +383,46 @@ DirectInputCreateW ( HINSTANCE       hinst,
 
   if (DirectInputCreateW_Import != nullptr)
   {
-    if ( SUCCEEDED (
-           (hr = DirectInputCreateW_Import ( hinst,           dwVersion,
-                                             lplpDirectInput, punkOuter )
-           )
-         ) && lplpDirectInput != nullptr
-       )
-    {
-      if (! IDirectInput7W_CreateDevice_Original)
-      {
-        void** vftable = *(void***)*lplpDirectInput;
+    hr =
+      DirectInputCreateW_Import ( hinst,           dwVersion,
+                                  lplpDirectInput, punkOuter );
+  }
 
+  if (SUCCEEDED (hr) &&  lplpDirectInput != nullptr &&
+                        *lplpDirectInput != nullptr)
+  {
+    void* pfnCreateDeviceEx =
+      SK_DI7_GetCreateDeviceEx ( *lplpDirectInput,
+        IID_IDirectInput7W );
+
+    std::scoped_lock <std::mutex>
+           hook_lock (SK_DI7_HookMutex);
+
+    std::vector <void *> fns_to_hook;
+
+    void** vftable = *(void***)*lplpDirectInput;
+
+    if (! IDirectInput7W_CreateDevice_Original)
+    {
+      if ( MH_OK ==
         SK_CreateFuncHook (       L"IDirectInput7W::CreateDevice",
                                    vftable [3],
                                    IDirectInput7W_CreateDevice_Detour,
-          static_cast_p2p <void> (&IDirectInput7W_CreateDevice_Original) );
-
-        SK_EnableHook (vftable [3]);
-      }
+          static_cast_p2p <void> (&IDirectInput7W_CreateDevice_Original) ) )
+            fns_to_hook.push_back (vftable [3]);
     }
+
+    if (pfnCreateDeviceEx != nullptr && (! IDirectInput7W_CreateDeviceEx_Original))
+    {
+      if ( MH_OK ==
+        SK_CreateFuncHook (       L"IDirectInput7W::CreateDeviceEx",
+                                   pfnCreateDeviceEx,
+                                   IDirectInput7W_CreateDeviceEx_Detour,
+          static_cast_p2p <void> (&IDirectInput7W_CreateDeviceEx_Original) ) )
+            fns_to_hook.push_back (pfnCreateDeviceEx);
+    }
+
+    SK_DI7_EnableHooks (fns_to_hook);
   }
 
   return hr;
@@ -418,7 +565,7 @@ UNREFERENCED_PARAMETER (user);
       SK_BootDXGI ();
 
     // Alternate form (or D3D10, but we don't care about that right now)
-    else if (dxgi || SK_GetModuleHandle (L"dxgi.dll"))
+    else if (dxgi || (SK_GetModuleHandle (L"dxgi.dll") && SK_DXGI_IsLoadedByApplication ()))
       SK_BootDXGI ();
 
 
@@ -468,50 +615,76 @@ CoCreateInstance_DI7 (
   HRESULT hr =
     E_NOINTERFACE;
 
-  if (riid == IID_IDirectInput7A)
+  if ( SK_DI7_IsInterfaceA (riid) ||
+       SK_DI7_IsInterfaceW (riid) )
   {
-    if ( SUCCEEDED (
-           (hr = CoCreateInstance_Original ( CLSID_DirectInput, pUnkOuter,
-                                               dwClsContext, riid, ppv )
-           )
-         ) && config.input.gamepad.hook_dinput7 && ppv != nullptr
-       )
+    hr =
+      CoCreateInstance_Original ( CLSID_DirectInput, pUnkOuter,
+                                    dwClsContext, riid, ppv );
+  }
+
+  if (SUCCEEDED (hr) && config.input.gamepad.hook_dinput7 &&  ppv != nullptr &&
+                                                             *ppv != nullptr)
+  {
+    void* pfnCreateDeviceEx =
+      SK_DI7_GetCreateDeviceEx ( *ppv,
+        SK_DI7_IsInterfaceA (riid) ? IID_IDirectInput7A
+                                   : IID_IDirectInput7W );
+
+    std::scoped_lock <std::mutex>
+           hook_lock (SK_DI7_HookMutex);
+
+    std::vector <void *> fns_to_hook;
+
+    void** vftable = *(void***)*ppv;
+
+    if (SK_DI7_IsInterfaceA (riid))
     {
       if (! IDirectInput7A_CreateDevice_Original)
       {
-        void** vftable = *(void***)*ppv;
+        if ( MH_OK ==
+          SK_CreateFuncHook (       L"IDirectInput7A::CreateDevice",
+                                     vftable [3],
+                                     IDirectInput7A_CreateDevice_Detour,
+            static_cast_p2p <void> (&IDirectInput7A_CreateDevice_Original) ) )
+              fns_to_hook.push_back (vftable [3]);
+      }
 
-        SK_CreateFuncHook (       L"IDirectInput7A::CreateDevice",
-                                   vftable [3],
-                                   IDirectInput7A_CreateDevice_Detour,
-          static_cast_p2p <void> (&IDirectInput7A_CreateDevice_Original) );
-
-        SK_EnableHook (vftable [3]);
+      if (pfnCreateDeviceEx != nullptr && (! IDirectInput7A_CreateDeviceEx_Original))
+      {
+        if ( MH_OK ==
+          SK_CreateFuncHook (       L"IDirectInput7A::CreateDeviceEx",
+                                     pfnCreateDeviceEx,
+                                     IDirectInput7A_CreateDeviceEx_Detour,
+            static_cast_p2p <void> (&IDirectInput7A_CreateDeviceEx_Original) ) )
+              fns_to_hook.push_back (pfnCreateDeviceEx);
       }
     }
-  }
 
-  else if (riid == IID_IDirectInput7W)
-  {
-    if ( SUCCEEDED (
-           (hr = CoCreateInstance_Original ( CLSID_DirectInput, pUnkOuter,
-                                               dwClsContext, riid, ppv )
-           )
-         ) && config.input.gamepad.hook_dinput7 && ppv != nullptr
-       )
+    else if (SK_DI7_IsInterfaceW (riid))
     {
       if (! IDirectInput7W_CreateDevice_Original)
       {
-        void** vftable = *(void***)*ppv;
+        if ( MH_OK ==
+          SK_CreateFuncHook (       L"IDirectInput7W::CreateDevice",
+                                     vftable [3],
+                                     IDirectInput7W_CreateDevice_Detour,
+            static_cast_p2p <void> (&IDirectInput7W_CreateDevice_Original) ) )
+              fns_to_hook.push_back (vftable [3]);
+      }
 
-        SK_CreateFuncHook (       L"IDirectInput7W::CreateDevice",
-                                   vftable [3],
-                                   IDirectInput7W_CreateDevice_Detour,
-          static_cast_p2p <void> (&IDirectInput7W_CreateDevice_Original) );
-
-        SK_EnableHook (vftable [3]);
+      if (pfnCreateDeviceEx != nullptr && (! IDirectInput7W_CreateDeviceEx_Original))
+      {
+        if ( MH_OK ==
+          SK_CreateFuncHook (       L"IDirectInput7W::CreateDeviceEx",
+                                     pfnCreateDeviceEx,
+                                     IDirectInput7W_CreateDeviceEx_Detour,
+            static_cast_p2p <void> (&IDirectInput7W_CreateDeviceEx_Original) ) )
+              fns_to_hook.push_back (pfnCreateDeviceEx);
       }
     }
+
+    SK_DI7_EnableHooks (fns_to_hook);
   }
 
   return hr;
@@ -528,6 +701,9 @@ CoCreateInstanceEx_DI7 (
   _Inout_ MULTI_QI     *pResults,
   _In_    LPVOID        pCallerAddr )
 {
+  if (pResults == nullptr)
+    return E_POINTER;
+
            SK_BootDI7 ();
       WaitForInit_DI7 ();
 
@@ -544,47 +720,97 @@ CoCreateInstanceEx_DI7 (
 
   if (rclsid == CLSID_DirectInput)
   {
-    if ( SUCCEEDED (
-           (hr = CoCreateInstanceEx_Original ( CLSID_DirectInput, pUnkOuter,
-                                                 dwClsCtx, pServerInfo,
-                                                   dwCount, pResults )
-           )
-         ) && config.input.gamepad.hook_dinput7 && pResults != nullptr
-       )
-    {
-      if (SUCCEEDED (pResults->hr) && pResults->pItf != nullptr)
-      {
-        if (*pResults->pIID == IID_IDirectInput7A)
-        {
-          if (! IDirectInput7A_CreateDevice_Original)
-          {
-            void** vftable = *(void***)*&pResults->pItf;
+    hr =
+      CoCreateInstanceEx_Original ( CLSID_DirectInput, pUnkOuter,
+                                      dwClsCtx, pServerInfo,
+                                        dwCount, pResults );
+  }
 
+  if (SUCCEEDED (hr) && config.input.gamepad.hook_dinput7)
+  {
+    auto IsValidResult = [&](DWORD i)
+    {
+      return SUCCEEDED (pResults [i].hr) && pResults [i].pItf != nullptr
+                                         && pResults [i].pIID != nullptr;
+    };
+
+    void* pfnCreateDeviceExA = nullptr;
+    void* pfnCreateDeviceExW = nullptr;
+
+    // This must be done before locking
+    for (DWORD i = 0; i < dwCount; ++i)
+    {
+      if (! IsValidResult (i))
+        continue;
+
+      if (pfnCreateDeviceExA == nullptr && SK_DI7_IsInterfaceA (*pResults [i].pIID))
+          pfnCreateDeviceExA = SK_DI7_GetCreateDeviceEx (pResults [i].pItf, IID_IDirectInput7A);
+
+      if (pfnCreateDeviceExW == nullptr && SK_DI7_IsInterfaceW (*pResults [i].pIID))
+          pfnCreateDeviceExW = SK_DI7_GetCreateDeviceEx (pResults [i].pItf, IID_IDirectInput7W);
+    }
+
+    std::scoped_lock <std::mutex>
+           hook_lock (SK_DI7_HookMutex);
+
+    std::vector <void *> fns_to_hook;
+
+    // More than one interface to the same object may be requested
+    for (DWORD i = 0; i < dwCount; ++i)
+    {
+      if (! IsValidResult (i))
+        continue;
+
+      void** vftable = *(void***)pResults [i].pItf;
+
+      if (SK_DI7_IsInterfaceA (*pResults [i].pIID))
+      {
+        if (! IDirectInput7A_CreateDevice_Original)
+        {
+          if ( MH_OK ==
             SK_CreateFuncHook (       L"IDirectInput7A::CreateDevice",
                                        vftable [3],
                                        IDirectInput7A_CreateDevice_Detour,
-              static_cast_p2p <void> (&IDirectInput7A_CreateDevice_Original) );
-
-            SK_EnableHook (vftable [3]);
-          }
+              static_cast_p2p <void> (&IDirectInput7A_CreateDevice_Original) ) )
+                fns_to_hook.push_back (vftable [3]);
         }
 
-        else if (*pResults->pIID == IID_IDirectInput7W)
+        if (pfnCreateDeviceExA != nullptr && (! IDirectInput7A_CreateDeviceEx_Original))
         {
-          if (! IDirectInput7W_CreateDevice_Original)
-          {
-            void** vftable = *(void***)*&pResults->pItf;
+          if ( MH_OK ==
+            SK_CreateFuncHook (       L"IDirectInput7A::CreateDeviceEx",
+                                       pfnCreateDeviceExA,
+                                       IDirectInput7A_CreateDeviceEx_Detour,
+              static_cast_p2p <void> (&IDirectInput7A_CreateDeviceEx_Original) ) )
+                fns_to_hook.push_back (pfnCreateDeviceExA);
+        }
+      }
 
+      else if (SK_DI7_IsInterfaceW (*pResults [i].pIID))
+      {
+        if (! IDirectInput7W_CreateDevice_Original)
+        {
+          if ( MH_OK ==
             SK_CreateFuncHook (       L"IDirectInput7W::CreateDevice",
                                        vftable [3],
                                        IDirectInput7W_CreateDevice_Detour,
-              static_cast_p2p <void> (&IDirectInput7W_CreateDevice_Original) );
+              static_cast_p2p <void> (&IDirectInput7W_CreateDevice_Original) ) )
+                fns_to_hook.push_back (vftable [3]);
+        }
 
-            SK_EnableHook (vftable [3]);
-          }
+        if (pfnCreateDeviceExW != nullptr && (! IDirectInput7W_CreateDeviceEx_Original))
+        {
+          if ( MH_OK ==
+            SK_CreateFuncHook (       L"IDirectInput7W::CreateDeviceEx",
+                                       pfnCreateDeviceExW,
+                                       IDirectInput7W_CreateDeviceEx_Detour,
+              static_cast_p2p <void> (&IDirectInput7W_CreateDeviceEx_Original) ) )
+                fns_to_hook.push_back (pfnCreateDeviceExW);
         }
       }
     }
+
+    SK_DI7_EnableHooks (fns_to_hook);
   }
 
   return hr;
@@ -674,7 +900,7 @@ SK_Input_DI7Mouse_Acquire (SK_DI7_Mouse* pMouse)
       );
     }
 
-    else
+    else if (IDirectInputDevice7A_SetCooperativeLevel_Original)
     {
       IDirectInputDevice7A_SetCooperativeLevel_Original (
         (IDirectInputDevice7A *)pMouse->pDev,
@@ -682,6 +908,8 @@ SK_Input_DI7Mouse_Acquire (SK_DI7_Mouse* pMouse)
             pMouse->coop_level
       );
     }
+
+    else return false;
 
     return true;
   }
@@ -708,7 +936,7 @@ SK_Input_DI7Mouse_Release (SK_DI7_Mouse* pMouse)
       );
     }
 
-    else
+    else if (IDirectInputDevice7A_SetCooperativeLevel_Original)
     {
       IDirectInputDevice7A_SetCooperativeLevel_Original (
         (IDirectInputDevice7A *)pMouse->pDev,
@@ -716,6 +944,8 @@ SK_Input_DI7Mouse_Release (SK_DI7_Mouse* pMouse)
             (pMouse->coop_level & (~DISCL_EXCLUSIVE)) | DISCL_NONEXCLUSIVE
       );
     }
+
+    else return false;
 
     return true;
   }
@@ -1062,8 +1292,107 @@ IDirectInputDevice7A_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE7A This,
 }
 
 
-static SK_LazyGlobal <concurrency::concurrent_unordered_map <uint32_t, LPDIRECTINPUTDEVICE7W>> devices7_w;
-static SK_LazyGlobal <concurrency::concurrent_unordered_map <uint32_t, LPDIRECTINPUTDEVICE7A>> devices7_a;
+// Every CreateDevice call must hand the game a new device; see the note on
+//   SK_DI8_TrackSystemDevice in dinput8.cpp. SK holds one reference on the
+//   system mouse and keyboard it tracks and releases the previous one when the
+//   game creates a new one.
+static void
+SK_DI7_TrackSystemDevice (REFGUID rguid, IUnknown* pDev)
+{
+  LPDIRECTINPUTDEVICE7W* ppTracked =
+    (rguid == GUID_SysMouse)    ? &_dim7->pDev :
+    (rguid == GUID_SysKeyboard) ? &_dik7->pDev : nullptr;
+
+  if (ppTracked == nullptr)
+    return;
+
+  pDev->AddRef ();
+
+  auto pOld = static_cast <IUnknown *> (
+    InterlockedExchangePointer ((PVOID *)ppTracked, pDev)
+  );
+
+  if (pOld != nullptr) // Also balances the AddRef if pDev was already tracked
+    pOld->Release ();
+}
+
+static void
+SK_DI7_HookDeviceA (void* pDevice)
+{
+  std::scoped_lock <std::mutex>
+         hook_lock (SK_DI7_HookMutex);
+
+  std::vector <void *> fns_to_hook;
+                       fns_to_hook.reserve (2);
+
+  // Only one set of device hooks (ANSI or Unicode) is ever installed
+  if (! IDirectInputDevice7W_GetDeviceState_Original)
+  {
+    void** vftable =
+      *reinterpret_cast <void ***> (pDevice);
+
+    if (! IDirectInputDevice7A_GetDeviceState_Original)
+    {
+      if ( MH_OK ==
+        SK_CreateFuncHook (       L"IDirectInputDevice7A::GetDeviceState",
+                                   vftable [9],
+                                   IDirectInputDevice7A_GetDeviceState_Detour,
+          static_cast_p2p <void> (&IDirectInputDevice7A_GetDeviceState_Original) ) )
+            fns_to_hook.push_back (vftable [9]);
+    }
+
+    if (! IDirectInputDevice7A_SetCooperativeLevel_Original)
+    {
+      if ( MH_OK ==
+        SK_CreateFuncHook (       L"IDirectInputDevice7A::SetCooperativeLevel",
+                                   vftable [13],
+                                   IDirectInputDevice7A_SetCooperativeLevel_Detour,
+          static_cast_p2p <void> (&IDirectInputDevice7A_SetCooperativeLevel_Original) ) )
+            fns_to_hook.push_back (vftable [13]);
+    }
+  }
+
+  SK_DI7_EnableHooks (fns_to_hook);
+}
+
+static void
+SK_DI7_HookDeviceW (void* pDevice)
+{
+  std::scoped_lock <std::mutex>
+         hook_lock (SK_DI7_HookMutex);
+
+  std::vector <void *> fns_to_hook;
+                       fns_to_hook.reserve (2);
+
+  // Only one set of device hooks (ANSI or Unicode) is ever installed
+  if (! IDirectInputDevice7A_GetDeviceState_Original)
+  {
+    void** vftable =
+      *reinterpret_cast <void ***> (pDevice);
+
+    if (! IDirectInputDevice7W_GetDeviceState_Original)
+    {
+      if ( MH_OK ==
+        SK_CreateFuncHook (       L"IDirectInputDevice7W::GetDeviceState",
+                                   vftable [9],
+                                   IDirectInputDevice7W_GetDeviceState_Detour,
+          static_cast_p2p <void> (&IDirectInputDevice7W_GetDeviceState_Original) ) )
+            fns_to_hook.push_back (vftable [9]);
+    }
+
+    if (! IDirectInputDevice7W_SetCooperativeLevel_Original)
+    {
+      if ( MH_OK ==
+        SK_CreateFuncHook (       L"IDirectInputDevice7W::SetCooperativeLevel",
+                                   vftable [13],
+                                   IDirectInputDevice7W_SetCooperativeLevel_Detour,
+          static_cast_p2p <void> (&IDirectInputDevice7W_SetCooperativeLevel_Original) ) )
+            fns_to_hook.push_back (vftable [13]);
+    }
+  }
+
+  SK_DI7_EnableHooks (fns_to_hook);
+}
 
 HRESULT
 WINAPI
@@ -1072,19 +1401,10 @@ IDirectInput7W_CreateDevice_Detour ( IDirectInput7W        *This,
                                      LPDIRECTINPUTDEVICE7W *lplpDirectInputDevice,
                                      LPUNKNOWN              pUnkOuter )
 {
-  uint32_t guid_crc32c = crc32c (0, &rguid, sizeof (REFGUID));
-
   const wchar_t* wszDevice = (rguid == GUID_SysKeyboard)   ? L"Default System Keyboard" :
                                 (rguid == GUID_SysMouse)   ? L"Default System Mouse"    :
                                   (rguid == GUID_Joystick) ? L"Gamepad / Joystick"      :
                                                              L"Other Device";
-
-  if (devices7_w.get ().count (guid_crc32c))
-  {
-    *lplpDirectInputDevice = devices7_w [guid_crc32c];
-                             devices7_w [guid_crc32c]->AddRef ();
-    return S_OK;
-  }
 
   if (config.system.log_level > 1)
   {
@@ -1109,40 +1429,12 @@ IDirectInput7W_CreateDevice_Detour ( IDirectInput7W        *This,
                                                            lplpDirectInputDevice,
                                                             pUnkOuter ) );
 
-  if (SUCCEEDED (hr) && (! IDirectInputDevice7A_GetDeviceState_Original))
+  if (SUCCEEDED (hr) &&  lplpDirectInputDevice != nullptr &&
+                        *lplpDirectInputDevice != nullptr)
   {
-    void** vftable =
-      *reinterpret_cast <void ***> (*lplpDirectInputDevice);
+    SK_DI7_HookDeviceW (*lplpDirectInputDevice);
 
-    if (IDirectInputDevice7W_GetDeviceState_Original == nullptr)
-    {
-      SK_CreateFuncHook (      L"IDirectInputDevice7W::GetDeviceState",
-                                 vftable [9],
-                                 IDirectInputDevice7W_GetDeviceState_Detour,
-        static_cast_p2p <void> (&IDirectInputDevice7W_GetDeviceState_Original) );
-      MH_EnableHook (vftable [9]);
-    }
-
-    if (! IDirectInputDevice7W_SetCooperativeLevel_Original)
-    {
-      SK_CreateFuncHook (      L"IDirectInputDevice7W::SetCooperativeLevel",
-                                 vftable [13],
-                                 IDirectInputDevice7W_SetCooperativeLevel_Detour,
-        static_cast_p2p <void> (&IDirectInputDevice7W_SetCooperativeLevel_Original) );
-      MH_EnableHook (vftable [13]);
-    }
-
-    if (rguid == GUID_SysMouse)
-    {
-      _dim7->pDev = *lplpDirectInputDevice;
-    }
-    else if (rguid == GUID_SysKeyboard)
-      _dik7->pDev = *lplpDirectInputDevice;
-
-    devices7_w [guid_crc32c] = *lplpDirectInputDevice;
-    devices7_w [guid_crc32c]->AddRef ();
-
-    //SK_ApplyQueuedHooks ();
+    SK_DI7_TrackSystemDevice (rguid, *lplpDirectInputDevice);
   }
 
 #if 0
@@ -1167,19 +1459,10 @@ IDirectInput7A_CreateDevice_Detour ( IDirectInput7A        *This,
                                      LPDIRECTINPUTDEVICE7A *lplpDirectInputDevice,
                                      LPUNKNOWN              pUnkOuter )
 {
-  uint32_t guid_crc32c = crc32c (0, &rguid, sizeof (REFGUID));
-
   const wchar_t* wszDevice = (rguid == GUID_SysKeyboard)   ? L"Default System Keyboard" :
                                 (rguid == GUID_SysMouse)   ? L"Default System Mouse"    :
                                   (rguid == GUID_Joystick) ? L"Gamepad / Joystick"      :
                                                              L"Other Device";
-
-  if (devices7_a.get ().count (guid_crc32c))
-  {
-    *lplpDirectInputDevice = devices7_a [guid_crc32c];
-                             devices7_a [guid_crc32c]->AddRef ();
-    return S_OK;
-  }
 
 
   if (config.system.log_level > 1)
@@ -1206,40 +1489,12 @@ IDirectInput7A_CreateDevice_Detour ( IDirectInput7A        *This,
                                                            lplpDirectInputDevice,
                                                             pUnkOuter ) );
 
-  if (SUCCEEDED (hr) && (! IDirectInputDevice7W_GetDeviceState_Original))
+  if (SUCCEEDED (hr) &&  lplpDirectInputDevice != nullptr &&
+                        *lplpDirectInputDevice != nullptr)
   {
-    void** vftable =
-      *reinterpret_cast <void ***> (*lplpDirectInputDevice);
+    SK_DI7_HookDeviceA (*lplpDirectInputDevice);
 
-    if (IDirectInputDevice7A_GetDeviceState_Original == nullptr)
-    {
-      SK_CreateFuncHook (      L"IDirectInputDevice7A::GetDeviceState",
-                                 vftable [9],
-                                 IDirectInputDevice7A_GetDeviceState_Detour,
-        static_cast_p2p <void> (&IDirectInputDevice7A_GetDeviceState_Original) );
-      MH_EnableHook (vftable [9]);
-    }
-
-    if (! IDirectInputDevice7A_SetCooperativeLevel_Original)
-    {
-      SK_CreateFuncHook (      L"IDirectInputDevice7A::SetCooperativeLevel",
-                                 vftable [13],
-                                 IDirectInputDevice7A_SetCooperativeLevel_Detour,
-        static_cast_p2p <void> (&IDirectInputDevice7A_SetCooperativeLevel_Original) );
-      MH_EnableHook (vftable [13]);
-    }
-
-    if (rguid == GUID_SysMouse)
-    {
-      _dim7->pDev = *(LPDIRECTINPUTDEVICE7W *)lplpDirectInputDevice;
-    }
-    else if (rguid == GUID_SysKeyboard)
-      _dik7->pDev = *(LPDIRECTINPUTDEVICE7W *)lplpDirectInputDevice;
-
-    devices7_a [guid_crc32c] = *lplpDirectInputDevice;
-    devices7_a [guid_crc32c]->AddRef ();
-
-    ////SK_ApplyQueuedHooks ();
+    SK_DI7_TrackSystemDevice (rguid, *lplpDirectInputDevice);
   }
 
 #if 0
@@ -1253,6 +1508,113 @@ IDirectInput7A_CreateDevice_Detour ( IDirectInput7A        *This,
     (*lplpDirectInputDevice)->SetCooperativeLevel (SK_GetGameWindow (), dwFlag);
   }
 #endif
+
+  return hr;
+}
+
+// The type of device is determined by riid, not by the interface creating it.
+//
+//  * Anything that is not a device interface (i.e. IUnknown) is ignored, its
+//      vftable cannot be assumed to have the functions SK needs.
+static void
+SK_DI7_OnCreateDeviceEx (REFGUID rguid, REFIID riid, void* pDevice)
+{
+  if      (SK_DI7_IsDeviceA (riid)) SK_DI7_HookDeviceA (pDevice);
+  else if (SK_DI7_IsDeviceW (riid)) SK_DI7_HookDeviceW (pDevice);
+  else
+    return;
+
+  SK_DI7_TrackSystemDevice (rguid, static_cast <IUnknown *> (pDevice));
+}
+
+HRESULT
+WINAPI
+IDirectInput7W_CreateDeviceEx_Detour ( IDirectInput7W        *This,
+                                       REFGUID                rguid,
+                                       REFIID                 riid,
+                                       LPVOID                *ppvOut,
+                                       LPUNKNOWN              pUnkOuter )
+{
+  const wchar_t* wszDevice = (rguid == GUID_SysKeyboard)   ? L"Default System Keyboard" :
+                                (rguid == GUID_SysMouse)   ? L"Default System Mouse"    :
+                                  (rguid == GUID_Joystick) ? L"Gamepad / Joystick"      :
+                                                             L"Other Device";
+
+  if (config.system.log_level > 1)
+  {
+    dll_log->Log ( L"[   Input  ] [!] IDirectInput7W::CreateDeviceEx (%08" _L(PRIxPTR) L"h, %s, {...}, "
+                                                                    L"%08" _L(PRIxPTR) L"h, "
+                                                                    L"%08" _L(PRIxPTR) L"h)",
+                      (uintptr_t)This,
+                                   wszDevice,
+                          (uintptr_t)ppvOut,
+                            (uintptr_t)pUnkOuter );
+  }
+  else
+  {
+    dll_log->Log ( L"[   Input  ] [!] IDirectInput7W::CreateDeviceEx       [ %24s ]",
+                        wszDevice );
+  }
+
+  HRESULT hr;
+  DINPUT7_CALL ( hr,
+                  IDirectInput7W_CreateDeviceEx_Original ( This,
+                                                            rguid,
+                                                             riid,
+                                                              ppvOut,
+                                                               pUnkOuter ) );
+
+  if (SUCCEEDED (hr) &&  ppvOut != nullptr &&
+                        *ppvOut != nullptr)
+  {
+    SK_DI7_OnCreateDeviceEx (rguid, riid, *ppvOut);
+  }
+
+  return hr;
+}
+
+HRESULT
+WINAPI
+IDirectInput7A_CreateDeviceEx_Detour ( IDirectInput7A        *This,
+                                       REFGUID                rguid,
+                                       REFIID                 riid,
+                                       LPVOID                *ppvOut,
+                                       LPUNKNOWN              pUnkOuter )
+{
+  const wchar_t* wszDevice = (rguid == GUID_SysKeyboard)   ? L"Default System Keyboard" :
+                                (rguid == GUID_SysMouse)   ? L"Default System Mouse"    :
+                                  (rguid == GUID_Joystick) ? L"Gamepad / Joystick"      :
+                                                             L"Other Device";
+
+  if (config.system.log_level > 1)
+  {
+    dll_log->Log ( L"[   Input  ] [!] IDirectInput7A::CreateDeviceEx (%08" _L(PRIxPTR) L"h, %s, {...}, "
+                                                                    L"%08" _L(PRIxPTR) L"h, "
+                                                                    L"%08" _L(PRIxPTR) L"h)",
+                      (uintptr_t)This,
+                                   wszDevice,
+                          (uintptr_t)ppvOut,
+                            (uintptr_t)pUnkOuter );
+  }
+  else
+  {
+    dll_log->Log ( L"[   Input  ] [!] IDirectInput7A::CreateDeviceEx       [ %24s ]",
+                        wszDevice );
+  }
+
+  HRESULT hr;
+  DINPUT7_CALL ( hr,
+                  IDirectInput7A_CreateDeviceEx_Original ( This,
+                                                            rguid,
+                                                             riid,
+                                                              ppvOut,
+                                                               pUnkOuter ) );
+
+  if (SUCCEEDED (hr) &&  ppvOut != nullptr &&
+                        *ppvOut != nullptr)
+  {
+    SK_DI7_OnCreateDeviceEx (rguid, riid, *ppvOut);
+  }
 
   return hr;
 }
@@ -1274,20 +1636,12 @@ SK_Input_HookDI7 (void)
     {
       SK_PROFILE_FIRST_CALL
 
-      ///if (SK_GetDLLRole () & DLL_ROLE::DInput7)
-      ///  return;
-      /// 
-
       // DirectInput is layered on top of HID, so we should start
       //   by hooking HID.
       SK_Input_HookHID ();
 
       SK_LOG0 ( ( L"Game uses DirectInput 7, installing input hooks..." ),
                     L"  Input   " );
-
-      //HMODULE hBackend =
-      //  (SK_GetDLLRole () & DLL_ROLE::DInput8) ? backend_dll :
-      //                                  SK_GetModuleHandle (L"dinput8.dll");
 
       if (SK_GetProcAddress (SK_GetModuleHandle (L"dinput.dll"), "DirectInputCreateEx"))
       {

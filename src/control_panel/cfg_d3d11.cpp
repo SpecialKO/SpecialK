@@ -1026,6 +1026,15 @@ SK::ControlPanel::D3D11::Draw (void)
       {
         iLeftGroupCount++;
 
+        if (ImGui::Checkbox ("Use DXGI Interop Present IDs", &config.render.vk.use_dxgi_present_ids))
+        {
+          config.utility.save_async ();
+        }
+
+        ImGui::SetItemTooltip ("For some games, Reflex may hurt frame pacing if native Vulkan Present IDs are used.");
+
+        iLeftGroupCount++;
+
         ImGui::Checkbox ("Force Mailbox Presentation", &config.render.framerate.force_vk_mailbox);
 
         if (! config.render.framerate.force_vk_mailbox)

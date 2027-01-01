@@ -34,9 +34,6 @@
 // Size of each memory block. (= page size of VirtualAlloc)
 #define MEMORY_BLOCK_SIZE 0x4000
 
-// Max range for seeking a memory block. (= 1024MB)
-#define MAX_MEMORY_RANGE 0x80000000
-
 // Memory protection flags to check the executable address.
 #define PAGE_EXECUTE_FLAGS \
     (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
@@ -69,11 +66,79 @@ typedef struct _MEMORY_BLOCK
 // First element of the memory block list.
 PMEMORY_BLOCK g_pMemoryBlocks;
 
+#ifdef _M_X64
+// Size of the reserved memory. (= allocation granularity; anything less wastes address space)
+#define MEMORY_RESERVE_SIZE 0x10000
+
+// Memory reserved in the low 2 GiB at startup, kept until UninitializeBuffer.
+//   (Divided into multiple blocks, which cannot be freed individually)
+static LPBYTE g_pReserved;
+
+#define IS_RESERVED_BLOCK(pBlock) ( g_pReserved != NULL &&     \
+    (ULONG_PTR)(pBlock) >= (ULONG_PTR)g_pReserved       &&     \
+    (ULONG_PTR)(pBlock) <  (ULONG_PTR)g_pReserved + MEMORY_RESERVE_SIZE )
+
+static LPVOID FindPrevFreeRegion (LPVOID pAddress, LPVOID pMinAddr, DWORD dwAllocationGranularity);
+#endif
+
+//-------------------------------------------------------------------------
+// Divide a newly allocated block into free slots, and add it to the list.
+static VOID
+RegisterMemoryBlock (PMEMORY_BLOCK pBlock)
+{
+  PMEMORY_SLOT pSlot = (PMEMORY_SLOT)pBlock + 1;
+
+  pBlock->pFree     = NULL;
+  pBlock->usedCount = 0;
+
+  do
+  {
+    pSlot->pNext  = pBlock->pFree;
+    pBlock->pFree = pSlot;
+    pSlot++;
+  } while ((ULONG_PTR)pSlot - (ULONG_PTR)pBlock <= MEMORY_BLOCK_SIZE - MEMORY_SLOT_SIZE);
+
+  pBlock->pNext   = g_pMemoryBlocks;
+  g_pMemoryBlocks = pBlock;
+}
+
 //-------------------------------------------------------------------------
 VOID
 InitializeBuffer (VOID)
 {
-  // Nothing to do for now.
+#ifdef _M_X64
+  // If bottom-up ASLR is disabled, the low 4 GiB may be full by the time JIT
+  //   compiled code (i.e. Mono) located there is hooked.
+  //
+  //  Memory just below 2 GiB is reachable from almost all of the low 4 GiB,
+  //    so claim some before the software has a chance to use it.
+  const ULONG_PTR minAddr = 0x40000000;
+  LPVOID          pAlloc  = (LPVOID)(ULONG_PTR)0x80000000;
+  SYSTEM_INFO     si;
+
+  if (g_pReserved != NULL)
+    return;
+
+  GetSystemInfo (&si);
+
+  while ( (pAlloc = FindPrevFreeRegion (pAlloc, (LPVOID)minAddr,
+                                          si.dwAllocationGranularity)) != NULL )
+  {
+    g_pReserved = (LPBYTE)VirtualAlloc (
+      pAlloc, MEMORY_RESERVE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+
+    if (g_pReserved != NULL)
+    {
+      for (UINT offset = 0; offset < MEMORY_RESERVE_SIZE; offset += MEMORY_BLOCK_SIZE)
+      {
+        RegisterMemoryBlock ((PMEMORY_BLOCK)(g_pReserved + offset));
+      }
+      break;
+    }
+  }
+
+  // Failure is not fatal, GetMemoryBlock (...) will search on demand.
+#endif
 }
 
 //-------------------------------------------------------------------------
@@ -87,9 +152,20 @@ UninitializeBuffer (VOID)
   {
     PMEMORY_BLOCK        pNext =
                  pBlock->pNext;
+#ifdef _M_X64
+    if (! IS_RESERVED_BLOCK (pBlock))
+#endif
     VirtualFree (pBlock, 0, MEM_RELEASE);
                  pBlock =pNext;
   }
+
+#ifdef _M_X64
+  if (g_pReserved != NULL)
+  {
+    VirtualFree (g_pReserved, 0, MEM_RELEASE);
+                 g_pReserved = NULL;
+  }
+#endif
 }
 
 //-------------------------------------------------------------------------
@@ -176,26 +252,22 @@ FindNextFreeRegion (LPVOID pAddress, LPVOID pMaxAddr, DWORD dwAllocationGranular
 
 //-------------------------------------------------------------------------
 static PMEMORY_BLOCK
-GetMemoryBlock (LPVOID pOrigin)
+GetMemoryBlock (LPVOID pOrigin, ULONG_PTR minAddr, ULONG_PTR maxAddr)
 {
   UNREFERENCED_PARAMETER (pOrigin);
+  UNREFERENCED_PARAMETER (minAddr);
+  UNREFERENCED_PARAMETER (maxAddr);
 
   PMEMORY_BLOCK pBlock;
 #ifdef _M_X64
-    ULONG_PTR minAddr;
-    ULONG_PTR maxAddr;
-
     SYSTEM_INFO si;
     GetSystemInfo(&si);
-    minAddr = (ULONG_PTR)si.lpMinimumApplicationAddress;
-    maxAddr = (ULONG_PTR)si.lpMaximumApplicationAddress;
 
-    // pOrigin ± 512MB
-    if ((ULONG_PTR)pOrigin > MAX_MEMORY_RANGE && minAddr < (ULONG_PTR)pOrigin - MAX_MEMORY_RANGE)
-        minAddr = (ULONG_PTR)pOrigin - MAX_MEMORY_RANGE;
+    if (minAddr < (ULONG_PTR)si.lpMinimumApplicationAddress)
+        minAddr = (ULONG_PTR)si.lpMinimumApplicationAddress;
 
-    if (maxAddr > (ULONG_PTR)pOrigin + MAX_MEMORY_RANGE)
-        maxAddr = (ULONG_PTR)pOrigin + MAX_MEMORY_RANGE;
+    if (maxAddr > (ULONG_PTR)si.lpMaximumApplicationAddress)
+        maxAddr = (ULONG_PTR)si.lpMaximumApplicationAddress;
 
     // Make room for MEMORY_BLOCK_SIZE bytes.
     maxAddr -= MEMORY_BLOCK_SIZE - 1;
@@ -255,19 +327,7 @@ GetMemoryBlock (LPVOID pOrigin)
 
     if (pBlock != NULL)
     {
-        // Build a linked list of all the slots.
-        PMEMORY_SLOT pSlot = (PMEMORY_SLOT)pBlock + 1;
-        pBlock->pFree = NULL;
-        pBlock->usedCount = 0;
-        do
-        {
-            pSlot->pNext = pBlock->pFree;
-            pBlock->pFree = pSlot;
-            pSlot++;
-        } while ((ULONG_PTR)pSlot - (ULONG_PTR)pBlock <= MEMORY_BLOCK_SIZE - MEMORY_SLOT_SIZE);
-
-        pBlock->pNext = g_pMemoryBlocks;
-        g_pMemoryBlocks = pBlock;
+        RegisterMemoryBlock (pBlock);
     }
 
     return pBlock;
@@ -275,10 +335,10 @@ GetMemoryBlock (LPVOID pOrigin)
 
 //-------------------------------------------------------------------------
 LPVOID
-AllocateBuffer (LPVOID pOrigin)
+AllocateBuffer (LPVOID pOrigin, ULONG_PTR minAddr, ULONG_PTR maxAddr)
 {
     PMEMORY_SLOT  pSlot;
-    PMEMORY_BLOCK pBlock = GetMemoryBlock(pOrigin);
+    PMEMORY_BLOCK pBlock = GetMemoryBlock(pOrigin, minAddr, maxAddr);
     if (pBlock == NULL)
         return NULL;
 
@@ -316,7 +376,11 @@ FreeBuffer (LPVOID pBuffer)
             pBlock->usedCount--;
 
             // Free if unused.
+#ifdef _M_X64
+            if (pBlock->usedCount == 0 && (! IS_RESERVED_BLOCK (pBlock)))
+#else
             if (pBlock->usedCount == 0)
+#endif
             {
                 if (pPrev)
                     pPrev->pNext = pBlock->pNext;

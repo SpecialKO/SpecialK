@@ -198,6 +198,13 @@ SK_WinRing0_Unpack (void)
         []( const std::vector <uint8_t>&& data,
             const std::wstring_view       file ) -> bool
         {
+          // Download failed, do not make the waiting thread time-out
+          if (data.empty ())
+          {
+            SetEvent (hTransferComplete);
+            return true;
+          }
+
           std::filesystem::path
                       full_path (file.data ());
 
@@ -2032,7 +2039,7 @@ public:
             if (SK_ImGui::VerticalToggleButton ("Install Driver", &never))
             {
               SK_ImGui_WarningWithTitle (
-                L"Please use SKIF to Install the Driver\r\n\r\n\t\t\tSettings > Advanced Monitoring\t",
+                L"Please use SKIF to Install the Driver\r\n\r\n\t\t\tHardware > Extended CPU Hardware Reporting\t",
                     L"In-Game Driver Install Unsupported" );
             // SetEvent (SK_WinRing0.hInstallEvent);
             }

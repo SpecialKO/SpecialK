@@ -72,7 +72,6 @@ extern float __target_fps;
     &old_protect_mask    \
 );
 
-
 struct far_game_state_s
 {
   uintptr_t
@@ -115,7 +114,7 @@ struct far_game_state_s
         return false;
       }
 
-      if (game_state.isSteam2021 ())
+      if (isSteam2021 ())
       {
         DWORD* pCursorVisible =
           (DWORD *)(uiBaseAddr + 0x0F82E38);

@@ -287,7 +287,7 @@ public:
     struct vrr_caps_s {
       uint16_t            min_refresh          =   0;
       uint16_t            max_refresh          =   0;
-      char                type [32]            = "NVIDIA G-SYNC";
+      char                type [32]            = "Fixed Refresh";
     } vrr;
 
     struct nvapi_ctx_s {
