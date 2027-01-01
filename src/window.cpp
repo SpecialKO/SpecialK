@@ -1285,6 +1285,12 @@ ActivateWindow ( HWND hWnd,
 
     SK_Steam_ProcessWindowActivation (active);
 
+    if (! active)
+    {
+      SK_DInput8_OnFocusLost ();
+      SK_DInput7_OnFocusLost ();
+    }
+
     HWND hWndFocus =
       SK_GetFocus ();
 

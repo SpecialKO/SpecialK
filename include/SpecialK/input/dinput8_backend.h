@@ -4495,6 +4495,14 @@ using IDirectInput8W_EnumDevices_pfn = HRESULT (WINAPI *)(
   DWORD                    dwFlags
 );
 
+using IDirectInputDevice8W_Acquire_pfn = HRESULT (WINAPI *)(
+  LPDIRECTINPUTDEVICE8W This
+);
+
+using IDirectInputDevice8W_Unacquire_pfn = HRESULT (WINAPI *)(
+  LPDIRECTINPUTDEVICE8W This
+);
+
 using IDirectInputDevice8W_GetDeviceState_pfn = HRESULT (WINAPI *)(
   LPDIRECTINPUTDEVICE8W This,
   DWORD                 cbData,
@@ -4520,6 +4528,14 @@ using IDirectInput8A_EnumDevices_pfn = HRESULT (WINAPI *)(
   LPDIENUMDEVICESCALLBACKA lpCallback,
   LPVOID                   pvRef,
   DWORD                    dwFlags
+);
+
+using IDirectInputDevice8A_Acquire_pfn = HRESULT (WINAPI *)(
+  LPDIRECTINPUTDEVICE8A This
+);
+
+using IDirectInputDevice8A_Unacquire_pfn = HRESULT (WINAPI *)(
+  LPDIRECTINPUTDEVICE8A This
 );
 
 using IDirectInputDevice8A_GetDeviceState_pfn = HRESULT (WINAPI *)(
@@ -4548,6 +4564,8 @@ struct SK_DI8_Keyboard {
   uint8_t               state [512] = { };
   DWORD                 coop_level  = 0; // The level the game requested, not necessarily
                                          //   its current state (changes based on UI).
+  std::atomic_bool      exclusive   = false; // The game asked for DISCL_EXCLUSIVE, SK never grants it
+  std::atomic_bool      acquired    = false;
 };
 
 struct SK_DI8_Mouse {
@@ -4567,6 +4585,14 @@ __declspec (noinline)
 SK_DI8_Mouse*
 WINAPI
 SK_Input_GetDI8Mouse (void);
+
+// True while Windows would be withholding keyboard messages from the game,
+//   because it has acquired the keyboard in exclusive mode.
+bool SK_DInput8_IsKeyboardExclusive (void);
+void SK_DInput8_OnFocusLost         (void);
+
+// Logs (once) that a game does not get the exclusive access it has asked for
+void SK_DInput_LogExclusiveKeyboard (int version);
 
 
 __declspec (noinline)
