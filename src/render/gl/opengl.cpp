@@ -155,11 +155,7 @@ __declspec (noinline) void WINAPI glFramebufferTexture_SK      (GLenum target,  
 __declspec (noinline) void WINAPI glFramebufferTexture2D_SK    (GLenum target,      GLenum attachment, GLenum textarget, GLuint texture, GLint level);
 
 void
-WaitForInit_GL (void)
-{
-  return;
-  //SK_Thread_SpinUntilFlagged (&__gl_ready);
-}
+SK_GL_EnsureImports (void);
 
 static
 HMODULE local_gl = nullptr;
@@ -1388,7 +1384,7 @@ BOOL
 WINAPI
 wglMakeCurrent (HDC hDC, HGLRC hglrc)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_TLS* pTLS =
     SK_TLS_Bottom ();
@@ -1415,7 +1411,7 @@ BOOL
 WINAPI
 wglDeleteContext (HGLRC hglrc)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_TLS* pTLS =
     SK_TLS_Bottom ();
@@ -1857,6 +1853,7 @@ struct SK_IndirectX_InteropCtx
     HMONITOR                               hMonitor = nullptr;
     RECT                                   lastKnownRect = { };
     D3D11_VIEWPORT                         viewport      = { };
+    UINT                                   failures      = 0; // Attempts to create a SwapChain since the last success
   } output;
 
   SK_IndirectX_PresentManager              present_man;
@@ -2045,7 +2042,11 @@ SK_IndirectX_PresentManager::Present (SK_IndirectX_InteropCtx *pCtx, int Interva
 }
 
 static HWND hwndLast;
-static concurrency::concurrent_unordered_map <HDC, SK_IndirectX_InteropCtx>
+
+// One per-window, because a window can only have one Flip Model SwapChain.
+//
+//   Games may use more than one HDC for the same window over time.
+static concurrency::concurrent_unordered_map <HWND, SK_IndirectX_InteropCtx>
                                                                _interop_contexts;
 
 #include <../imgui/font_awesome.h>
@@ -2427,14 +2428,24 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
 
 
 
-  if ( ( compatible_dc && init_.get ()[thread_hglrc] ) || config.apis.dxgi.d3d11.hook )
+  HWND hWnd =
+    WindowFromDC (hDC);// pTLS_gl.current_hdc);
+
+  // There is no window to present to, and the real SwapBuffers must not be called (see below)
+  if (hWnd == nullptr && config.apis.dxgi.d3d11.hook)
   {
-    HWND hWnd =
-      WindowFromDC (hDC);// pTLS_gl.current_hdc);
+    glFlush ();
+
+    return TRUE;
+  }
+
+  if ( hWnd != nullptr &&
+     ( ( compatible_dc && init_.get ()[thread_hglrc] ) || config.apis.dxgi.d3d11.hook ) )
+  {
     hwndLast      = hWnd;
 
     SK_IndirectX_InteropCtx& dx_gl_interop =
-                                  _interop_contexts [hDC];
+                                  _interop_contexts [hWnd];
 
     auto& pDevice    = dx_gl_interop.d3d11.pDevice;
     auto& pDevCtx    = dx_gl_interop.d3d11.pDevCtx;
@@ -2652,17 +2663,15 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
 
     else if (SK_GL_OnD3D11)
     {
-      if (hWnd != 0)
+      // None of the interop resources depend on the HDC
+      dx_gl_interop.gl.hdc = hDC;
+
+      if      (dx_gl_interop.output.hMonitor != hMonitor)     dx_gl_interop.stale = true;
+      else if (dx_gl_interop.gl.hglrc        != thread_hglrc) dx_gl_interop.stale = true;
+      else
       {
-        if      (dx_gl_interop.output.hWnd     != hWnd)         dx_gl_interop.stale = true;
-        else if (dx_gl_interop.output.hMonitor != hMonitor)     dx_gl_interop.stale = true;
-        else if (dx_gl_interop.gl.hdc          != hDC)          dx_gl_interop.stale = true;
-        else if (dx_gl_interop.gl.hglrc        != thread_hglrc) dx_gl_interop.stale = true;
-        else
-        {
-          if (! EqualRect (&rcWnd, &dx_gl_interop.output.lastKnownRect))
-                                    dx_gl_interop.stale = true;
-        }
+        if (! EqualRect (&rcWnd, &dx_gl_interop.output.lastKnownRect))
+                                  dx_gl_interop.stale = true;
       }
     }
 
@@ -2719,6 +2728,13 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
       IUnknown_AtomicRelease ((void **)&dx_gl_interop.output.backbuffer.image.p);
       IUnknown_AtomicRelease ((void **)&dx_gl_interop.output.backbuffer.rtv.p);
 
+      // These names mean something else (i.e. one of the game's own objects) in another context
+      if (dx_gl_interop.gl.hglrc != thread_hglrc)
+      {
+        dx_gl_interop.gl.fbo       = 0;
+        dx_gl_interop.gl.color_rbo = 0;
+      }
+
       if (                    0 != dx_gl_interop.gl.fbo) {
         glDeleteFramebuffers  (1, &dx_gl_interop.gl.fbo);
                                    dx_gl_interop.gl.fbo = 0;
@@ -2773,9 +2789,44 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
 
         SK_GL_CheckSRGB (&desc1.Format);
 
-        SK_GL_CreateInteropSwapChain ( pFactory, dx_gl_interop.d3d11.pDevice,
-                                         dx_gl_interop.output.hWnd,
-                                           &desc1, &pSwapChain.p );
+        // A failure is retried every frame, do not repeat everything that is logged
+        const bool was_silent = dll_log->silent;
+
+        if (dx_gl_interop.output.failures > 0)
+          dll_log->silent = true;
+
+        HRESULT hr =
+          SK_GL_CreateInteropSwapChain ( pFactory, dx_gl_interop.d3d11.pDevice,
+                                           dx_gl_interop.output.hWnd,
+                                             &desc1, &pSwapChain.p );
+
+        dll_log->silent = was_silent;
+
+        if (FAILED (hr) || pSwapChain == nullptr)
+        {
+          if (dx_gl_interop.output.failures++ == 0)
+          {
+            SK_LOG0 ( ( L" Could not create a SwapChain for HWND=%p (%ws), "
+                        L"no frames can be presented until this succeeds",
+                          hWnd, SK_DescribeHRESULT (hr) ),
+                        L"  GLDX11  " );
+          }
+
+          pSwapChain = nullptr;
+
+          // Drop the frame and try again on the next one.
+          //
+          //   * The real SwapBuffers must never be called, it cannot display anything in
+          //       a window that has a Flip Model SwapChain and the first call activates
+          //         driver features such as NVIDIA's DXGI layer.
+          return TRUE;
+        }
+
+        if (std::exchange (dx_gl_interop.output.failures, 0) > 0)
+        {
+          SK_LOG0 ( ( L" SwapChain for HWND=%p was created after previous failures", hWnd ),
+                      L"  GLDX11  " );
+        }
 
         pFactory->MakeWindowAssociation ( dx_gl_interop.output.hWnd,
                                             DXGI_MWA_NO_ALT_ENTER |
@@ -3238,7 +3289,7 @@ BOOL
 WINAPI
 wglSwapBuffers (HDC hDC)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_LOG1 ( ( L"[%x (tid=%04x)]  wglSwapBuffers (hDC=%x)", WindowFromDC (hDC), SK_Thread_GetCurrentId (), hDC ),
               L" OpenGL32 " );
@@ -3290,7 +3341,7 @@ BOOL
 WINAPI
 SwapBuffers (HDC hDC)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_LOG1 ( ( L"[%x (tid=%04x)]  SwapBuffers (hDC=%x)", WindowFromDC (hDC), SK_Thread_GetCurrentId (), hDC ),
               L" OpenGL32 " );
@@ -3358,7 +3409,7 @@ wglSwapMultipleBuffers (UINT n, const WGLSWAP* ps)
   if (ps == nullptr)
     return 0;
 
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_LOG0 ( ( L"wglSwapMultipleBuffers [%lu]", n ), L" OpenGL32 " );
 
@@ -3811,6 +3862,48 @@ SK::OpenGL::getPipelineStatsDesc (void)
 static volatile LONG
  __SK_GL_initialized = FALSE;
 
+// If SK is the game's OpenGL32.dll, games may call these functions before SK_HookGL (...)
+//   has run. Do not wait for it, the driver and SK's own initialization call them too.
+void
+SK_GL_EnsureImports (void)
+{
+  static const bool bIsLocalDLL =
+    StrStrIW (SK_GetDLLName ().c_str (), L"OpenGL32.dll");
+
+  // SK_HookGL (...) sets everything up using hooks otherwise
+  if ((! bIsLocalDLL) || ReadPointerAcquire ((volatile PVOID *)&cs_gl_ctx) != nullptr)
+    return;
+
+  SK_LoadRealGL ();
+
+  wgl_get_proc_address =
+    (wglGetProcAddress_pfn)SK_GetProcAddress      (local_gl, "wglGetProcAddress");
+  wgl_swap_buffers =
+    (wglSwapBuffers_pfn)SK_GetProcAddress         (local_gl, "wglSwapBuffers");
+  wgl_make_current =
+    (wglMakeCurrent_pfn)SK_GetProcAddress         (local_gl, "wglMakeCurrent");
+  wgl_share_lists =
+    (wglShareLists_pfn)SK_GetProcAddress          (local_gl, "wglShareLists");
+  wgl_create_context =
+    (wglCreateContext_pfn)SK_GetProcAddress       (local_gl, "wglCreateContext");
+  wgl_choose_pixel_format =
+    (wglChoosePixelFormat_pfn)SK_GetProcAddress   (local_gl, "wglChoosePixelFormat");
+  wgl_set_pixel_format =
+    (wglSetPixelFormat_pfn)SK_GetProcAddress      (local_gl, "wglSetPixelFormat");
+  wgl_delete_context =
+    (wglDeleteContext_pfn)SK_GetProcAddress       (local_gl, "wglDeleteContext");
+  wgl_swap_multiple_buffers =
+    (wglSwapMultipleBuffers_pfn)SK_GetProcAddress (local_gl, "wglSwapMultipleBuffers");
+
+  // Multiple threads may end up here, they all get the same function addresses.
+  //   The lock is set last, because it marks all of this as finished.
+  auto pLock =
+    new SK_Thread_HybridSpinlock (/*512*/);
+
+  if (InterlockedCompareExchangePointer ((PVOID *)&cs_gl_ctx, pLock, nullptr) != nullptr)
+    delete pLock;
+}
+
 DWORD
 WINAPI
 SK_HookGL (LPVOID)
@@ -3829,9 +3922,6 @@ SK_HookGL (LPVOID)
   {
     const wchar_t* wszBackendDLL (L"OpenGL32.dll");
 
-    cs_gl_ctx =
-      new SK_Thread_HybridSpinlock (/*512*/);
-
     if ( StrStrIW ( SK_GetDLLName ().c_str (),
                       wszBackendDLL )
        )
@@ -3839,24 +3929,7 @@ SK_HookGL (LPVOID)
       SK_Modules->LoadLibrary (L"gdi32.dll");
       SK_LoadRealGL ();
 
-      wgl_get_proc_address =
-        (wglGetProcAddress_pfn)SK_GetProcAddress      (local_gl, "wglGetProcAddress");
-      wgl_swap_buffers =
-        (wglSwapBuffers_pfn)SK_GetProcAddress         (local_gl, "wglSwapBuffers");
-      wgl_make_current =
-        (wglMakeCurrent_pfn)SK_GetProcAddress         (local_gl, "wglMakeCurrent");
-      wgl_share_lists =
-        (wglShareLists_pfn)SK_GetProcAddress          (local_gl, "wglShareLists");
-      wgl_create_context =
-        (wglCreateContext_pfn)SK_GetProcAddress       (local_gl, "wglCreateContext");
-      wgl_choose_pixel_format =
-        (wglChoosePixelFormat_pfn)SK_GetProcAddress   (local_gl, "wglChoosePixelFormat");
-      wgl_set_pixel_format =
-        (wglSetPixelFormat_pfn)SK_GetProcAddress      (local_gl, "wglSetPixelFormat");
-      wgl_delete_context =
-        (wglDeleteContext_pfn)SK_GetProcAddress       (local_gl, "wglDeleteContext");
-      wgl_swap_multiple_buffers =
-        (wglSwapMultipleBuffers_pfn)SK_GetProcAddress (local_gl, "wglSwapMultipleBuffers");
+      SK_GL_EnsureImports ();
 
       pTLS->render->gl->ctx_init_thread = true;
     }
@@ -3875,6 +3948,9 @@ SK_HookGL (LPVOID)
     else
     {
       SK_LOG0 ( (L"Hooking OpenGL"), L" OpenGL32 " );
+
+      cs_gl_ctx =
+        new SK_Thread_HybridSpinlock (/*512*/);
 
       SK_LoadRealGL ();
 
@@ -4801,7 +4877,7 @@ WINAPI
 wglChoosePixelFormat ( HDC                     hDC,
                  const PIXELFORMATDESCRIPTOR* ppfd )
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
 
   // As a game's local OpenGL32.dll, gdi32's ChoosePixelFormat comes here, and the
@@ -4941,7 +5017,7 @@ wglSetPixelFormat ( HDC                    hDC,
                     int                    iPixelFormat,
               const PIXELFORMATDESCRIPTOR *ppfd )
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_LOG0 ( ( L"[%08x (tid=%04x)]  wglSetPixelFormat "
               L"(hDC=%x, iPixelFormat=%i)\t[%ws]",
@@ -5160,7 +5236,7 @@ HGLRC
 WINAPI
 wglCreateContext (HDC hDC)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   // Intel's ICD (igxelpicd64.dll) has been seen calling opengl32!wglCreateContext
   //   from inside the wglCreateContextAttribsARB call made below (3.2 compatibility
@@ -5227,7 +5303,7 @@ BOOL
 WINAPI
 wglShareLists (HGLRC ctx0, HGLRC ctx1)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_LOG0 ( ( L"[%08x (tid=%04x)]  wglShareLists "
               L"(ctx0=%x, ctx1=%x)\t[%ws]",
