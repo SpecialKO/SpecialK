@@ -1,7 +1,16 @@
-﻿27.1.1.8
+﻿27.1.1.9
+========
+ + Added thread id/name, CPU busy time and task start time to PerfEvent summary
+     at DLL unload for Initialization Profiling.
+ + Added virtual markers for "[First Frame Drawn]" and "[Basic Init Finished]"
+     to "Initialization Steps" summary in SK's log.
+
+27.1.1.8
 ========
  + Optimize NvAPI library init (~150 ms faster) by deferring ReBAR driver
      profile setting lookup until the control panel requests it.
+ + Speed-up Async Init = false boot by a constant 500 ms, by not waiting on a
+     thread that cannot start execution (loader lock owned) to timeout.
 
 27.1.1.7
 ========
