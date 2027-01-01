@@ -1853,6 +1853,7 @@ struct SK_IndirectX_InteropCtx
     HMONITOR                               hMonitor = nullptr;
     RECT                                   lastKnownRect = { };
     D3D11_VIEWPORT                         viewport      = { };
+    UINT                                   failures      = 0; // Attempts to create a SwapChain since the last success
   } output;
 
   SK_IndirectX_PresentManager              present_man;
@@ -2041,7 +2042,11 @@ SK_IndirectX_PresentManager::Present (SK_IndirectX_InteropCtx *pCtx, int Interva
 }
 
 static HWND hwndLast;
-static concurrency::concurrent_unordered_map <HDC, SK_IndirectX_InteropCtx>
+
+// One per-window, because a window can only have one Flip Model SwapChain.
+//
+//   Games may use more than one HDC for the same window over time.
+static concurrency::concurrent_unordered_map <HWND, SK_IndirectX_InteropCtx>
                                                                _interop_contexts;
 
 #include <../imgui/font_awesome.h>
@@ -2423,14 +2428,24 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
 
 
 
-  if ( ( compatible_dc && init_.get ()[thread_hglrc] ) || config.apis.dxgi.d3d11.hook )
+  HWND hWnd =
+    WindowFromDC (hDC);// pTLS_gl.current_hdc);
+
+  // There is no window to present to, and the real SwapBuffers must not be called (see below)
+  if (hWnd == nullptr && config.apis.dxgi.d3d11.hook)
   {
-    HWND hWnd =
-      WindowFromDC (hDC);// pTLS_gl.current_hdc);
+    glFlush ();
+
+    return TRUE;
+  }
+
+  if ( hWnd != nullptr &&
+     ( ( compatible_dc && init_.get ()[thread_hglrc] ) || config.apis.dxgi.d3d11.hook ) )
+  {
     hwndLast      = hWnd;
 
     SK_IndirectX_InteropCtx& dx_gl_interop =
-                                  _interop_contexts [hDC];
+                                  _interop_contexts [hWnd];
 
     auto& pDevice    = dx_gl_interop.d3d11.pDevice;
     auto& pDevCtx    = dx_gl_interop.d3d11.pDevCtx;
@@ -2648,17 +2663,15 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
 
     else if (SK_GL_OnD3D11)
     {
-      if (hWnd != 0)
+      // None of the interop resources depend on the HDC
+      dx_gl_interop.gl.hdc = hDC;
+
+      if      (dx_gl_interop.output.hMonitor != hMonitor)     dx_gl_interop.stale = true;
+      else if (dx_gl_interop.gl.hglrc        != thread_hglrc) dx_gl_interop.stale = true;
+      else
       {
-        if      (dx_gl_interop.output.hWnd     != hWnd)         dx_gl_interop.stale = true;
-        else if (dx_gl_interop.output.hMonitor != hMonitor)     dx_gl_interop.stale = true;
-        else if (dx_gl_interop.gl.hdc          != hDC)          dx_gl_interop.stale = true;
-        else if (dx_gl_interop.gl.hglrc        != thread_hglrc) dx_gl_interop.stale = true;
-        else
-        {
-          if (! EqualRect (&rcWnd, &dx_gl_interop.output.lastKnownRect))
-                                    dx_gl_interop.stale = true;
-        }
+        if (! EqualRect (&rcWnd, &dx_gl_interop.output.lastKnownRect))
+                                  dx_gl_interop.stale = true;
       }
     }
 
@@ -2715,6 +2728,13 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
       IUnknown_AtomicRelease ((void **)&dx_gl_interop.output.backbuffer.image.p);
       IUnknown_AtomicRelease ((void **)&dx_gl_interop.output.backbuffer.rtv.p);
 
+      // These names mean something else (i.e. one of the game's own objects) in another context
+      if (dx_gl_interop.gl.hglrc != thread_hglrc)
+      {
+        dx_gl_interop.gl.fbo       = 0;
+        dx_gl_interop.gl.color_rbo = 0;
+      }
+
       if (                    0 != dx_gl_interop.gl.fbo) {
         glDeleteFramebuffers  (1, &dx_gl_interop.gl.fbo);
                                    dx_gl_interop.gl.fbo = 0;
@@ -2769,9 +2789,44 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
 
         SK_GL_CheckSRGB (&desc1.Format);
 
-        SK_GL_CreateInteropSwapChain ( pFactory, dx_gl_interop.d3d11.pDevice,
-                                         dx_gl_interop.output.hWnd,
-                                           &desc1, &pSwapChain.p );
+        // A failure is retried every frame, do not repeat everything that is logged
+        const bool was_silent = dll_log->silent;
+
+        if (dx_gl_interop.output.failures > 0)
+          dll_log->silent = true;
+
+        HRESULT hr =
+          SK_GL_CreateInteropSwapChain ( pFactory, dx_gl_interop.d3d11.pDevice,
+                                           dx_gl_interop.output.hWnd,
+                                             &desc1, &pSwapChain.p );
+
+        dll_log->silent = was_silent;
+
+        if (FAILED (hr) || pSwapChain == nullptr)
+        {
+          if (dx_gl_interop.output.failures++ == 0)
+          {
+            SK_LOG0 ( ( L" Could not create a SwapChain for HWND=%p (%ws), "
+                        L"no frames can be presented until this succeeds",
+                          hWnd, SK_DescribeHRESULT (hr) ),
+                        L"  GLDX11  " );
+          }
+
+          pSwapChain = nullptr;
+
+          // Drop the frame and try again on the next one.
+          //
+          //   * The real SwapBuffers must never be called, it cannot display anything in
+          //       a window that has a Flip Model SwapChain and the first call activates
+          //         driver features such as NVIDIA's DXGI layer.
+          return TRUE;
+        }
+
+        if (std::exchange (dx_gl_interop.output.failures, 0) > 0)
+        {
+          SK_LOG0 ( ( L" SwapChain for HWND=%p was created after previous failures", hWnd ),
+                      L"  GLDX11  " );
+        }
 
         pFactory->MakeWindowAssociation ( dx_gl_interop.output.hWnd,
                                             DXGI_MWA_NO_ALT_ENTER |
