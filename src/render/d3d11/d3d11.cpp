@@ -6266,9 +6266,6 @@ D3D11Dev_CreateTexture2DCore_Impl (
            GetFileAttributes (wszTex) != INVALID_FILE_ATTRIBUTES )
       {
 
-        bool typeless =
-          StrStrIW (wszTex, L"_TYPELESS");
-
         HRESULT hr = E_UNEXPECTED;
 
         DirectX::TexMetadata mdata;
@@ -6283,10 +6280,16 @@ D3D11Dev_CreateTexture2DCore_Impl (
               SK_D3D11_DeclareTexInjectScope (pTLS)
             );
 
-            if (typeless)
+            const DXGI_FORMAT typeless_format =
+              DirectX::MakeTypeless (mdata.format);
+
+            // A DDS file always has a typed format, but the game can only create its
+            //   views if the texture is TYPELESS like the one that it asked for.
+            if (StrStrIW (wszTex, L"_TYPELESS") || pDesc->Format == typeless_format)
             {
-              mdata.format =
-                DirectX::MakeTypeless (mdata.format);
+              // CreateTexture (...) fails unless the images have the same format
+              if (img.OverrideFormat (typeless_format))
+                mdata.format =        typeless_format;
             }
 
             if (SUCCEEDED ((hr = DirectX::CreateTexture (This,
