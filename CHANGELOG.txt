@@ -1,6 +1,12 @@
 ﻿27.1.1.4
 ========
- + Prevent "GOG.com Input wrapper" XInput DLL from loading twice and exploding.
+ + Ignore XInputGetCapabilitiesEx (...) if "GOG.com Input wrapper" is loaded
+     as XInput1_4.dll, because GOG's wrapper does not implement the correct
+       4-argument function on ordinal 108. * Fixes FFX/X-2 GOG release crash.
+ + Add checks for unnamed ordinal 103 before trusting that a DLL wrapping
+     XInput1_4 actually implements ordinal 108. If this DLL export has a name,
+       then it is unofficial and probably does not implement these undocumented
+         APIs.
 
 27.1.1.3
 ========

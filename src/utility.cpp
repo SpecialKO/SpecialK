@@ -995,6 +995,44 @@ SK_GetProcAddress (const wchar_t* wszModule, const char* szFunc)
   return nullptr;
 }
 
+// Checks the export table of a loaded DLL for a name that refers to an ordinal
+bool
+SK_IsOrdinalNamed (HMODULE hMod, WORD wOrdinal) noexcept
+{
+  // The low bits are set on modules loaded as data files, which
+  //   do not have their sections mapped to the expected addresses.
+  if (hMod == nullptr || (reinterpret_cast <uintptr_t> (hMod) & 0x3) != 0)
+    return false;
+
+  const auto* pBase =
+    reinterpret_cast <const uint8_t *> (hMod);
+
+  const auto* pNT =
+    reinterpret_cast <const IMAGE_NT_HEADERS *> (
+      pBase + reinterpret_cast <const IMAGE_DOS_HEADER *> (pBase)->e_lfanew
+    );
+
+  const auto& export_dir =
+    pNT->OptionalHeader.DataDirectory [IMAGE_DIRECTORY_ENTRY_EXPORT];
+
+  if (export_dir.VirtualAddress == 0)
+    return false;
+
+  const auto* pExports =
+    reinterpret_cast <const IMAGE_EXPORT_DIRECTORY *> (pBase + export_dir.VirtualAddress);
+
+  const auto* pNameOrdinals =
+    reinterpret_cast <const WORD *> (pBase + pExports->AddressOfNameOrdinals);
+
+  for (DWORD i = 0; i < pExports->NumberOfNames; ++i)
+  {
+    if (pExports->Base + pNameOrdinals [i] == wOrdinal)
+      return true;
+  }
+
+  return false;
+}
+
 std::wstring
 SK_GetModuleFullName (HMODULE hDll)
 {

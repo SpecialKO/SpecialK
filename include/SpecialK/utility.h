@@ -323,6 +323,7 @@ wchar_t*       SK_StripUserNameFromPathW    (wchar_t* wszInOut);
 
 FARPROC WINAPI SK_GetProcAddress            (const HMODULE  hMod,      const char* szFunc) noexcept;
 FARPROC WINAPI SK_GetProcAddress            (const wchar_t* wszModule, const char* szFunc);
+bool           SK_IsOrdinalNamed            (HMODULE hMod, WORD wOrdinal) noexcept; // True if an export has a name, not just an ordinal
 
 
 std::wstring

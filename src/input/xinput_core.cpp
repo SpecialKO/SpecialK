@@ -2073,6 +2073,10 @@ XInputSetState9_1_0_Detour (
 }
 
 
+static bool
+SK_XInput_IsGOGDLL ( const std::filesystem::path& path_to_dll,
+                     std::wstring*          pOriginalFilename = nullptr );
+
 void
 SK_Input_HookXInputContext (SK_XInputContext::instance_s* pCtx)
 {
@@ -2170,6 +2174,18 @@ SK_Input_HookXInputContext (SK_XInputContext::instance_s* pCtx)
       SK_GetProcAddress ( pCtx->wszModuleName,
                                 XINPUT_POWEROFF_ORDINAL );
 
+  // Microsoft's DLLs never name ordinal 103; if it has a name, then it is some
+  //   unrelated function and must not be hooked or called as XInputPowerOff.
+  //
+  if (pCtx->XInputPowerOff_Target != nullptr &&
+      SK_IsOrdinalNamed (pCtx->hMod, 103))
+  {
+    SK_LOGi0 ( L"Not using XInputPowerOff (103) from '%ws', because ordinal 103"
+               L" has a name.", pCtx->wszModuleName );
+
+    pCtx->XInputPowerOff_Target = nullptr;
+  }
+
   // Down-level (XInput 9_1_0) does not have XInputPowerOff (103)
   //
   if (pCtx->XInputPowerOff_Target != nullptr)
@@ -2183,6 +2199,31 @@ SK_Input_HookXInputContext (SK_XInputContext::instance_s* pCtx)
   pCtx->XInputGetCapabilitiesEx_Target =
       SK_GetProcAddress ( pCtx->wszModuleName,
                                 XINPUT_GETCAPABILITIES_EX_ORDINAL );
+
+  // Ordinal 108 is not always XInputGetCapabilitiesEx in third-party DLLs, and
+  //   calling a function that has different arguments corrupts the stack.
+  //
+  //  * Microsoft's DLLs always have XInputPowerOff (103) too, and no name.
+  //
+  //  * GOG's input wrapper has an unrelated 2-argument function there.
+  //
+  if (pCtx->XInputGetCapabilitiesEx_Target != nullptr)
+  {
+    const wchar_t* wszReason =
+      pCtx->XInputPowerOff_Target == nullptr         ? L"it has no XInputPowerOff (103)"  :
+      SK_IsOrdinalNamed (pCtx->hMod, 108)            ? L"ordinal 108 has a name"          :
+      SK_XInput_IsGOGDLL (
+                  SK_GetModuleFullName (pCtx->hMod)) ? L"it is GOG's input wrapper"      :
+                                                     nullptr;
+
+    if (wszReason != nullptr)
+    {
+      SK_LOGi0 ( L"Not using XInputGetCapabilitiesEx (108) from '%ws', because %ws.",
+                   pCtx->wszModuleName, wszReason );
+
+      pCtx->XInputGetCapabilitiesEx_Target = nullptr;
+    }
+  }
 
   // Down-level (XInput 9_1_0) does not have XInputGetCapabilitiesEx (108)
   //
@@ -3604,7 +3645,7 @@ SK_XInput_IsMicrosoftDLL ( const std::filesystem::path& path_to_dll,
 
 static bool
 SK_XInput_IsGOGDLL ( const std::filesystem::path& path_to_dll,
-                     std::wstring*          pOriginalFilename = nullptr )
+                     std::wstring*          pOriginalFilename )
 {
   const std::wstring dll_path =
     path_to_dll.wstring ();
@@ -3757,10 +3798,9 @@ SK_Input_PreHookXInput (void)
         if (! import_test.used)
           continue;
 
-        // Microsoft and GOG's XInput DLLs do not remap input, and the newest ones forward
+        // Microsoft's XInput DLLs do not remap input, and the newest ones forward
         //   their calls to XInput1_4, which must not be a copy of themselves.
-        if (SK_XInput_IsMicrosoftDLL (versioned_dll) ||
-            SK_XInput_IsGOGDLL       (versioned_dll))
+        if (SK_XInput_IsMicrosoftDLL (versioned_dll))
         {
           SK_LOGi0 ( L"Ignoring XInput DLL '%ws' because it is not compatible.",
                        versioned_dll.wstring ().c_str () );
