@@ -1,4 +1,12 @@
-﻿27.1.1.4
+﻿27.1.1.5
+========
+ + Added Just Cause 4's crash reporter (CrashSender1403.exe) to blacklist.
+ + Disable SteamAPI code in Just Cause 4 because it has the same anti-tamper as
+     Just Cause 3 did.
+ + Remove SK_ShowWindowAsync (...) call at SK shutdown, because it can cause
+     ReShade to trip over its own locks and cause Unity games to hang at exit.
+
+27.1.1.4
 ========
  + Ignore XInputGetCapabilitiesEx (...) if "GOG.com Input wrapper" is loaded
      as XInput1_4.dll, because GOG's wrapper does not implement the correct
