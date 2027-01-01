@@ -1,4 +1,9 @@
-﻿27.1.1.7
+﻿27.1.1.8
+========
+ + Optimize NvAPI library init (~150 ms faster) by deferring ReBAR driver
+     profile setting lookup until the control panel requests it.
+
+27.1.1.7
 ========
  + Fix crash in OpenGL games that use more than one HDC for a window.      #484
  + Fix crash in OpenGL games that play videos using DirectDraw.            #485

@@ -1931,7 +1931,8 @@ SK_StartupCore (const wchar_t* backend, void* callback)
     return false;
   }
 
-  SK_Thread_ScopedPriority _(THREAD_PRIORITY_TIME_CRITICAL);
+  SK_Thread_ScopedPriority
+            scoped_prio (THREAD_PRIORITY_TIME_CRITICAL);
 
  try
  {
@@ -2014,6 +2015,9 @@ SK_StartupCore (const wchar_t* backend, void* callback)
       return true;
     }
   }
+
+  // After the injection delay, so that the delay is not counted
+  SK_PROFILE_FIRST_CALL
 
   __SK_BootedCore = backend;
 

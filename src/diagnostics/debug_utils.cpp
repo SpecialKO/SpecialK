@@ -4678,6 +4678,26 @@ SK_NtLdr_LockLoaderLock (ULONG Flags, ULONG* State, ULONG_PTR* Cookie)
     LdrLockLoaderLock (Flags, State, Cookie);
 }
 
+// New threads cannot start running while the calling thread owns this lock
+bool
+WINAPI
+SK_NtLdr_IsLoaderLockOwner (void)
+{
+  static constexpr size_t _LoaderLockOffset = // PEB::LoaderLock
+    sizeof (void *) == 8 ? 0x110 : 0xA0;
+
+  const auto* pLoaderLock =
+    *reinterpret_cast <RTL_CRITICAL_SECTION **> (
+      reinterpret_cast <uint8_t *> (NtCurrentTeb ()->ProcessEnvironmentBlock)
+                                  + _LoaderLockOffset );
+
+  return
+    pLoaderLock != nullptr &&
+    static_cast <DWORD> (
+      reinterpret_cast <uintptr_t> (pLoaderLock->OwningThread)
+                        ) == GetCurrentThreadId ();
+}
+
 extern "C"
 NTSTATUS
 WINAPI

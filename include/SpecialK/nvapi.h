@@ -260,6 +260,9 @@ extern SK_LazyGlobal <NV_GET_CURRENT_SLI_STATE> SK_NV_sli_state;
 DWORD SK_NvAPI_DRS_GetDWORD (NvU32 setting_id);
 bool  SK_NvAPI_DRS_SetDWORD (NvU32 setting_id, DWORD dwValue);
 
+// Starts an async query on first call; returns true once nvapi.rebar is valid
+bool  SK_NvAPI_QueryReBarState (void);
+
 extern void     SK_NV_AdaptiveSyncControl ();
 
 

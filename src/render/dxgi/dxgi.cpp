@@ -9448,8 +9448,11 @@ SK_HookDXGI (void)
       //   because this could deadlock otherwise.
       if (hSecondaryThread != 0)
       {
-        WaitForSingleObject (hSecondaryThread, 500UL);
-        SK_CloseHandle      (hSecondaryThread);
+        // If we own the loader lock, then that thread never even started!
+        if (! SK_NtLdr_IsLoaderLockOwner ())
+          WaitForSingleObject (hSecondaryThread, 500UL);
+
+        SK_CloseHandle        (hSecondaryThread);
       }
     }
 

@@ -2249,7 +2249,12 @@ SK_Display_ResolutionSelectUI (bool bMarkDirty)
 
   if (sk::NVAPI::nv_hardware)
   {
-    if (rb.nvapi.rebar)
+    const bool rebar_known =
+      SK_NvAPI_QueryReBarState ();
+
+    if (! rebar_known)
+         ImGui::TextUnformatted ("...");
+    else if (rb.nvapi.rebar)
          ImGui::TextColored ( ImVec4 (0.f, 1.f, 0.f, 1.f), "On " );
     else ImGui::TextColored ( ImVec4 (1.f, 1.f, 0.f, 1.f), "Off " );
 
@@ -2267,7 +2272,7 @@ SK_Display_ResolutionSelectUI (bool bMarkDirty)
       ImGui::EndTooltip      ( );
     }
 
-    if (configure_rebar)
+    if (configure_rebar && rebar_known)
     {
       ImGui::OpenPopup         ("ReBarSubMenu");
       ImGui::SetNextWindowSize (ImVec2 (-1.0f, -1.0f), ImGuiCond_Always);

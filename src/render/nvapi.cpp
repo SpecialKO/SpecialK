@@ -2740,9 +2740,6 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
 
       if (! SK_IsRunDLLInvocation ())
       {
-        SK_GetCurrentRenderBackend ().nvapi.rebar =
-          SK_NvAPI_DRS_GetDWORD (0x000F00BA) != 0x0;
-
         SK_CreateFuncHook (      L"NvAPI_DRS_GetSetting",
                                    NvAPI_QueryInterface (0x73BF8338),
                                    NvAPI_DRS_GetSetting_Detour,
@@ -4332,6 +4329,34 @@ SK_NvAPI_DRS_GetDWORD (NvU32 setting_id)
   NVAPI_CALL (DRS_DestroySession (hSession));
 
   return get_val.u32CurrentValue;
+}
+
+// Loading the driver's profile database takes > 150 ms, and only the control
+//   panel needs this, so read it on first use rather than during startup.
+//
+//  * Returns false until nvapi.rebar is valid
+bool
+SK_NvAPI_QueryReBarState (void)
+{
+  static volatile LONG __ready = FALSE;
+
+  static HANDLE hQueryThread =
+  SK_Thread_CreateEx ([](LPVOID)->DWORD
+  {
+    SK_GetCurrentRenderBackend ().nvapi.rebar =
+      SK_NvAPI_DRS_GetDWORD (0x000F00BA) != 0x0;
+
+    WriteRelease (&__ready, TRUE);
+
+    SK_Thread_CloseSelf ();
+
+    return 0;
+  }, L"[SK] NvAPI ReBAR Query");
+
+  std::ignore = hQueryThread;
+
+  return
+    ReadAcquire (&__ready) != FALSE;
 }
 
 bool
