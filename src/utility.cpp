@@ -425,6 +425,53 @@ SK_GetDocumentsDir (wchar_t* buf, uint32_t* pdwLen)
   return false;
 }
 
+_Success_(return != FALSE)
+BOOL
+WINAPI
+SK_GetUserProfileDirectoryW (
+  _In_                                       HANDLE  hToken,
+  _Out_writes_to_opt_(*lpcchSize,*lpcchSize) LPWSTR  lpProfileDir,
+  _Inout_                                    LPDWORD lpcchSize )
+{
+  using GetUserProfileDirectoryW_pfn =
+    BOOL (WINAPI *)(HANDLE, LPWSTR, LPDWORD);
+
+  // Do not initialize this using the result of LoadLibrary / GetProcAddress;
+  //   hooks on those functions may re-enter this one, and would deadlock on
+  //     the static initialization guard.
+  static std::atomic <GetUserProfileDirectoryW_pfn>
+    userenv_GetUserProfileDirectoryW = nullptr;
+
+  auto pfnGetUserProfileDirectoryW =
+    userenv_GetUserProfileDirectoryW.load ();
+
+  if (pfnGetUserProfileDirectoryW == nullptr)
+  {
+    // Bypasses SK's hooks, and the module is intentionally never freed
+    const HMODULE hModUserEnv =
+      SK_LoadLibraryExW ( L"USERENV.dll", nullptr,
+                            LOAD_LIBRARY_SEARCH_SYSTEM32 );
+
+    if (hModUserEnv != nullptr)
+    {
+      // SK_GetProcAddress is unsuitable, it applies queued hooks on first use
+      pfnGetUserProfileDirectoryW =
+        reinterpret_cast <GetUserProfileDirectoryW_pfn> (
+          GetProcAddress_Original != nullptr                                   ?
+          GetProcAddress_Original (hModUserEnv, "GetUserProfileDirectoryW")    :
+          GetProcAddress          (hModUserEnv, "GetUserProfileDirectoryW") );
+
+      userenv_GetUserProfileDirectoryW.store (pfnGetUserProfileDirectoryW);
+    }
+
+    if (pfnGetUserProfileDirectoryW == nullptr)
+      return FALSE;
+  }
+
+  return
+    pfnGetUserProfileDirectoryW (hToken, lpProfileDir, lpcchSize);
+}
+
 bool
 SK_GetUserProfileDir (wchar_t* buf, uint32_t* pdwLen)
 {
@@ -435,9 +482,9 @@ SK_GetUserProfileDir (wchar_t* buf, uint32_t* pdwLen)
   if (! OpenProcessToken (SK_GetCurrentProcess (), TOKEN_READ, &hToken.m_h))
     return false;
 
-  if (! GetUserProfileDirectoryW ( hToken.m_h, buf,
-                                     reinterpret_cast <DWORD *> (pdwLen)
-                                 )
+  if (! SK_GetUserProfileDirectoryW ( hToken.m_h, buf,
+                                        reinterpret_cast <DWORD *> (pdwLen)
+                                    )
      )
   {
     return false;
@@ -4950,7 +4997,43 @@ SK_GetUserNameExA (
   _Out_writes_to_opt_(*nSize,*nSize) LPSTR                 lpNameBuffer,
   _Inout_                            PULONG                nSize )
 {
-  return GetUserNameExA (NameFormat, lpNameBuffer, nSize);
+  using GetUserNameExA_pfn =
+    BOOLEAN (SEC_ENTRY *)(EXTENDED_NAME_FORMAT, LPSTR, PULONG);
+
+  // Do not initialize this using the result of LoadLibrary / GetProcAddress;
+  //   hooks on those functions may re-enter this one (to strip usernames from
+  //     logged paths), and would deadlock on the static initialization guard.
+  static std::atomic <GetUserNameExA_pfn>
+    secur32_GetUserNameExA = nullptr;
+
+  auto pfnGetUserNameExA =
+    secur32_GetUserNameExA.load ();
+
+  if (pfnGetUserNameExA == nullptr)
+  {
+    // Bypasses SK's hooks, and the module is intentionally never freed
+    const HMODULE hModSecur32 =
+      SK_LoadLibraryExW ( L"Secur32.dll", nullptr,
+                            LOAD_LIBRARY_SEARCH_SYSTEM32 );
+
+    if (hModSecur32 != nullptr)
+    {
+      // SK_GetProcAddress is unsuitable, it applies queued hooks on first use
+      pfnGetUserNameExA =
+        reinterpret_cast <GetUserNameExA_pfn> (
+          GetProcAddress_Original != nullptr                         ?
+          GetProcAddress_Original (hModSecur32, "GetUserNameExA")    :
+          GetProcAddress          (hModSecur32, "GetUserNameExA") );
+
+      secur32_GetUserNameExA.store (pfnGetUserNameExA);
+    }
+
+    if (pfnGetUserNameExA == nullptr)
+      return FALSE;
+  }
+
+  return
+    pfnGetUserNameExA (NameFormat, lpNameBuffer, nSize);
 }
 
 _Success_(return != 0)
@@ -4961,7 +5044,43 @@ SK_GetUserNameExW (
     _Out_writes_to_opt_(*nSize,*nSize) LPWSTR               lpNameBuffer,
     _Inout_                            PULONG               nSize )
 {
-  return GetUserNameExW (NameFormat, lpNameBuffer, nSize);
+  using GetUserNameExW_pfn =
+    BOOLEAN (SEC_ENTRY *)(EXTENDED_NAME_FORMAT, LPWSTR, PULONG);
+
+  // Do not initialize this using the result of LoadLibrary / GetProcAddress;
+  //   hooks on those functions may re-enter this one (to strip usernames from
+  //     logged paths), and would deadlock on the static initialization guard.
+  static std::atomic <GetUserNameExW_pfn>
+    secur32_GetUserNameExW = nullptr;
+
+  auto pfnGetUserNameExW =
+    secur32_GetUserNameExW.load ();
+
+  if (pfnGetUserNameExW == nullptr)
+  {
+    // Bypasses SK's hooks, and the module is intentionally never freed
+    const HMODULE hModSecur32 =
+      SK_LoadLibraryExW ( L"Secur32.dll", nullptr,
+                            LOAD_LIBRARY_SEARCH_SYSTEM32 );
+
+    if (hModSecur32 != nullptr)
+    {
+      // SK_GetProcAddress is unsuitable, it applies queued hooks on first use
+      pfnGetUserNameExW =
+        reinterpret_cast <GetUserNameExW_pfn> (
+          GetProcAddress_Original != nullptr                         ?
+          GetProcAddress_Original (hModSecur32, "GetUserNameExW")    :
+          GetProcAddress          (hModSecur32, "GetUserNameExW") );
+
+      secur32_GetUserNameExW.store (pfnGetUserNameExW);
+    }
+
+    if (pfnGetUserNameExW == nullptr)
+      return FALSE;
+  }
+
+  return
+    pfnGetUserNameExW (NameFormat, lpNameBuffer, nSize);
 }
 
 // Doesn't need to be this complicated; it's a string function, might as well optimize it.
@@ -5003,9 +5122,9 @@ SK_StripUserNameFromPathA (char* szInOut)
   {
     wchar_t wszName [MAX_PATH + 2] = { };
 
-                                 uint32_t len = MAX_PATH;
+    uint32_t                            len = MAX_PATH;
     if (SK_GetUserProfileDir (wszName, &len))
-      PathStripPathW (wszName);
+      PathStripPathW         (wszName);
     else
       *wszName = L'\0';
 
@@ -5016,9 +5135,9 @@ SK_StripUserNameFromPathA (char* szInOut)
   {
     wchar_t wszName [MAX_PATH + 2] = { };
 
-                                                 DWORD dwLen = MAX_PATH;
+    DWORD                                               dwLen = MAX_PATH;
     if (SK_GetUserNameExW (NameSamCompatible, wszName, &dwLen))
-      PathStripPathW (wszName);
+      PathStripPathW                         (wszName);
     else
       *wszName = L'\0';
 
@@ -5029,7 +5148,7 @@ SK_StripUserNameFromPathA (char* szInOut)
   {
     wchar_t wszName [MAX_PATH + 2] = { };
 
-                                           DWORD dwLen = MAX_PATH;
+    DWORD                                           dwLen = MAX_PATH;
     if (! SK_GetUserNameExW (NameDisplay, wszName, &dwLen))
       *wszName = L'\0';
 
@@ -5070,7 +5189,7 @@ SK_StripUserNameFromPathW (wchar_t* wszInOut)
 {
   if (*wszUserProfile == L'\0')
   {
-                                        uint32_t len = MAX_PATH;
+    uint32_t                                     len = MAX_PATH;
     if (! SK_GetUserProfileDir (wszUserProfile, &len))
       *wszUserProfile = L'\0';
     else
@@ -5083,7 +5202,7 @@ SK_StripUserNameFromPathW (wchar_t* wszInOut)
 
   if (*wszUserName == L'\0')
   {
-                                                       DWORD dwLen = MAX_PATH;
+    DWORD                                                     dwLen = MAX_PATH;
     if (! SK_GetUserNameExW (NameSamCompatible, wszUserName, &dwLen))
       *wszUserName = L'\0';
     else
@@ -5095,7 +5214,7 @@ SK_StripUserNameFromPathW (wchar_t* wszInOut)
 
   if (*wszUserNameDisplay == L'\0')
   {
-                                                        DWORD dwLen = MAX_PATH;
+    DWORD                                                      dwLen = MAX_PATH;
     if (! SK_GetUserNameExW (NameDisplay, wszUserNameDisplay, &dwLen))
       *wszUserNameDisplay = L'\0';
 

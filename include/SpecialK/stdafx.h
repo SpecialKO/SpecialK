@@ -273,7 +273,6 @@
 #include <processthreadsapi.h>
 
 #pragma comment (lib,    "avrt.lib")
-#pragma comment (lib,    "secur32.lib")
 #pragma comment (lib,    "wininet.lib")
 #pragma comment (lib,    "Shlwapi.lib")
 #pragma comment (lib,    "delayimp.lib")
