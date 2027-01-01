@@ -4465,19 +4465,6 @@ SK_D3D11_Draw_Impl (ID3D11DeviceContext* pDevCtx,
     //  return;
     //}
 
-    ////if (ReadAcquire (&__SK_SHENMUE_FullAspectCutscenes))
-    ////{
-    ////  if (SK_D3D11_Shaders->pixel.current.shader [dev_idx] == 0x29b11b07)
-    ////  {
-    ////    if (VertexCount == 30)
-    ////    {
-    ////      dll_log->Log ( L"Vertex Count: %lu, Start Vertex Loc: %lu",
-    ////                     VertexCount, StartVertexLocation );
-    ////      return;
-    ////    }
-    ////  }
-    ////}
-
 #ifdef _M_AMD64
     static const auto game_id =
       SK_GetCurrentGameID ();
