@@ -1,4 +1,8 @@
-﻿27.1.1.3
+﻿27.1.1.4
+========
+ + Prevent "GOG.com Input wrapper" XInput DLL from loading twice and exploding.
+
+27.1.1.3
 ========
  + Added WS_CLIPCHILDREN to SK_BORDERLESS; FMV playback in Chrono Trigger no
      longer goes completely black if SK's Borderless Window override is on.
