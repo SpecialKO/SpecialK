@@ -2121,7 +2121,7 @@ SK_StartupCore (const wchar_t* backend, void* callback)
       init_.start_time =
         SK_QueryPerf ();
 
-      game_debug->init (L"logs/game_output.log", L"w");
+      game_debug->init (L"logs/game_output.log", L"wt+,ccs=UTF-8");
       game_debug->lockless = true;
 
       SK_Display_HookModeChangeAPIs ();
@@ -2377,7 +2377,7 @@ SK_StartupCore (const wchar_t* backend, void* callback)
             &d3d9, &dxgi, &d3d11, &d3d12,
               &d3d8, &ddraw, &glide );
 
-      dxgi  |=  SK_IsModuleLoaded (L"dxgi.dll");
+      dxgi  |=  SK_IsModuleLoaded (L"dxgi.dll") && SK_DXGI_IsLoadedByApplication ();
       d3d11 |=  SK_IsModuleLoaded (L"d3d11.dll");
       d3d12 |=  SK_IsModuleLoaded (L"d3d12.dll");
       d3d9  |=  SK_IsModuleLoaded (L"d3d9.dll");
@@ -2583,7 +2583,7 @@ SK_StartupCore (const wchar_t* backend, void* callback)
           &d3d9, &dxgi, &d3d11, &d3d12,
             &d3d8, &ddraw, &glide );
 
-    dxgi  |=  SK_IsModuleLoaded (L"dxgi.dll");
+    dxgi  |=  SK_IsModuleLoaded (L"dxgi.dll") && SK_DXGI_IsLoadedByApplication ();
     d3d11 |=  SK_IsModuleLoaded (L"d3d11.dll");
     d3d12 |=  SK_IsModuleLoaded (L"d3d12.dll");
     d3d9  |=  SK_IsModuleLoaded (L"d3d9.dll");

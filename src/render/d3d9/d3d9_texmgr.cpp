@@ -512,16 +512,7 @@ D3D9CreateTexture_Detour (IDirect3DDevice9    *This,
                            IDirect3DTexture9 **ppTexture,
                            HANDLE             *pSharedHandle)
 {
-  SK_ComQIPtr <IDirect3DDevice9Ex>
-       pDev9Ex (This);
-  if ( pDev9Ex.p != nullptr &&
-            Pool == D3DPOOL_MANAGED )
-  {
-    SK_LOGi1 (L" >> Reassigning Managed 2D Texture to 'Default' Pool (D3D9Ex Override)");
-
-    Pool   =  D3DPOOL_MANAGED_EX;
-    Usage |= D3DUSAGE_DYNAMIC;
-  }
+  SK_D3D9Ex_UpgradeManagedPool (This, Pool);
 
   if (config.system.log_level > 1)
   {
@@ -1664,15 +1655,6 @@ D3DXCreateTextureFromFileInMemoryEx_Detour (
   _Out_   LPDIRECT3DTEXTURE9 *ppTexture
 )
 {
-  SK_ComQIPtr <IDirect3DDevice9Ex>
-       pDev9Ex (pDevice);
-  if ( pDev9Ex.p != nullptr &&
-            Pool == D3DPOOL_MANAGED )
-  {
-    Pool  =  D3DPOOL_MANAGED_EX;
-    Usage = D3DUSAGE_DYNAMIC;
-  }
-
   SK::D3D9::TextureManager& tex_mgr =
     SK_D3D9_GetTextureManager ();
 
@@ -2082,15 +2064,6 @@ D3DXCreateTextureFromFileExA_Detour (
   _Out_   LPDIRECT3DTEXTURE9 *ppTexture
 )
 {
-  SK_ComQIPtr <IDirect3DDevice9Ex>
-       pDev9Ex (pDevice);
-  if ( pDev9Ex.p != nullptr &&
-            Pool == D3DPOOL_MANAGED )
-  {
-    Pool   =  D3DPOOL_MANAGED_EX;
-    Usage |= D3DUSAGE_DYNAMIC;
-  }
-
 //Width     = D3DX_DEFAULT;
 //Height    = D3DX_DEFAULT;
 //MipLevels = D3DX_DEFAULT;
@@ -2134,15 +2107,6 @@ D3DXCreateTextureFromFileExW_Detour (
   _Out_   LPDIRECT3DTEXTURE9 *ppTexture
 )
 {
-  SK_ComQIPtr <IDirect3DDevice9Ex>
-       pDev9Ex (pDevice);
-  if ( pDev9Ex.p != nullptr &&
-            Pool == D3DPOOL_MANAGED )
-  {
-    Pool   =  D3DPOOL_MANAGED_EX;
-    Usage |= D3DUSAGE_DYNAMIC;
-  }
-
 //Width     = D3DX_DEFAULT;
 //Height    = D3DX_DEFAULT;
 //MipLevels = D3DX_DEFAULT;
@@ -2188,15 +2152,6 @@ D3DXCreateVolumeTextureFromFileInMemoryEx_Detour (
   _Out_   LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture
 )
 {
-  SK_ComQIPtr <IDirect3DDevice9Ex>
-       pDev9Ex (pDevice);
-  if ( pDev9Ex.p != nullptr &&
-            Pool == D3DPOOL_MANAGED )
-  {
-    Pool  =  D3DPOOL_MANAGED_EX;
-    Usage = D3DUSAGE_DYNAMIC;
-  }
-
 //Width     = D3DX_DEFAULT;
 //Height    = D3DX_DEFAULT;
 //Depth     = D3DX_DEFAULT;
@@ -2238,15 +2193,6 @@ D3DXCreateCubeTextureFromFileInMemoryEx_Detour (
   _Out_   LPDIRECT3DCUBETEXTURE9 *ppCubeTexture
 )
 {
-  SK_ComQIPtr <IDirect3DDevice9Ex>
-       pDev9Ex (pDevice);
-  if ( pDev9Ex.p != nullptr &&
-            Pool == D3DPOOL_MANAGED )
-  {
-    Pool  =  D3DPOOL_MANAGED_EX;
-    Usage = D3DUSAGE_DYNAMIC;
-  }
-
 //Size      = D3DX_DEFAULT;
 //MipLevels = D3DX_DEFAULT;
 //Usage     = 0x0;

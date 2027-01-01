@@ -2314,7 +2314,7 @@ SK_Crash_HandleException ( _In_ struct _EXCEPTION_POINTERS *ExceptionInfo,
                  log_file != crash_log.getPtr () )
             {
               log_file->name = wszDestPath;
-              log_file->fLog = _wfopen (log_file->name.c_str (), L"a");
+              log_file->fLog = _wfopen (log_file->name.c_str (), L"at,ccs=UTF-8");
 
               if (locked)
               {

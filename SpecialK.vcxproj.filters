@@ -2127,6 +2127,9 @@
     <ClInclude Include="include\SpecialK\render\d3d9\d3d9_screenshot.h">
       <Filter>Header Files\Backends\Render\D3D9</Filter>
     </ClInclude>
+    <ClInclude Include="include\SpecialK\render\d3d9\d3d9_shadow_surface.h">
+      <Filter>Header Files\Backends\Render\D3D9</Filter>
+    </ClInclude>
     <ClInclude Include="include\SpecialK\utility\lazy_global.h">
       <Filter>Header Files\Utility</Filter>
     </ClInclude>
@@ -3666,6 +3669,9 @@
       <Filter>Source Files\Plugins</Filter>
     </ClCompile>
     <ClCompile Include="src\render\d3d9\d3d9_screenshot.cpp">
+      <Filter>Source Files\Backends\Render\D3D9</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\d3d9\d3d9_shadow_surface.cpp">
       <Filter>Source Files\Backends\Render\D3D9</Filter>
     </ClCompile>
     <ClCompile Include="src\render\d3d11\d3d11_utility.cpp">

@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -233,6 +231,65 @@ SK::ControlPanel::D3D9::Draw (void)
       ImGui::PopStyleVar ();
     }
     ImGui::TreePop ();
+    }
+
+    ImGui::Separator            ();
+    SK_ImGui_DrawVRAMGauge      ();
+    ImGui::OpenPopupOnItemClick ("DXGI_VRAM_BUDGET", 1);
+
+    if (
+      ImGui::BeginItemTooltip())
+    {
+      ImGui::TextUnformatted ("Right-click to Configure VRAM Quotas or Reset Warnings");
+      ImGui::Separator       ();
+      ImGui::TreePush        ("");
+      ImGui::TextUnformatted ("The statistics shown are graphics memory actively used by the GAME (Resident VRAM) vs. VRAM the driver can dedicate to the GAME (VRAM Budget).\r\n\r\n");
+      ImGui::BulletText      ("This differs significantly from all current monitoring tools...\r\n\r\n");
+      ImGui::TreePush        ("");
+      ImGui::TextUnformatted ("MSI Afterburner, for example, can measure system-wide graphics memory allocation or per-process allocation depending on how it is configured,");
+      ImGui::TextUnformatted ("but is incapable of measuring Resident VRAM, nor does it know anything about per-process limits on VRAM (Budgets).\r\n\r\n");
+      ImGui::TreePop         ();
+      ImGui::TextUnformatted ("Correctly measuring a game's VRAM requirements involves knowledge of VRAM Residency and per-process VRAM Budgets!\r\n");
+      ImGui::TextUnformatted ("Budgets change dynamically in WDDM 2.0+ when there is demand by other applications for VRAM that reduces the amount available to the game.\r\n\r\n");
+      ImGui::BulletText      ("Special K's VRAM gauge adjusts to changing VRAM Budgets in real-time to correctly assess VRAM availability.");
+      ImGui::TreePop         ();
+      ImGui::Separator       ();
+      ImGui::TextUnformatted ("VRAM statistics for game sessions are summarized at exit in logs/dxgi_budget.log");
+      ImGui::EndTooltip      ();
+    }
+
+    if (ImGui::BeginPopup ("DXGI_VRAM_BUDGET"))
+    {
+      bool warn =
+        config.render.dxgi.warn_if_vram_exceeds > 0.0f;
+
+      if (ImGui::Checkbox ( warn ? "Warn if Used VRAM Exceeds"
+                                 : "Warn if Useable VRAM is Low", &warn ))
+      {
+        if (warn) config.render.dxgi.warn_if_vram_exceeds = 95.0f;
+        else      config.render.dxgi.warn_if_vram_exceeds =  0.0f;
+      }
+
+      if (config.render.dxgi.warn_if_vram_exceeds > 0.0f)
+      {
+        static float limit =
+          config.render.dxgi.warn_if_vram_exceeds;
+
+        ImGui::SameLine ();
+
+        /// XXX: FIXME
+        SK_ImGui::SliderFloatDeferred (
+          "###VRAM_QUOTA", &config.render.dxgi.warn_if_vram_exceeds,
+                           &limit, 15.0f, 105.0f, "%2.2f%% of Available" );
+
+        if (config.render.dxgi.warned_low_vram)
+        {
+          if (ImGui::SameLine ();
+              ImGui::Button   ("Reset Warning"))
+            config.render.dxgi.warned_low_vram = false;
+        }
+      }
+      ImGui::EndPopup    ( );
     }
 
     ImGui::TreePop ();

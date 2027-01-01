@@ -296,8 +296,7 @@ SK_BootD3D9 (void)
                               SK_LoadEarlyImports32 () );
     }
 
-    if ( config.textures.d3d9_mod ||
-         config.render.d3d9.force_d3d9ex )
+    if (config.textures.d3d9_mod)
     {
       tex_mgr.Hook ();
     }
@@ -7018,7 +7017,17 @@ ChangeDisplaySettingsExA_Detour (
      ((lpDevMode->dmPelsHeight       != dev_mode.dmPelsHeight)       && (lpDevMode->dmFields & DM_PELSHEIGHT)       != 0x0))
   {
     if (lpDevMode == nullptr)
+    {
+      // This restores the desktop's resolution. D3D9 does it when a fullscreen game loses focus,
+      //   and the device is not lost without it; some games then wait for that forever.
+      if (std::exchange (called, false))
+      {
+        lRet =
+          ChangeDisplaySettingsExA_Original (lpszDeviceName, nullptr, hWnd, dwFlags, lParam);
+      }
+
       return lRet;
+    }
 
     if (dwFlags != CDS_TEST)
     {
@@ -7155,7 +7164,17 @@ ChangeDisplaySettingsExW_Detour (
      ((lpDevMode->dmPelsHeight       != dev_mode.dmPelsHeight)       && (lpDevMode->dmFields & DM_PELSHEIGHT)       != 0x0))
   {
     if (lpDevMode == nullptr)
+    {
+      // This restores the desktop's resolution. D3D9 does it when a fullscreen game loses focus,
+      //   and the device is not lost without it; some games then wait for that forever.
+      if (std::exchange (called, false))
+      {
+        lRet =
+          ChangeDisplaySettingsExW_Original (lpszDeviceName, nullptr, hWnd, dwFlags, lParam);
+      }
+
       return lRet;
+    }
 
     if (dwFlags != CDS_TEST)
     {

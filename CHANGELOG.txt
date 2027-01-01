@@ -1,4 +1,35 @@
-﻿26.12.31.2
+﻿27.1.1.2
+========
+ + Added VRAM gauge to D3D9 games the same as OpenGL/Vulkan/D3D11/D3D12 have.
+ + Don't boot DXGI/D3D11 hooks in D3D9 games because of SK's own DXGI use. #412
+
+27.1.1.1
+========
+ + Fix start crash of local DLLs in older games with TLS callbacks.        #480
+ + Fix fullscreen D3D9 games freezing after Alt+Tab.                       #481
+
+27.1.1
+======
+ + Added far more robust implementation of ForceD3D9Ex and FlipEx; works in
+     games that use Lockable Backbuffers, but currently lacks MSAA support.
+
+26.12.31.5
+==========
+ + Use UTF-8 encoding for logs/game_output.log as all of SK's other logs do.
+
+26.12.31.4
+==========
+ + Fix DualSense headphone status being read from the wrong byte.          #479
+
+26.12.31.3
+==========
+ + Handle Shift-JIS strings in OutputDebugStringA_Detour (...).
+ + Avoid logging anything in ZwSetInformationThread_Detour (...) if the thread
+     has no TLS allocated. Fishy anti-debug / malware code in games will no
+       longer be logged if it screws around with TLS (but this avoids a crash).
+ + Handle null vertex declaration in SK::D3D9::VertexBufferTracker::use (...).
+
+26.12.31.2
 ==========
  + Remove unnecessary keyboard input processing from SK_ImGui_KeyboardProc,
      particularly invalid command console KeyUp/KeyDown logic.

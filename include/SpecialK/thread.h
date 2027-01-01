@@ -333,6 +333,11 @@ SK_Thread_Create   ( LPTHREAD_START_ROUTINE lpStartFunc,
 extern "C" bool WINAPI
 SK_Thread_CloseSelf (void);
 
+// See SK_Thread_WaitForGameStartup (...) for the crash that these avoid
+bool SK_Thread_IsEarlyExitUnsafe  (void);
+void SK_Thread_WaitForGameStartup (void);
+void SK_Thread_NotifyGameStarted  (void);
+
 
 
 // Returns TRUE if the call required a change to priority level

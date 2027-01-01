@@ -30,7 +30,16 @@ typedef enum _D3DXREGISTER_SET    D3DXREGISTER_SET,    *LPD3DXREGISTER_SET;
 typedef enum _D3DXPARAMETER_CLASS D3DXPARAMETER_CLASS, *LPD3DXPARAMETER_CLASS;
 typedef enum _D3DXPARAMETER_TYPE  D3DXPARAMETER_TYPE,  *LPD3DXPARAMETER_TYPE;
 
+// Undocumented replacement for D3DPOOL_MANAGED on D3D9Ex devices
+//
+//  * It behaves the same way, including the restrictions: D3DUSAGE_DYNAMIC is invalid.
+//  * D3DX does not accept it, always give D3DX the original pool.
 static const D3DPOOL D3DPOOL_MANAGED_EX = D3DPOOL(6);
+
+struct IDirect3DDevice9;
+
+// D3D9Ex devices do not support D3DPOOL_MANAGED, use D3DPOOL_MANAGED_EX instead
+void SK_D3D9Ex_UpgradeManagedPool (IDirect3DDevice9* pDevice, D3DPOOL& Pool);
 
 struct IUnknown;
 #include <Unknwnbase.h>
