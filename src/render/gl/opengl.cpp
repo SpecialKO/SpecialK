@@ -155,11 +155,7 @@ __declspec (noinline) void WINAPI glFramebufferTexture_SK      (GLenum target,  
 __declspec (noinline) void WINAPI glFramebufferTexture2D_SK    (GLenum target,      GLenum attachment, GLenum textarget, GLuint texture, GLint level);
 
 void
-WaitForInit_GL (void)
-{
-  return;
-  //SK_Thread_SpinUntilFlagged (&__gl_ready);
-}
+SK_GL_EnsureImports (void);
 
 static
 HMODULE local_gl = nullptr;
@@ -1388,7 +1384,7 @@ BOOL
 WINAPI
 wglMakeCurrent (HDC hDC, HGLRC hglrc)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_TLS* pTLS =
     SK_TLS_Bottom ();
@@ -1415,7 +1411,7 @@ BOOL
 WINAPI
 wglDeleteContext (HGLRC hglrc)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_TLS* pTLS =
     SK_TLS_Bottom ();
@@ -3238,7 +3234,7 @@ BOOL
 WINAPI
 wglSwapBuffers (HDC hDC)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_LOG1 ( ( L"[%x (tid=%04x)]  wglSwapBuffers (hDC=%x)", WindowFromDC (hDC), SK_Thread_GetCurrentId (), hDC ),
               L" OpenGL32 " );
@@ -3290,7 +3286,7 @@ BOOL
 WINAPI
 SwapBuffers (HDC hDC)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_LOG1 ( ( L"[%x (tid=%04x)]  SwapBuffers (hDC=%x)", WindowFromDC (hDC), SK_Thread_GetCurrentId (), hDC ),
               L" OpenGL32 " );
@@ -3358,7 +3354,7 @@ wglSwapMultipleBuffers (UINT n, const WGLSWAP* ps)
   if (ps == nullptr)
     return 0;
 
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_LOG0 ( ( L"wglSwapMultipleBuffers [%lu]", n ), L" OpenGL32 " );
 
@@ -3811,6 +3807,48 @@ SK::OpenGL::getPipelineStatsDesc (void)
 static volatile LONG
  __SK_GL_initialized = FALSE;
 
+// If SK is the game's OpenGL32.dll, games may call these functions before SK_HookGL (...)
+//   has run. Do not wait for it, the driver and SK's own initialization call them too.
+void
+SK_GL_EnsureImports (void)
+{
+  static const bool bIsLocalDLL =
+    StrStrIW (SK_GetDLLName ().c_str (), L"OpenGL32.dll");
+
+  // SK_HookGL (...) sets everything up using hooks otherwise
+  if ((! bIsLocalDLL) || ReadPointerAcquire ((volatile PVOID *)&cs_gl_ctx) != nullptr)
+    return;
+
+  SK_LoadRealGL ();
+
+  wgl_get_proc_address =
+    (wglGetProcAddress_pfn)SK_GetProcAddress      (local_gl, "wglGetProcAddress");
+  wgl_swap_buffers =
+    (wglSwapBuffers_pfn)SK_GetProcAddress         (local_gl, "wglSwapBuffers");
+  wgl_make_current =
+    (wglMakeCurrent_pfn)SK_GetProcAddress         (local_gl, "wglMakeCurrent");
+  wgl_share_lists =
+    (wglShareLists_pfn)SK_GetProcAddress          (local_gl, "wglShareLists");
+  wgl_create_context =
+    (wglCreateContext_pfn)SK_GetProcAddress       (local_gl, "wglCreateContext");
+  wgl_choose_pixel_format =
+    (wglChoosePixelFormat_pfn)SK_GetProcAddress   (local_gl, "wglChoosePixelFormat");
+  wgl_set_pixel_format =
+    (wglSetPixelFormat_pfn)SK_GetProcAddress      (local_gl, "wglSetPixelFormat");
+  wgl_delete_context =
+    (wglDeleteContext_pfn)SK_GetProcAddress       (local_gl, "wglDeleteContext");
+  wgl_swap_multiple_buffers =
+    (wglSwapMultipleBuffers_pfn)SK_GetProcAddress (local_gl, "wglSwapMultipleBuffers");
+
+  // Multiple threads may end up here, they all get the same function addresses.
+  //   The lock is set last, because it marks all of this as finished.
+  auto pLock =
+    new SK_Thread_HybridSpinlock (/*512*/);
+
+  if (InterlockedCompareExchangePointer ((PVOID *)&cs_gl_ctx, pLock, nullptr) != nullptr)
+    delete pLock;
+}
+
 DWORD
 WINAPI
 SK_HookGL (LPVOID)
@@ -3829,9 +3867,6 @@ SK_HookGL (LPVOID)
   {
     const wchar_t* wszBackendDLL (L"OpenGL32.dll");
 
-    cs_gl_ctx =
-      new SK_Thread_HybridSpinlock (/*512*/);
-
     if ( StrStrIW ( SK_GetDLLName ().c_str (),
                       wszBackendDLL )
        )
@@ -3839,24 +3874,7 @@ SK_HookGL (LPVOID)
       SK_Modules->LoadLibrary (L"gdi32.dll");
       SK_LoadRealGL ();
 
-      wgl_get_proc_address =
-        (wglGetProcAddress_pfn)SK_GetProcAddress      (local_gl, "wglGetProcAddress");
-      wgl_swap_buffers =
-        (wglSwapBuffers_pfn)SK_GetProcAddress         (local_gl, "wglSwapBuffers");
-      wgl_make_current =
-        (wglMakeCurrent_pfn)SK_GetProcAddress         (local_gl, "wglMakeCurrent");
-      wgl_share_lists =
-        (wglShareLists_pfn)SK_GetProcAddress          (local_gl, "wglShareLists");
-      wgl_create_context =
-        (wglCreateContext_pfn)SK_GetProcAddress       (local_gl, "wglCreateContext");
-      wgl_choose_pixel_format =
-        (wglChoosePixelFormat_pfn)SK_GetProcAddress   (local_gl, "wglChoosePixelFormat");
-      wgl_set_pixel_format =
-        (wglSetPixelFormat_pfn)SK_GetProcAddress      (local_gl, "wglSetPixelFormat");
-      wgl_delete_context =
-        (wglDeleteContext_pfn)SK_GetProcAddress       (local_gl, "wglDeleteContext");
-      wgl_swap_multiple_buffers =
-        (wglSwapMultipleBuffers_pfn)SK_GetProcAddress (local_gl, "wglSwapMultipleBuffers");
+      SK_GL_EnsureImports ();
 
       pTLS->render->gl->ctx_init_thread = true;
     }
@@ -3875,6 +3893,9 @@ SK_HookGL (LPVOID)
     else
     {
       SK_LOG0 ( (L"Hooking OpenGL"), L" OpenGL32 " );
+
+      cs_gl_ctx =
+        new SK_Thread_HybridSpinlock (/*512*/);
 
       SK_LoadRealGL ();
 
@@ -4801,7 +4822,7 @@ WINAPI
 wglChoosePixelFormat ( HDC                     hDC,
                  const PIXELFORMATDESCRIPTOR* ppfd )
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
 
   // As a game's local OpenGL32.dll, gdi32's ChoosePixelFormat comes here, and the
@@ -4941,7 +4962,7 @@ wglSetPixelFormat ( HDC                    hDC,
                     int                    iPixelFormat,
               const PIXELFORMATDESCRIPTOR *ppfd )
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_LOG0 ( ( L"[%08x (tid=%04x)]  wglSetPixelFormat "
               L"(hDC=%x, iPixelFormat=%i)\t[%ws]",
@@ -5160,7 +5181,7 @@ HGLRC
 WINAPI
 wglCreateContext (HDC hDC)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   // Intel's ICD (igxelpicd64.dll) has been seen calling opengl32!wglCreateContext
   //   from inside the wglCreateContextAttribsARB call made below (3.2 compatibility
@@ -5227,7 +5248,7 @@ BOOL
 WINAPI
 wglShareLists (HGLRC ctx0, HGLRC ctx1)
 {
-  WaitForInit_GL ();
+  SK_GL_EnsureImports ();
 
   SK_LOG0 ( ( L"[%08x (tid=%04x)]  wglShareLists "
               L"(ctx0=%x, ctx1=%x)\t[%ws]",
