@@ -20,6 +20,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/diagnostics/live_patch.h>
 
 #ifdef  __SK_SUBSYSTEM__
 #undef  __SK_SUBSYSTEM__
@@ -1077,7 +1078,7 @@ SK_GetModuleFromAddr (LPCVOID addr)
                          )
      )
   {
-    return hModOut;
+    return SK_LivePatch_GetOwner (hModOut);
   }
 
   return
@@ -1476,7 +1477,7 @@ SK_GetCallingDLL (LPCVOID pReturn) noexcept
                         static_cast <const wchar_t *> (pReturn),
                           &hCallingMod );
 
-  return hCallingMod;
+  return SK_LivePatch_GetOwner (hCallingMod);
 }
 
 std::wstring

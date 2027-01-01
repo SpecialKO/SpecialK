@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Development build for live patching, see docs\live-patching.md. Use tools\livepatch.bat, which also sets the output folders.
+  Imported after the project (ForceImportAfterCppTargets), so it overrides the Release settings and SpecialK.vcxproj stays as it is.
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <EnableCppCoreCheck>false</EnableCppCoreCheck>
+    <EnableMicrosoftCodeAnalysis>false</EnableMicrosoftCodeAnalysis>
+    <SK_LivePatchBits>64</SK_LivePatchBits>
+    <SK_LivePatchBits Condition="'$(Platform)'=='Win32'">32</SK_LivePatchBits>
+    <SK_LivePatchMinHook>libMinHook64.lib</SK_LivePatchMinHook>
+    <SK_LivePatchMinHook Condition="'$(Platform)'=='Win32'">libMinHook.lib</SK_LivePatchMinHook>
+    <SK_LivePatchReplaced>depends\lib\DirectXTex\$(Platform)\DirectXTex.lib;depends\lib\MinHook\$(Platform)\$(SK_LivePatchMinHook);depends\lib\lzma\$(Platform)\libzma.lib</SK_LivePatchReplaced>
+  </PropertyGroup>
+  <!-- The normal libraries use link-time code generation, so tools\livepatch.bat builds copies that don't -->
+  <ItemGroup>
+    <Library Remove="$(SK_LivePatchReplaced)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)'=='SpecialK'">
+    <ClCompile Include="src\diagnostics\live_patch.cpp" />
+  </ItemGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <!-- Objects made for link-time code generation hold no usable code or symbols -->
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+      <!-- /Z7: debug information stays in each object, so one file can be compiled alone -->
+      <DebugInformationFormat>OldStyle</DebugInformationFormat>
+      <!-- Otherwise the library projects create folders in depends\lib -->
+      <ProgramDataBaseFileName>$(IntDir)</ProgramDataBaseFileName>
+      <PreprocessorDefinitions Condition="'$(MSBuildProjectName)'=='SpecialK'">SK_LIVE_PATCH;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories Condition="'$(MSBuildProjectName)'=='SpecialK'">$(IntDir)generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <LinkTimeCodeGeneration>Default</LinkTimeCodeGeneration>
+      <!-- Keep functions that a later patch may call, and their addresses -->
+      <OptimizeReferences>false</OptimizeReferences>
+      <GenerateMapFile>true</GenerateMapFile>
+      <MapFileName>$(OutDir)$(TargetName).map</MapFileName>
+      <!-- Unreferenced code stays in, and with it this import. Most systems don't have the DLL -->
+      <DelayLoadDLLs>tobii_stream_engine_sk$(SK_LivePatchBits).dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+      <!-- src\core.cpp names the normal libraries too -->
+      <IgnoreSpecificDefaultLibraries>$(SK_LivePatchReplaced);%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+      <AdditionalDependencies>$(SK_LivePatchLibs)DirectXTex.lib;$(SK_LivePatchLibs)$(SK_LivePatchMinHook);$(SK_LivePatchLibs)libzma.lib;delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <!--
+    The headers made from shaders go into the build's own folder, not include\shaders. There, every build for another platform and every
+    normal build would write them again, and sk-live would take that for an edit.
+  -->
+  <Target Name="SK_LivePatchShaders" BeforeTargets="FxCompile" Condition="'$(MSBuildProjectName)'=='SpecialK'">
+    <MakeDir Directories="$(IntDir)generated\shaders" />
+    <ItemGroup>
+      <FxCompile>
+        <HeaderFileOutput>$(IntDir)generated\shaders\%(Filename).h</HeaderFileOutput>
+      </FxCompile>
+    </ItemGroup>
+  </Target>
+</Project>
