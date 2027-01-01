@@ -1,4 +1,8 @@
-﻿27.1.1.5
+﻿27.1.1.6
+========
+ + Fix double key presses in games using exclusive DirectInput keyboard.   #483
+
+27.1.1.5
 ========
  + Added Just Cause 4's crash reporter (CrashSender1403.exe) to blacklist.
  + Disable SteamAPI code in Just Cause 4 because it has the same anti-tamper as
