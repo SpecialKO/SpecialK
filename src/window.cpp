@@ -37,7 +37,7 @@
 static constexpr int SK_MAX_WINDOW_DIM = 16384;
 
 // WS_SYSMENU keeps the window's icon unchanged (but is invalid without WS_CAPTION!)
-#define SK_BORDERLESS    ( WS_VISIBLE | WS_POPUP | WS_MINIMIZEBOX | WS_CLIPSIBLINGS )
+#define SK_BORDERLESS    ( WS_VISIBLE | WS_POPUP | WS_MINIMIZEBOX | WS_CLIPSIBLINGS | WS_CLIPCHILDREN )
 #define SK_BORDERLESS_EX ( WS_EX_APPWINDOW )
 
 #define SK_LOG_LEVEL_UNTESTED

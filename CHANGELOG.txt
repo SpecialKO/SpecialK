@@ -1,7 +1,13 @@
-﻿27.1.1.2
+﻿27.1.1.3
+========
+ + Added WS_CLIPCHILDREN to SK_BORDERLESS; FMV playback in Chrono Trigger no
+     longer goes completely black if SK's Borderless Window override is on.
+
+27.1.1.2
 ========
  + Added VRAM gauge to D3D9 games the same as OpenGL/Vulkan/D3D11/D3D12 have.
  + Don't boot DXGI/D3D11 hooks in D3D9 games because of SK's own DXGI use. #412
+ + Load userenv.dll and secur32.dll on first use instead of as dependency DLLs.
 
 27.1.1.1
 ========
