@@ -1715,7 +1715,7 @@ SK_D3D11_DumpTexture2D (  _In_ const D3D11_TEXTURE2D_DESC   *pDesc,
                  wszOutPath, top_crc32, checksum );
   } else {
     swprintf ( wszOutName, typeless ? LR"(%s\Uncompressed_%08X_TYPELESS.dds)"
-                                    : LR"(%s\Uncompressed_%08X_%08X.dds)",
+                                    : LR"(%s\Uncompressed_%08X.dds)",
                  wszOutPath, top_crc32 );
   }
 
