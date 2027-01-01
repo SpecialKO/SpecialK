@@ -3188,7 +3188,7 @@ D3D9SetGammaRamp_Override ( IDirect3DDevice9 *This,
                  _In_       DWORD             Flags,
                  _In_ const D3DGAMMARAMP     *pRamp )
 {
-  SK_LOGi0 (L"SetGammaRamp (...) ");
+  SK_LOGi1 (L"SetGammaRamp (...) ");
 
   return
     D3D9Device_SetGammaRamp_Original ( This,
