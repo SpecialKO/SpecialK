@@ -1857,7 +1857,7 @@ struct SK_IndirectX_InteropCtx
     HMONITOR                               hMonitor = nullptr;
     RECT                                   lastKnownRect = { };
     D3D11_VIEWPORT                         viewport      = { };
-    ULONGLONG                              retry_time    = 0; // If SwapChain creation failed
+    UINT                                   failures      = 0; // Attempts to create a SwapChain since the last success
   } output;
 
   SK_IndirectX_PresentManager              present_man;
@@ -2435,6 +2435,14 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
   HWND hWnd =
     WindowFromDC (hDC);// pTLS_gl.current_hdc);
 
+  // There is no window to present to, and the real SwapBuffers must not be called (see below)
+  if (hWnd == nullptr && config.apis.dxgi.d3d11.hook)
+  {
+    glFlush ();
+
+    return TRUE;
+  }
+
   if ( hWnd != nullptr &&
      ( ( compatible_dc && init_.get ()[thread_hglrc] ) || config.apis.dxgi.d3d11.hook ) )
   {
@@ -2698,13 +2706,6 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
     if (SK_GL_OnD3D11 && std::exchange (SK_GL_OnD3D11_Reset, false))
                                          dx_gl_interop.stale = true;
 
-    // SwapChain creation failed recently, let OpenGL present on its own until the next attempt
-    if (SK_GL_OnD3D11 && pSwapChain == nullptr && GetTickCount64 () < dx_gl_interop.output.retry_time)
-    {
-      return
-        static_cast_pfn <wglSwapBuffers_pfn> (pfnSwapFunc)(hDC);
-    }
-
     if (SK_GL_OnD3D11 && (std::exchange (dx_gl_interop.stale, false) || pSwapChain == nullptr))
     {
       if (imp_glFinish != nullptr)
@@ -2792,23 +2793,43 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
 
         SK_GL_CheckSRGB (&desc1.Format);
 
+        // A failure is retried every frame, do not repeat everything that is logged
+        const bool was_silent = dll_log->silent;
+
+        if (dx_gl_interop.output.failures > 0)
+          dll_log->silent = true;
+
         HRESULT hr =
           SK_GL_CreateInteropSwapChain ( pFactory, dx_gl_interop.d3d11.pDevice,
                                            dx_gl_interop.output.hWnd,
                                              &desc1, &pSwapChain.p );
 
+        dll_log->silent = was_silent;
+
         if (FAILED (hr) || pSwapChain == nullptr)
         {
-          SK_LOG0 ( ( L" Could not create a SwapChain for HWND=%p (%ws), "
-                      L"presenting using OpenGL instead",
-                        hWnd, SK_DescribeHRESULT (hr) ),
+          if (dx_gl_interop.output.failures++ == 0)
+          {
+            SK_LOG0 ( ( L" Could not create a SwapChain for HWND=%p (%ws), "
+                        L"no frames can be presented until this succeeds",
+                          hWnd, SK_DescribeHRESULT (hr) ),
+                        L"  GLDX11  " );
+          }
+
+          pSwapChain = nullptr;
+
+          // Drop the frame and try again on the next one.
+          //
+          //   * The real SwapBuffers must never be called, it cannot display anything in
+          //       a window that has a Flip Model SwapChain and the first call activates
+          //         driver features such as NVIDIA's DXGI layer.
+          return TRUE;
+        }
+
+        if (std::exchange (dx_gl_interop.output.failures, 0) > 0)
+        {
+          SK_LOG0 ( ( L" SwapChain for HWND=%p was created after previous failures", hWnd ),
                       L"  GLDX11  " );
-
-          pSwapChain                      = nullptr;
-          dx_gl_interop.output.retry_time = GetTickCount64 () + 1000ULL;
-
-          return
-            static_cast_pfn <wglSwapBuffers_pfn> (pfnSwapFunc)(hDC);
         }
 
         pFactory->MakeWindowAssociation ( dx_gl_interop.output.hWnd,
