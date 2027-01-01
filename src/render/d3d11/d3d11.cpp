@@ -5489,13 +5489,16 @@ D3D11Dev_CreateTexture2DCore_Impl (
   if (This != nullptr)
       This->QueryInterface (IID_ID3D11On12Device, (void **)&pD3D11On12Device.p);
 
-  auto _CreateTexture2D = [&](void* pDesc_ = nullptr, void** ppTexture = nullptr)->HRESULT
+  auto _CreateTexture2D = [&](void* pDesc_ = nullptr, void** ppTexture = nullptr, bool upload = true)->HRESULT
   {
+    const D3D11_SUBRESOURCE_DATA* pData =
+      upload ? pInitialData : nullptr;
+
     if (     pDesc0 != nullptr)
-      return D3D11Dev_CreateTexture2D_Original  (This,  pDesc_ != nullptr ? (D3D11_TEXTURE2D_DESC  *)pDesc_ : pDesc0, pInitialData,
+      return D3D11Dev_CreateTexture2D_Original  (This,  pDesc_ != nullptr ? (D3D11_TEXTURE2D_DESC  *)pDesc_ : pDesc0, pData,
                                                      ppTexture != nullptr ? (ID3D11Texture2D  **)ppTexture  : ppTexture2D0 );
     else if (pDesc1 != nullptr)
-      return D3D11Dev_CreateTexture2D1_Original (This3, pDesc_ != nullptr ? (D3D11_TEXTURE2D_DESC1 *)pDesc_ : pDesc1, pInitialData,
+      return D3D11Dev_CreateTexture2D1_Original (This3, pDesc_ != nullptr ? (D3D11_TEXTURE2D_DESC1 *)pDesc_ : pDesc1, pData,
                                                      ppTexture != nullptr ? (ID3D11Texture2D1 **)ppTexture  : ppTexture2D1 );
 
     return E_INVALIDARG;
@@ -5528,7 +5531,7 @@ D3D11Dev_CreateTexture2DCore_Impl (
 
   SK_ComQIPtr <ID3D11Device> pDev (This);
   ID3D11DeviceContext*       pDevCtx =
-    (ID3D11DeviceContext *)rb.swapchain.p;
+    rb.d3d11.immediate_ctx;
 
   // Only from devices belonging to the game, no wrappers or Ansel
   SK_ComQIPtr <IDXGISwapChain> pSwapChain (rb.swapchain);
@@ -6042,7 +6045,15 @@ D3D11Dev_CreateTexture2DCore_Impl (
   }
   //// -----------
 
-  SK_D3D11_Resampler_ProcessFinished (This, pDevCtx, pTLS);
+  // Games may create textures on any thread, but the immediate context must only
+  //   be used by the render thread.
+  const bool bRenderThread =
+    ( SK_Thread_GetCurrentId () == SK_GetRenderThreadID () );
+
+  if (bRenderThread)
+  {
+    SK_D3D11_Resampler_ProcessFinished (This, pDevCtx, pTLS);
+  }
 
   SK_D3D11_MemoryThreads->mark ();
 
@@ -6152,7 +6163,11 @@ D3D11Dev_CreateTexture2DCore_Impl (
 
   bool gen_mips = false;
 
+  // The resampler does not handle textures smaller than 4x4
   if ( config.textures.d3d11.generate_mips && cacheable &&
+       bRenderThread      &&
+       pDesc->Width  >= 4 &&
+       pDesc->Height >= 4 &&
       ( pDesc->MipLevels != CalcMipmapLODs (pDesc->Width, pDesc->Height) ) )
   {
     gen_mips = true;
@@ -6605,8 +6620,10 @@ D3D11Dev_CreateTexture2DCore_Impl (
       {
         pDesc->MiscFlags |= D3D11_RESOURCE_MISC_RESOURCE_CLAMP;
 
+        // The game's initial data does not cover the mipmaps being added, the
+        //   top level is copied below and the resample job fills in the rest.
         ret =
-          _CreateTexture2D (pDesc, (void **)&pFinalTex.p);
+          _CreateTexture2D (pDesc, (void **)&pFinalTex.p, false);
 
         if (SUCCEEDED (ret))
         {

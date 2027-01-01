@@ -1288,10 +1288,6 @@ D3D11Dev_CreateSamplerState_Override
 
   if (bShenmue)
   {
-    config.textures.d3d11.uncompressed_mips = true;
-    config.textures.d3d11.cache_gen_mips    = true;
-    config.textures.d3d11.generate_mips     = true;
-
     if (new_desc.Filter != D3D11_FILTER_MIN_MAG_MIP_POINT)
     {
       //if ( new_desc.ComparisonFunc == D3D11_COMPARISON_ALWAYS /*&&
