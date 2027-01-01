@@ -1,4 +1,9 @@
-﻿27.1.1.1
+﻿27.1.1.2
+========
+ + Added VRAM gauge to D3D9 games the same as OpenGL/Vulkan/D3D11/D3D12 have.
+ + Don't boot DXGI/D3D11 hooks in D3D9 games because of SK's own DXGI use. #412
+
+27.1.1.1
 ========
  + Fix start crash of local DLLs in older games with TLS callbacks.        #480
  + Fix fullscreen D3D9 games freezing after Alt+Tab.                       #481
