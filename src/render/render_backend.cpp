@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -298,8 +296,7 @@ SK_BootD3D9 (void)
                               SK_LoadEarlyImports32 () );
     }
 
-    if ( config.textures.d3d9_mod ||
-         config.render.d3d9.force_d3d9ex )
+    if (config.textures.d3d9_mod)
     {
       tex_mgr.Hook ();
     }
@@ -824,11 +821,12 @@ SK_VK_GetSubmissionPresentId (void)
     return ReadULong64Acquire (&SK_VK_LastNativePresentId) + 1;
 
   // No Man's Sky is thoroughly broken if we use SK_VK_LastPresentId
-#if 1
-  return SK_GetFramesDrawn ();
-#else
+  if (config.render.vk.use_dxgi_present_ids)
+  {
+    return SK_GetFramesDrawn ();
+  }
+
   return ReadULong64Acquire (&SK_VK_LastPresentId) + 1;
-#endif
 }
 
 VkResult
@@ -958,6 +956,42 @@ SK_VK_CreateDevice (
   const VkAllocationCallbacks* pAllocator,
         VkDevice*              pDevice )
 {
+  if (sk::NVAPI::nv_hardware)
+  {
+    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState ())
+    {
+      const auto ret = config.apis.d3d9.native_dxvk == SK_Enabled
+      ? IDYES
+      : SK_MessageBox (
+          L"Enable Special K VulkanBridge?\r\n\r\n\t(Required for some Vulkan games)",
+          L"Game is Using Native Vulkan", MB_YESNOCANCEL | MB_ICONQUESTION
+        );
+
+      if (ret == IDYES)
+      {
+        config.apis.NvAPI.vulkan_bridge = SK_Enabled;
+
+        if (! SK_NvAPI_GetVulkanBridgeState ())
+        {
+          config.utility.save_async   (    );
+          SK_NvAPI_EnableVulkanBridge (TRUE);
+          SK_RestartGame              (    );
+        }
+      }
+
+      else if (ret == IDNO)
+      {
+        config.apis.NvAPI.vulkan_bridge = SK_Disabled;
+        config.utility.save_async ();
+
+        if (SK_NvAPI_GetVulkanBridgeState ())
+        {
+          SK_RestartGame ();
+        }
+      }
+    }
+  }
+
   SK_LOG_FIRST_CALL
 
   if (pCreateInfo == nullptr)
@@ -1977,42 +2011,6 @@ SK_VK_CreateInstance (
   const VkAllocationCallbacks* pAllocator,
   VkInstance*                  pInstance )
 {
-  if (sk::NVAPI::nv_hardware)
-  {
-    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
-    {
-      const auto ret = config.apis.d3d9.native_dxvk == SK_Enabled
-      ? IDYES
-      : SK_MessageBox (
-          L"Enable Special K VulkanBridge?\r\n\r\n\t(Required for some Vulkan games)",
-          L"Game is Using Native Vulkan", MB_YESNOCANCEL | MB_ICONQUESTION
-        );
-
-      if (ret == IDYES)
-      {
-        config.apis.NvAPI.vulkan_bridge = SK_Enabled;
-
-        if (! SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
-        {
-          config.utility.save_async   (    );
-          SK_NvAPI_EnableVulkanBridge (TRUE);
-          SK_RestartGame              (    );
-        }
-      }
-
-      else if (ret == IDNO)
-      {
-        config.apis.NvAPI.vulkan_bridge = SK_Disabled;
-        config.utility.save_async ();
-
-        if (SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
-        {
-          SK_RestartGame ();
-        }
-      }
-    }
-  }
-
   SK_LOG_FIRST_CALL
 
   auto _HasName = [](const std::vector <const char*>& names, const char* name)
@@ -2096,8 +2094,7 @@ SK_VK_CreateInstance (
         _EnableExtension (VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) ) &&
         _EnableExtension (VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
 
-    // Reuse the OpenGL debug output config for Vulkan
-    if (config.render.gl.debug.enable)
+    if (config.render.vk.debug.enable)
     {
       debug_utils =
         _EnableExtension (VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -2598,7 +2595,9 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
     }
 
     // Opt-in to Auto-Low Latency the first time this is seen
-    if (capable && active && config.render.framerate.present_interval != 0)
+    //   (Not before the refresh rate is known, or after the window is gone and the primary display is assumed)
+    if (capable && active && config.render.framerate.present_interval != 0 &&
+          display.signal.timing.vsync_freq.Denominator != 0 && IsWindow (game_window.hWnd))
     {
       bool bRefreshRateChanged = false;
       bool bDisplayChanged     = false;
@@ -2636,10 +2635,13 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
              (config.render.framerate.last_refresh_rate *
               config.render.framerate.last_refresh_rate) / 3600.0 );
 
-          // Snap framerate limits close to screen refres to exactly screen refresh, or those higher than VRR max.
+          // Snap framerate limits close to screen refres to exactly screen refresh, or those at VRR max or higher.
+          //   (Older versions set AutoVRR limits to 0.5% or 1% below VRR max)
           if ( ( config.render.framerate.target_fps <=  config.render.framerate.last_refresh_rate + 0.5f && 
                  config.render.framerate.target_fps >=  config.render.framerate.last_refresh_rate - 0.5f ) 
-            || ( config.render.framerate.target_fps >= dVRROptimalFPS + 0.05 ) )
+            || ( config.render.framerate.target_fps >= dVRROptimalFPS - 0.1 )
+            || ( fabs (config.render.framerate.target_fps - dVRROptimalFPS * 0.995) < 0.1 )
+            || ( fabs (config.render.framerate.target_fps - dVRROptimalFPS * 0.990) < 0.1 ) )
           {
             // Re-apply AutoVRR
             if ( config.render.framerate.auto_low_latency.triggered ||
@@ -2648,10 +2650,11 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
               config.render.framerate.auto_low_latency.triggered = false;
               config.render.framerate.auto_low_latency.waiting   = true;
             }
+
+            // Only clear limits that are about to be recalculated, any other limit is the user's own
+            __target_fps = 0.0f;
           }
         }
-
-        __target_fps = 0.0f;
       }
 
       if (config.render.framerate.auto_low_latency.waiting)
@@ -7010,7 +7013,17 @@ ChangeDisplaySettingsExA_Detour (
      ((lpDevMode->dmPelsHeight       != dev_mode.dmPelsHeight)       && (lpDevMode->dmFields & DM_PELSHEIGHT)       != 0x0))
   {
     if (lpDevMode == nullptr)
+    {
+      // This restores the desktop's resolution. D3D9 does it when a fullscreen game loses focus,
+      //   and the device is not lost without it; some games then wait for that forever.
+      if (std::exchange (called, false))
+      {
+        lRet =
+          ChangeDisplaySettingsExA_Original (lpszDeviceName, nullptr, hWnd, dwFlags, lParam);
+      }
+
       return lRet;
+    }
 
     if (dwFlags != CDS_TEST)
     {
@@ -7147,7 +7160,17 @@ ChangeDisplaySettingsExW_Detour (
      ((lpDevMode->dmPelsHeight       != dev_mode.dmPelsHeight)       && (lpDevMode->dmFields & DM_PELSHEIGHT)       != 0x0))
   {
     if (lpDevMode == nullptr)
+    {
+      // This restores the desktop's resolution. D3D9 does it when a fullscreen game loses focus,
+      //   and the device is not lost without it; some games then wait for that forever.
+      if (std::exchange (called, false))
+      {
+        lRet =
+          ChangeDisplaySettingsExW_Original (lpszDeviceName, nullptr, hWnd, dwFlags, lParam);
+      }
+
       return lRet;
+    }
 
     if (dwFlags != CDS_TEST)
     {

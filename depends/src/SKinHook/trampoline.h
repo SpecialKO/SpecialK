@@ -1,4 +1,4 @@
-/*
+﻿/*
  *  MinHook - The Minimalistic API Hooking Library for x64/x86
  *  Copyright (C) 2009-2016 Tsuda Kageyu.
  *  All rights reserved.
@@ -102,4 +102,5 @@ typedef struct _TRAMPOLINE
     UINT8  newIPs[8];       // [Out] Instruction boundaries of the trampoline function.
 } TRAMPOLINE, *PTRAMPOLINE;
 
-BOOL CreateTrampolineFunction(PTRAMPOLINE ct);
+VOID GetTrampolineRange       (LPVOID pTarget, ULONG_PTR *pMinAddr, ULONG_PTR *pMaxAddr);
+BOOL CreateTrampolineFunction (PTRAMPOLINE ct);

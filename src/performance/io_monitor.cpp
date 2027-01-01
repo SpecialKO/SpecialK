@@ -911,22 +911,35 @@ SK_MonitorDisk (LPVOID user)
 
       disk.disks [i].name [15] = '\0';
 
-      static SK::Framerate::Stats write_rate    [128];
-      static SK::Framerate::Stats read_rate     [128];
-      static SK::Framerate::Stats combined_rate [128];
+      struct disk_rates_s {
+        SK::Framerate::Stats write;
+        SK::Framerate::Stats read;
+        SK::Framerate::Stats combined;
+      };
+
+      // ~48 KiB per-disk; allocated on first use, because static storage would
+      //   be charged to every process that the DLL is loaded into.
+      static std::unique_ptr <disk_rates_s> disk_rates [128];
+
+      if (disk_rates [i] == nullptr)
+          disk_rates [i] = std::make_unique <disk_rates_s> ();
+
+      auto& write_rate    = disk_rates [i]->write;
+      auto& read_rate     = disk_rates [i]->read;
+      auto& combined_rate = disk_rates [i]->combined;
 
       disk.disks [i].percent_idle   = (disk.disks [i].percent_idle   + percent_idle)   / 2;
       disk.disks [i].percent_load   = (disk.disks [i].percent_load   + percent_load)   / 2;
       disk.disks [i].percent_read   = (disk.disks [i].percent_read   + percent_read)   / 2;
       disk.disks [i].percent_write  = (disk.disks [i].percent_write  + percent_write)  / 2;
 
-      write_rate    [i].addSample (static_cast <double> (bytes_write_sec), now );
-      read_rate     [i].addSample (static_cast <double> (bytes_read_sec),  now );
-      combined_rate [i].addSample (static_cast <double> (bytes_sec),       now );
+      write_rate.   addSample (static_cast <double> (bytes_write_sec), now );
+      read_rate.    addSample (static_cast <double> (bytes_read_sec),  now );
+      combined_rate.addSample (static_cast <double> (bytes_sec),       now );
 
-      double combined_mean = combined_rate [i].calcMean (2.0L);
-      double write_mean    = write_rate    [i].calcMean (2.0L);
-      double read_mean     = read_rate     [i].calcMean (2.0L);
+      double combined_mean = combined_rate.calcMean (2.0L);
+      double write_mean    = write_rate.   calcMean (2.0L);
+      double read_mean     = read_rate.    calcMean (2.0L);
 
       disk.disks [i].bytes_sec       = isnan (combined_mean) ? 0ULL : static_cast <uint64_t> (combined_mean);
       disk.disks [i].write_bytes_sec = isnan (write_mean)    ? 0ULL : static_cast <uint64_t> (write_mean);

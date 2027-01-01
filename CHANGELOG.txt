@@ -1,4 +1,215 @@
-﻿26.12.28.2
+﻿27.1.1.9
+========
+ + Added thread id/name, CPU busy time and task start time to PerfEvent summary
+     at DLL unload for Initialization Profiling.
+ + Added virtual markers for "[First Frame Drawn]" and "[Basic Init Finished]"
+     to "Initialization Steps" summary in SK's log.
+
+27.1.1.8
+========
+ + Optimize NvAPI library init (~150 ms faster) by deferring ReBAR driver
+     profile setting lookup until the control panel requests it.
+ + Speed-up Async Init = false boot by a constant 500 ms, by not waiting on a
+     thread that cannot start execution (loader lock owned) to timeout.
+
+27.1.1.7
+========
+ + Fix crash in OpenGL games that use more than one HDC for a window.      #484
+ + Fix crash in OpenGL games that play videos using DirectDraw.            #485
+ + Fix startup crash if a game uses a local OpenGL32.dll early.            #486
+
+27.1.1.6
+========
+ + Fix double key presses in games using exclusive DirectInput keyboard.   #483
+
+27.1.1.5
+========
+ + Added Just Cause 4's crash reporter (CrashSender1403.exe) to blacklist.
+ + Disable SteamAPI code in Just Cause 4 because it has the same anti-tamper as
+     Just Cause 3 did.
+ + Remove SK_ShowWindowAsync (...) call at SK shutdown, because it can cause
+     ReShade to trip over its own locks and cause Unity games to hang at exit.
+
+27.1.1.4
+========
+ + Ignore XInputGetCapabilitiesEx (...) if "GOG.com Input wrapper" is loaded
+     as XInput1_4.dll, because GOG's wrapper does not implement the correct
+       4-argument function on ordinal 108. * Fixes FFX/X-2 GOG release crash.
+ + Add checks for unnamed ordinal 103 before trusting that a DLL wrapping
+     XInput1_4 actually implements ordinal 108. If this DLL export has a name,
+       then it is unofficial and probably does not implement these undocumented
+         APIs.
+
+27.1.1.3
+========
+ + Added WS_CLIPCHILDREN to SK_BORDERLESS; FMV playback in Chrono Trigger no
+     longer goes completely black if SK's Borderless Window override is on.
+
+27.1.1.2
+========
+ + Added VRAM gauge to D3D9 games the same as OpenGL/Vulkan/D3D11/D3D12 have.
+ + Don't boot DXGI/D3D11 hooks in D3D9 games because of SK's own DXGI use. #412
+ + Load userenv.dll and secur32.dll on first use instead of as dependency DLLs.
+
+27.1.1.1
+========
+ + Fix start crash of local DLLs in older games with TLS callbacks.        #480
+ + Fix fullscreen D3D9 games freezing after Alt+Tab.                       #481
+
+27.1.1
+======
+ + Added far more robust implementation of ForceD3D9Ex and FlipEx; works in
+     games that use Lockable Backbuffers, but currently lacks MSAA support.
+
+26.12.31.5
+==========
+ + Use UTF-8 encoding for logs/game_output.log as all of SK's other logs do.
+
+26.12.31.4
+==========
+ + Fix DualSense headphone status being read from the wrong byte.          #479
+
+26.12.31.3
+==========
+ + Handle Shift-JIS strings in OutputDebugStringA_Detour (...).
+ + Avoid logging anything in ZwSetInformationThread_Detour (...) if the thread
+     has no TLS allocated. Fishy anti-debug / malware code in games will no
+       longer be logged if it screws around with TLS (but this avoids a crash).
+ + Handle null vertex declaration in SK::D3D9::VertexBufferTracker::use (...).
+
+26.12.31.2
+==========
+ + Remove unnecessary keyboard input processing from SK_ImGui_KeyboardProc,
+     particularly invalid command console KeyUp/KeyDown logic.
+ + Let local DLLs stop SKIF's service in paths with a semicolon.           #476
+ + Fix a stack overflow in 32-bit games whose window uses DefWindowProc.   #477
+
+26.12.31.1
+==========
+ + Clear pending D3D9 device reset requests if a game responds by creating a
+     new D3D9 device instead of calling Reset (...); fixes dxwrapper.dll in
+       the GOG version of Postal 2.
+
+26.12.31
+========
+ + Use D3DCREATE_FPU_PRESERVE when creating a D3D9 device to probe for
+     virtual function pointers to hook, so that the calling thread's FPU
+       control word is not changed and double-precision fp stays
+         double-precision in 32-bit games.
+
+26.12.30.4
+==========
+ + Fix a crash with games that ship Microsoft's newest XInput1_3.dll.      #467
+ + Fix Steam games losing profile when the app manifest cannot be read.    #470
+ + Reword instructions on installing CPU widget driver using SKIF, because the
+     SKIF UI changed since the original tooltip was written.
+
+26.12.30.3
+==========
+ + Optimized MinHook hook install performance when thread suspension is used.
+ + Delay-load rarely used DLLs to reduce number of DLLs SK loads when injected.
+    * Care taken to preserve static imports for functions called in DllMain.
+ + Reduce memory used by the DLL when loaded into a process that it stays idle
+     in, and reduce the frequency the DLL loads in service host processes.
+ + Fixed powering-off Bluetooth controllers using SK's API not working.
+ + Added fix for python never releasing SK's DLL when global injection ends.
+
+26.12.30.2
+==========
+ + Reserve a 64 KiB block of memory in the low 2 GiB of address space early on
+     during initialization to reduce the odds of later hooks at low addresses
+       in x64 games from having no possible hook trampoline memory to allocate.
+ + Fixed various Unity Mono hooks on static methods incorrectly written as
+     hooks on member fns (i.e. UnityEngine.Application.set_targetFrameRate).
+ + Switch to SafetyHook for Unity engine Mono hooks because MinHook is too
+     fragile to successfully hook many of the JIT'd functions.
+ + Fixed SafetyHook thread safety issues.
+ + Fixed a number of ... fixed delta time override issues in Unity games.
+ + Modified Global Injection unload code to use PostThreadMessageW (...) instead
+     of relying on SendMessage to HWND_BROADCAST, because this was not waking
+       processes that do not have top-level windows.
+
+26.12.30.1
+==========
+ + Fixed random date displayed in startup banner if no version.ini is present
+     for a game.                                                           #469
+ + Discard global cached hook addresses if the DLL they correspond to has been
+     rebased / is not the same DLL.                                        #469
+ + Reduce DirectInput log verbosity on device creation.
+
+26.12.30
+========
+ + Turn the DXGI Present ID vs. Vulkan Present ID thing into a config setting,
+     default: Vulkan Present ID.
+ + Detect when DXGI interop is enabled by NVIDIA's driver despite driver
+     settings claiming otherwise, and skip prompt to enable VulkanBridge.
+
+26.12.29.3
+==========
+ + Switch back to using SK's own DXGI Present ID instead of Vulkan Present ID,
+     because the latter is hurting frame pacing in Minecraft apparently.
+ + Extend the Vulkan Present Debug Flags skip for non-DXVK use cases to extend
+     to both the check for VulkanBridge enablement and the admin command line
+        required to set the driver setting; if DXVK is not being used, no
+          attempt to set this in the driver will be made.
+  + Added optional blocking wait to SK_ElevateToAdmin (...) if the command must
+      finish before SK can do something (i.e. restart the game).
+
+26.12.29.2
+==========
+ + Trimmed about 10 KiB from each instance of SK_HID_DeviceFile that was
+     unnecessarily allocated for DeviceIoControl strings longer than HID spec.
+
+26.12.29.1
+==========
+ + Ensure that SendMessageTimeout (...) is called rather than invoking a game's
+     window procedure directly when sending WM_SETCURSOR if the calling thread
+       does not own the game window; fixes an assertion failure in RimWorld.
+ + Added RimWorld's crash handler to injection blacklist.
+ + Allow OpenGL-IK to render ImGui on the wrong D3D11 device if necessary when
+     ReShade is loaded.
+
+26.12.29
+========
+ + Use parent process paths (i.e. game launcher) as fallbacks when determining
+     the game profile name and whitelist executable to test if no exact match
+       exists.
+
+    * This fixes games like Genshin Impact on Epic Games Store whose launcher
+        is in a completely different location from the game, and DOOM Eternal's
+          new launcher that's one subdirectory deeper than the game.
+
+26.12.28.6
+==========
+ + Fixed incorrect calling convention on 32-bit il2cpp functions (use __cdecl).
+ + Fixed Unity Mono/il2cpp games aborting with 0xc0000409 at process exit. #465
+
+     * Unity's managed runtime may shutdown while SK's managed threads sleep,
+         so they must be euthanized in their sleep instead of waking the zombie
+            orphans up. They are compelled to avenge their parents, 0xc0000409!
+
+26.12.28.5
+==========
+ + Fixed MinHook trampolines crashing in 64-bit software when the patched code
+     to jump to is more than 2 GiB away from the calling function and unable to
+       use x64 RIP addressing.
+
+     * Allocated patch memory is placed within 2 GiB relative to the call site
+         now if possible, or the function is rejected instead of crashing. #464
+
+26.12.28.4
+==========
+ + Reduce HID device file log spam.
+ + Improve AutoVRR behavior when existing limits are already in range.
+ + Avoid saving display settings to INI if Display Setting confirmation
+     dialog is enabled and user does not click Yes.
+
+26.12.28.3
+==========
+ + Added rudimentary handling of HID device file HANDLE recycling.
+ + Added debug logging to keep track of HID device file cache growth.
+
+26.12.28.2
 ==========
  + Added Unreal Engine Crash Reporter bypass to allow SK to handle crashes even
      if they happen on threads that Unreal created.

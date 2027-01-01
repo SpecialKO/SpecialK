@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -2075,6 +2073,10 @@ XInputSetState9_1_0_Detour (
 }
 
 
+static bool
+SK_XInput_IsGOGDLL ( const std::filesystem::path& path_to_dll,
+                     std::wstring*          pOriginalFilename = nullptr );
+
 void
 SK_Input_HookXInputContext (SK_XInputContext::instance_s* pCtx)
 {
@@ -2172,6 +2174,18 @@ SK_Input_HookXInputContext (SK_XInputContext::instance_s* pCtx)
       SK_GetProcAddress ( pCtx->wszModuleName,
                                 XINPUT_POWEROFF_ORDINAL );
 
+  // Microsoft's DLLs never name ordinal 103; if it has a name, then it is some
+  //   unrelated function and must not be hooked or called as XInputPowerOff.
+  //
+  if (pCtx->XInputPowerOff_Target != nullptr &&
+      SK_IsOrdinalNamed (pCtx->hMod, 103))
+  {
+    SK_LOGi0 ( L"Not using XInputPowerOff (103) from '%ws', because ordinal 103"
+               L" has a name.", pCtx->wszModuleName );
+
+    pCtx->XInputPowerOff_Target = nullptr;
+  }
+
   // Down-level (XInput 9_1_0) does not have XInputPowerOff (103)
   //
   if (pCtx->XInputPowerOff_Target != nullptr)
@@ -2185,6 +2199,31 @@ SK_Input_HookXInputContext (SK_XInputContext::instance_s* pCtx)
   pCtx->XInputGetCapabilitiesEx_Target =
       SK_GetProcAddress ( pCtx->wszModuleName,
                                 XINPUT_GETCAPABILITIES_EX_ORDINAL );
+
+  // Ordinal 108 is not always XInputGetCapabilitiesEx in third-party DLLs, and
+  //   calling a function that has different arguments corrupts the stack.
+  //
+  //  * Microsoft's DLLs always have XInputPowerOff (103) too, and no name.
+  //
+  //  * GOG's input wrapper has an unrelated 2-argument function there.
+  //
+  if (pCtx->XInputGetCapabilitiesEx_Target != nullptr)
+  {
+    const wchar_t* wszReason =
+      pCtx->XInputPowerOff_Target == nullptr         ? L"it has no XInputPowerOff (103)"  :
+      SK_IsOrdinalNamed (pCtx->hMod, 108)            ? L"ordinal 108 has a name"          :
+      SK_XInput_IsGOGDLL (
+                  SK_GetModuleFullName (pCtx->hMod)) ? L"it is GOG's input wrapper"      :
+                                                     nullptr;
+
+    if (wszReason != nullptr)
+    {
+      SK_LOGi0 ( L"Not using XInputGetCapabilitiesEx (108) from '%ws', because %ws.",
+                   pCtx->wszModuleName, wszReason );
+
+      pCtx->XInputGetCapabilitiesEx_Target = nullptr;
+    }
+  }
 
   // Down-level (XInput 9_1_0) does not have XInputGetCapabilitiesEx (108)
   //
@@ -3538,6 +3577,134 @@ static sk_import_test_s
                               { "XInput9_1_0.dll", false },
                               { "XInputUap.dll",   false } };
 
+// Microsoft's XInput DLLs are identified by their version information; the
+//   newest XInput1_3.dll is not part of Windows, so its name and location do
+//     not tell it apart from an input remapping DLL.
+static bool
+SK_XInput_IsMicrosoftDLL ( const std::filesystem::path& path_to_dll,
+                                 std::wstring*          pOriginalFilename = nullptr )
+{
+  const std::wstring dll_path =
+    path_to_dll.wstring ();
+
+  DWORD       dwHandle = 0;
+  const DWORD dwSize   =
+    GetFileVersionInfoSizeW (dll_path.c_str (), &dwHandle);
+
+  if (dwSize == 0)
+    return false;
+
+  std::vector <uint8_t>
+      version_info (dwSize);
+  if (! GetFileVersionInfoW (dll_path.c_str (), 0, dwSize, version_info.data ()))
+    return false;
+
+  struct LANGANDCODEPAGE {
+    WORD wLanguage;
+    WORD wCodePage;
+  } *lpTranslate  = nullptr;
+  UINT cbTranslate = 0;
+
+  if ( (! VerQueryValueW ( version_info.data (), LR"(\VarFileInfo\Translation)",
+                             (LPVOID *)&lpTranslate, &cbTranslate )) ||
+          cbTranslate < sizeof (LANGANDCODEPAGE) )
+  {
+    return false;
+  }
+
+  auto _GetString = [&](const wchar_t* wszName) -> std::wstring
+  {
+    wchar_t* wszValue = nullptr;
+    UINT     cchValue = 0;
+
+    const std::wstring sub_block =
+      SK_FormatStringW ( LR"(\StringFileInfo\%04x%04x\%ws)",
+                           lpTranslate->wLanguage,
+                           lpTranslate->wCodePage, wszName );
+
+    if ( VerQueryValueW ( version_info.data (), sub_block.c_str (),
+                            (LPVOID *)&wszValue, &cchValue ) && wszValue != nullptr
+                                                             && cchValue  > 0 )
+    {
+      return wszValue;
+    }
+
+    return L"";
+  };
+
+  if (pOriginalFilename != nullptr)
+     *pOriginalFilename = _GetString (L"OriginalFilename");
+
+  const std::wstring description =
+    _GetString (L"FileDescription");
+
+  return
+    description._Equal (L"Microsoft Common Controller API") ||
+    description._Equal (L"XNA Common Controller");
+}
+
+static bool
+SK_XInput_IsGOGDLL ( const std::filesystem::path& path_to_dll,
+                     std::wstring*          pOriginalFilename )
+{
+  const std::wstring dll_path =
+    path_to_dll.wstring ();
+
+  DWORD       dwHandle = 0;
+  const DWORD dwSize   =
+    GetFileVersionInfoSizeW (dll_path.c_str (), &dwHandle);
+
+  if (dwSize == 0)
+    return false;
+
+  std::vector <uint8_t>
+      version_info (dwSize);
+  if (! GetFileVersionInfoW (dll_path.c_str (), 0, dwSize, version_info.data ()))
+    return false;
+
+  struct LANGANDCODEPAGE {
+    WORD wLanguage;
+    WORD wCodePage;
+  } *lpTranslate  = nullptr;
+  UINT cbTranslate = 0;
+
+  if ( (! VerQueryValueW ( version_info.data (), LR"(\VarFileInfo\Translation)",
+                             (LPVOID *)&lpTranslate, &cbTranslate )) ||
+          cbTranslate < sizeof (LANGANDCODEPAGE) )
+  {
+    return false;
+  }
+
+  auto _GetString = [&](const wchar_t* wszName) -> std::wstring
+  {
+    wchar_t* wszValue = nullptr;
+    UINT     cchValue = 0;
+
+    const std::wstring sub_block =
+      SK_FormatStringW ( LR"(\StringFileInfo\%04x%04x\%ws)",
+                           lpTranslate->wLanguage,
+                           lpTranslate->wCodePage, wszName );
+
+    if ( VerQueryValueW ( version_info.data (), sub_block.c_str (),
+                            (LPVOID *)&wszValue, &cchValue ) && wszValue != nullptr
+                                                             && cchValue  > 0 )
+    {
+      return wszValue;
+    }
+
+    return L"";
+  };
+
+  if (pOriginalFilename != nullptr)
+     *pOriginalFilename = _GetString (L"OriginalFilename");
+
+  const std::wstring description =
+    _GetString (L"FileDescription");
+
+  return
+    description._Equal (L"GOG.com Input wrapper");
+}
+
 void
 SK_Input_PreHookXInput (void)
 {
@@ -3581,6 +3748,25 @@ SK_Input_PreHookXInput (void)
   std::error_code ec =
     std::error_code ();
 
+  // An XInput1_4 DLL that is really a different version of Microsoft's XInput
+  //   was put here by the copy below. If it forwards its calls to XInput1_4,
+  //     it calls itself until the stack overflows.
+  //
+  std::wstring original_filename;
+
+  if ( std::filesystem::exists  (path_to_exe_dir / L"XInput1_4.dll", ec) &&
+       SK_XInput_IsMicrosoftDLL (path_to_exe_dir / L"XInput1_4.dll", &original_filename) &&
+                                                                      original_filename.empty () == false &&
+       StrStrIW (original_filename.c_str (), L"XInput1_4") == nullptr )
+  {
+    const bool removed =
+      std::filesystem::remove (path_to_exe_dir / L"XInput1_4.dll", ec);
+
+    SK_LOGi0 ( L"%ws local XInput1_4.dll, because it is a copy of Microsoft's %ws.",
+                 removed ? L"Removed" : L"Could not remove",
+                   original_filename.c_str () );
+  }
+
   // If there is no local XInput1_4 DLL, check for XInput1_3 or lower...
   // 
   //   If these DLLs exist, copy them to XInput1_4 since SK redirects all
@@ -3611,6 +3797,15 @@ SK_Input_PreHookXInput (void)
 
         if (! import_test.used)
           continue;
+
+        // Microsoft's XInput DLLs do not remap input, and the newest ones forward
+        //   their calls to XInput1_4, which must not be a copy of themselves.
+        if (SK_XInput_IsMicrosoftDLL (versioned_dll))
+        {
+          SK_LOGi0 ( L"Ignoring XInput DLL '%ws' because it is not compatible.",
+                       versioned_dll.wstring ().c_str () );
+          continue;
+        }
 
         bool valid_input_remap_dll = true;
 

@@ -2455,7 +2455,7 @@ SK_DXGI_IsSwapChainReal (const DXGI_SWAP_CHAIN_DESC& desc) noexcept
   if (dummy_window)
   {
     // Do not log our own dummy window.
-    if (!wcscmp (wszClass, L"Special K Dummy Window Class"))
+    if (wcscmp (wszClass, L"Special K Dummy Window Class"))
     {
       SK_LOGi0 ( L"Ignoring SwapChain associated with Window Class: %ws",
                    wszClass );

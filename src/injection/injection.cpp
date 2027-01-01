@@ -1,6 +1,4 @@
-﻿// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
-/**
+﻿/**
  * This file is part of Special K.
  *
  * Special K is free software : you can redistribute it
@@ -48,7 +46,8 @@ NtUserUnhookWindowsHookEx_pfn NtUserUnhookWindowsHookEx = nullptr;
 
 HMODULE hModHookInstance = nullptr;
 
-using  RtlDllShutdownInProgress_pfn = BOOL (NTAPI *)(void);
+// Returns BOOLEAN (1 byte), the upper bits of EAX are undefined; do not use BOOL!
+using  RtlDllShutdownInProgress_pfn = BOOLEAN (NTAPI *)(void);
 static RtlDllShutdownInProgress_pfn
        RtlDllShutdownInProgress = nullptr;
 
@@ -118,6 +117,14 @@ extern "C"
 
   DWORD dwPidShell     = 0x0;
   HWND  hWndTaskSwitch = 0;
+
+  // Every process the DLL is loaded into, including blacklisted launchers.
+  //
+  //   Allows a game to identify its launcher after the launcher has exited.
+  volatile LONG  num_seen_procs                              =  0;
+  volatile DWORD seen_proc_ids     [MAX_SEEN_PROCS]            = { };
+  ULONGLONG      seen_proc_created [MAX_SEEN_PROCS]            = { };
+  wchar_t        seen_proc_paths   [MAX_SEEN_PROCS * MAX_PATH] = { };
 };
 #pragma data_seg ()
 #pragma comment  (linker, "/SECTION:.SK_Hooks,RWS")
@@ -453,6 +460,86 @@ SK_Inject_ValidateProcesses (void)
       }
     }
   }
+}
+
+// Called from DllMain in _every_ process; only use kernel32 here
+void
+SK_Inject_RecordSeenProcess (void)
+{
+  const DWORD dwPid =
+    GetCurrentProcessId ();
+
+  FILETIME ftCreate = { }, ftExit = { },
+           ftKernel = { }, ftUser = { };
+
+  if (! GetProcessTimes (GetCurrentProcess (), &ftCreate, &ftExit, &ftKernel, &ftUser))
+    return;
+
+  const ULONGLONG ullCreated =
+    ULARGE_INTEGER { ftCreate.dwLowDateTime, ftCreate.dwHighDateTime }.QuadPart;
+
+  // The DLL may be loaded into the same process multiple times
+  for (int i = 0; i < MAX_SEEN_PROCS; ++i)
+  {
+    if (ReadULongAcquire (&seen_proc_ids [i]) == dwPid && seen_proc_created [i] == ullCreated)
+      return;
+  }
+
+  wchar_t     wszPath [MAX_PATH] = { };
+  const DWORD dwLen =
+    GetModuleFileNameW (nullptr, wszPath, MAX_PATH);
+
+  // A truncated path is worse than no path
+  if (dwLen == 0 || dwLen >= MAX_PATH)
+    return;
+
+  // Overwrites the oldest record once full
+  const ULONG idx =
+    (static_cast <ULONG> (InterlockedIncrement (&num_seen_procs)) - 1) % MAX_SEEN_PROCS;
+
+  // PID is cleared first and written last, readers ignore incomplete records
+  InterlockedExchange ((volatile LONG *)&seen_proc_ids [idx], 0);
+
+  memcpy (&seen_proc_paths   [idx * MAX_PATH], wszPath, sizeof (wszPath));
+           seen_proc_created [idx] = ullCreated;
+
+  InterlockedExchange ((volatile LONG *)&seen_proc_ids [idx], static_cast <LONG> (dwPid));
+}
+
+std::wstring
+SK_Inject_GetSeenProcessPath (DWORD dwPid, ULONGLONG ullCreatedBefore)
+{
+  std::wstring path;
+  ULONGLONG    ullNewest = 0;
+
+  if (dwPid == 0)
+    return path;
+
+  // PIDs are recycled; the correct process is the newest eligible one
+  for (int i = 0; i < MAX_SEEN_PROCS; ++i)
+  {
+    if (ReadULongAcquire (&seen_proc_ids [i]) != dwPid)
+      continue;
+
+    const ULONGLONG ullCreated =
+      seen_proc_created [i];
+
+    wchar_t wszPath [MAX_PATH] = { };
+    memcpy (wszPath, &seen_proc_paths [i * MAX_PATH], sizeof (wszPath));
+            wszPath [MAX_PATH - 1] = L'\0';
+
+    // Record was replaced while reading it
+    if (ReadULongAcquire (&seen_proc_ids [i]) != dwPid)
+      continue;
+
+    if (ullCreated <= ullCreatedBefore && ullCreated > ullNewest)
+    {
+      ullNewest = ullCreated;
+      path      = wszPath;
+    }
+  }
+
+  return path;
 }
 
 HANDLE SK_Inject_PidSignature = INVALID_HANDLE_VALUE;
@@ -1397,16 +1484,68 @@ SK_UnregisterAppStateChangeNotification (PAPPSTATE_REGISTRATION Registration)
       _UnregisterAppStateChangeNotification (Registration);
 }
 
+// Windows holds one reference to this DLL per-hooked process, and only drops it
+//   when a thread in that process enters the message pump after hook removal.
+//
+//   Processes whose GUI threads never pump messages (e.g. Python asyncio, which
+//     only waits on an IOCP) would keep the DLL forever, no matter what messages
+//       are posted to them... so pump on their behalf.
+//
+//  * Caller must hold its own reference to the DLL.
+static void
+SK_Inject_WaitAndReleaseHookRef (HANDLE hHookTeardown)
+{
+  // If the hook's owner is killed, nothing will ever signal hHookTeardown.
+  //
+  //   Unless we can also wait on the owner, it is not safe to keep holding a
+  //     reference; that would cause the DLL to become stuck in -every- process.
+  SK_AutoHandle hHookOwner (
+    OpenProcess (SYNCHRONIZE, FALSE, dwHookPID)
+  );
+
+  if (! hHookOwner.isValid ())
+    return;
+
+  const HANDLE
+    signals [] =
+    {         hHookTeardown,
+              hHookOwner.m_h,
+      __SK_DLL_TeardownEvent };
+
+  const DWORD dwWaitState =
+    WaitForMultipleObjects (3, signals, FALSE, INFINITE);
+
+  if ( dwWaitState != WAIT_OBJECT_0 &&
+       dwWaitState != WAIT_OBJECT_0 + 1 )
+    return;
+
+  // Teardown is signaled -before- the hooks are removed, and pumping messages
+  //   prior to their removal accomplishes nothing.
+  for ( int tries = 0 ; tries < 100 ; ++tries )
+  {
+    if ( hHookCBT   == nullptr &&
+         hHookShell == nullptr &&
+         hHookDebug == nullptr )
+      break;
+
+    if (WaitForSingleObject (hHookOwner, 50UL) != WAIT_TIMEOUT)
+      break;
+  }
+
+  // Retry a few times in case the owner's hooks are still being cleaned up
+  for ( int tries = 0 ; tries < 5 ; ++tries )
+  {
+    MSG                 msg = { };
+    PeekMessageW      (&msg, nullptr, 0, 0, PM_REMOVE);
+    SK_SleepEx (50UL, FALSE);
+  }
+}
+
 void
 SK_Inject_SpawnUnloadListener (void)
 {
   if (RtlpWaitCouldDeadlock ())
     return;
-
-  if (SK_GetHostAppUtil ()->isBlacklisted ())
-  {
-    return;
-  }
 
   if (! InterlockedCompareExchangePointer ((void **)&g_hModule_CBT, (void *)1, nullptr))
   {
@@ -1418,20 +1557,33 @@ SK_Inject_SpawnUnloadListener (void)
 
     if (! InterlockedCompareExchange (&g_sOnce, TRUE, FALSE))
     {
-      LONG idx =
-        InterlockedIncrement (&num_hooked_pids) - 1;
-
-      if (idx < MAX_HOOKED_PROCS)
+      if (! SK_GetHostAppUtil ()->isBlacklisted ())
       {
-        WriteULongRelease (
-          &hooked_pids [idx],
-            GetCurrentProcessId ()
-        );
+        LONG idx =
+          InterlockedIncrement (&num_hooked_pids) - 1;
+
+        if (idx < MAX_HOOKED_PROCS)
+        {
+          WriteULongRelease (
+            &hooked_pids [idx],
+              GetCurrentProcessId ()
+          );
+        }
       }
 
       std::atexit ([]{
         hHookTeardown.Close ();
       });
+    }
+
+    // DllMain calls this before the DLL's role is known, so it also runs for local wrapper DLLs.
+    //   Without a global hook to wait for, the thread would end immediately, and that calls
+    //     the TLS callbacks of a game whose CRT has not been initialized yet.
+    if (! hHookTeardown.isValid ())
+    {
+      InterlockedExchangePointer ((void **)&g_hModule_CBT, nullptr);
+
+      return;
     }
 
     g_hPacifierThread = (HANDLE)
@@ -1465,32 +1617,33 @@ SK_Inject_SpawnUnloadListener (void)
         SK_CloseHandle    (g_hPacifierThread);
                            g_hPacifierThread = nullptr;
 
-        static SK_AutoHandle hWinRTSuspending (
-          SK_CreateEvent (nullptr, TRUE, FALSE, nullptr)
-        );
+        // Do the bare minimum in blacklisted processes
+        if (SK_GetHostAppUtil ()->isBlacklisted ())
+        {
+          if (hHookTeardown.isValid ())
+          {
+            SK_Inject_WaitAndReleaseHookRef (hHookTeardown);
+                                             hHookTeardown.Close ();
+          }
 
-        static PAPPSTATE_REGISTRATION app_state_cookie = {};
+          HMODULE this_module = (HMODULE)
+            ReadPointerAcquire ((void **)&g_hModule_CBT);
+
+          InterlockedExchangePointer ((void **)&g_hModule_CBT, nullptr);
+
+          SK_FreeLibraryAndExitThread (this_module, 0x0);
+
+          return 0;
+        }
 
         const HANDLE
           signals [] =
-          {  hWinRTSuspending,
-                hHookTeardown,
+          {     hHookTeardown,
             __SK_DLL_TeardownEvent };
 
         if (hHookTeardown.isValid ())
         {
           InterlockedIncrement (&injected_procs);
-
-          SK_RegisterAppStateChangeNotification ([](BOOLEAN suspending, PVOID)
-          {
-            if (suspending)
-            {
-              SignalObjectAndWait ( hWinRTSuspending,
-                    __SK_DLL_TeardownEvent, INFINITE, FALSE );
-
-              SK_UnregisterAppStateChangeNotification (app_state_cookie);
-            }
-          }, nullptr, &app_state_cookie);
 
           if (RtlpWaitCouldDeadlock ())
           {
@@ -1511,32 +1664,32 @@ SK_Inject_SpawnUnloadListener (void)
                                                dwTimeout );
 
           // Is Process Actively Using Special K (?)
-          if ( dwWaitState      == WAIT_OBJECT_0+1 &&
+          if ( dwWaitState      == WAIT_OBJECT_0 &&
                hModHookInstance != nullptr )
           {
             // Global Injection Shutting Down, SK is -ACTIVE- in this App.
             //
             //  ==> Must continue waiting for application exit ...
             //
-            const HANDLE
-              tier2_events [ ] =
-                 { signals [0], signals [2] };
-
             if (! RtlpWaitCouldDeadlock ())
-              WaitForMultipleObjects (2, tier2_events, FALSE, INFINITE);
+              WaitForSingleObject (signals [1], INFINITE);
           }
-
-          if (dwWaitState != WAIT_TIMEOUT &&
-                             WAIT_TIMEOUT != WaitForSingleObject (hWinRTSuspending, 0))
-          {
-            OutputDebugStringW (L"WinRT Process Suspending... Deploying UWP Parachute!\r\n");
-          }
-
-          hHookTeardown.Close    ();
-          hWinRTSuspending.Close ();
 
           // All clear, one less process to worry about
           InterlockedDecrement  (&injected_procs);
+
+          // Processes actively using SK have their own reference to the DLL, and
+          //   injection tools manage its lifetime themselves.
+          if ( hModHookInstance == nullptr      &&
+               ( dwWaitState == WAIT_TIMEOUT    ||
+                 dwWaitState == WAIT_OBJECT_0 ) &&
+              (! RtlpWaitCouldDeadlock ())      &&
+              (! SK_GetHostAppUtil ()->isInjectionTool ()) )
+          {
+            SK_Inject_WaitAndReleaseHookRef (hHookTeardown);
+          }
+
+          hHookTeardown.Close ();
         }
 
         HMODULE this_module = (HMODULE)
@@ -1699,6 +1852,43 @@ SKX_InstallCBTHook (void)
 
 
 
+// Windows only drops a hooked process's reference to this DLL when one of its
+//   threads next processes a message.
+//
+//   HWND_BROADCAST only reaches top-level windows; threads that have nothing
+//     but message-only windows (e.g. idle COM STAs) need a thread message.
+static void
+SK_Inject_WakeHookedThreads (void)
+{
+  SK_AutoHandle hSnapshot (
+    CreateToolhelp32Snapshot (TH32CS_SNAPTHREAD, 0)
+  );
+
+  if (hSnapshot.isValid ())
+  {
+    THREADENTRY32 tent        = {                  };
+                  tent.dwSize = sizeof (THREADENTRY32);
+
+    if (Thread32First (hSnapshot, &tent))
+    {
+      do
+      {
+        // Fails harmlessly if the thread has no message queue, or belongs
+        //   to a different desktop / higher integrity process.
+        PostThreadMessageW (tent.th32ThreadID, WM_NULL, 0, 0);
+      }
+      while (Thread32Next (hSnapshot, &tent));
+    }
+  }
+
+  DWORD_PTR dwpResult = 0x0;
+  SendMessageTimeout ( HWND_BROADCAST,
+                        WM_NULL, 0, 0,
+                           SMTO_BLOCK,
+                                  8UL,
+           &dwpResult );
+}
+
 void
 __stdcall
 SKX_RemoveCBTHook (void)
@@ -1722,12 +1912,20 @@ SKX_RemoveCBTHook (void)
   if ( hHookOrig != nullptr &&
          UnhookWindowsHookEx (hHookOrig) )
   {
+    hHookCBT = nullptr;
+
+    // All of the hooks reference this DLL, they must -all- be removed before
+    //   waking any threads or the DLL will remain loaded.
+    if (hHookShell != nullptr && UnhookWindowsHookEx (hHookShell))
+        hHookShell  = nullptr;
+
+    if (hHookDebug != nullptr && UnhookWindowsHookEx (hHookDebug))
+        hHookDebug  = nullptr;
+
     if (SK_GetHostAppUtil ()->isInjectionTool ())
     {
       if (INVALID_HANDLE_VALUE   !=  hWhitelistChangeNotification)
         FindCloseChangeNotification (hWhitelistChangeNotification);
-
-      InterlockedDecrement (&injected_procs);
     }
 
                    whitelist_count = 0;
@@ -1768,25 +1966,12 @@ SKX_RemoveCBTHook (void)
         else running_pids.emplace  (dwPid);
       }
 
-      DWORD_PTR dwpResult = 0x0;
-      SendMessageTimeout ( HWND_BROADCAST,
-                            WM_NULL, 0, 0,
-                               SMTO_BLOCK,
-                                      8UL,
-               &dwpResult );
+      SK_Inject_WakeHookedThreads ();
 
       if (suspended_pids.empty () || ++tries > 4)
         break;
     }
     while (ReadAcquire (&injected_procs) > 0);
-
-    hHookCBT = nullptr;
-
-    if (hHookShell != nullptr && UnhookWindowsHookEx (hHookShell))
-        hHookShell  = nullptr;
-
-    if (hHookDebug != nullptr && UnhookWindowsHookEx (hHookDebug))
-        hHookDebug  = nullptr;
 
     dwHookPID = 0x0;
   }
@@ -2645,6 +2830,24 @@ SK_Inject_TestWhitelists (const wchar_t* wszExecutable)
     SK_Inject_TestUserWhitelist (wszExecutable);
 }
 
+// Fallback for games that are not whitelisted, but whose launcher is.
+//
+//  * Only meaningful for the current process; do not use this when testing
+//      the path of some other process (i.e. UWP injection).
+bool
+SK_Inject_TestParentWhitelists (void)
+{
+  const wchar_t* wszParent =
+    SK_GetParentProcessPath ();
+
+  // Unknown parent; user-defined patterns might match an empty string
+  if (*wszParent == L'\0')
+    return false;
+
+  return
+    SK_Inject_TestWhitelists (wszParent);
+}
+
 bool
 SK_Inject_TestUserBlacklist (const wchar_t* wszExecutable)
 {
@@ -2714,6 +2917,22 @@ void SK_Inject_WakeUpSKIF (void)
   }
 }
 
+// Semicolons separate the paths in the DLL search order, so a game in a path
+//   that has one (e.g. STEINS;GATE) never finds its local wrapper DLL.
+//
+//  * If a wrapper is running there, then global injection had to load it.
+//
+//  SKIF uses global injection for these games, and needs the same signals from
+//    the wrapper that it would get from the global DLL. Wrappers in any other
+//      path must not send them, or they would stop a service that is still
+//        waiting for a different game.
+static bool
+SK_Inject_IsWrapperLoadedByInjector (void)
+{
+  return
+    wcschr (SK_GetHostPath (), L';') != nullptr;
+}
+
 void SK_Inject_BroadcastExitNotify (bool force)
 {
   if (! force)
@@ -2762,7 +2981,7 @@ void SK_Inject_BroadcastExitNotify (bool force)
   if (! force)
   {
     // The signal below is only for global injection
-    if (! SK_IsInjected ())
+    if (! (SK_IsInjected () || SK_Inject_IsWrapperLoadedByInjector ()))
       return;
   }
 
@@ -2801,7 +3020,7 @@ void SK_Inject_BroadcastInjectionNotify (bool force)
   if (! force)
   {
     // The original signal below denotes successful global injection
-    if (! SK_IsInjected ())
+    if (! (SK_IsInjected () || SK_Inject_IsWrapperLoadedByInjector ()))
       return;
   }
 

@@ -1102,6 +1102,10 @@ SK_InitFinishCallback (void)
 
   SK_LivePatch_Init ();
 
+  {
+    SK_AutoEventMarker InitFinish (L"[ Basic Init Finished ]");
+  }
+
   dll_log->LogEx (false, L"------------------------------------------------"
                          L"-------------------------------------------\n" );
   dll_log->Log   (       L"[ SpecialK ] === Initialization Finished! ===   "
@@ -1304,6 +1308,11 @@ DllThread (LPVOID user)
   // Unreal Engine primarily requires this during FMVs.
   if (! config.window.allow_ghosting)
     DisableProcessWindowsGhosting ();
+
+  // The crash handler and shutdown code use these, but must not load DLLs.
+  //
+  //  * Do this here because the loader lock is not held, unlike in BasicInit (...)
+  SK_DWM_BindImports ();
 
   if (config.compatibility.init_on_separate_thread && (! config.compatibility.init_sync_for_streamline))
                                                    //&& (! config.compatibility.init_sync_for_reshade))
@@ -1930,7 +1939,8 @@ SK_StartupCore (const wchar_t* backend, void* callback)
     return false;
   }
 
-  SK_Thread_ScopedPriority _(THREAD_PRIORITY_TIME_CRITICAL);
+  SK_Thread_ScopedPriority
+            scoped_prio (THREAD_PRIORITY_TIME_CRITICAL);
 
  try
  {
@@ -2013,6 +2023,9 @@ SK_StartupCore (const wchar_t* backend, void* callback)
       return true;
     }
   }
+
+  // After the injection delay, so that the delay is not counted
+  SK_PROFILE_FIRST_CALL
 
   __SK_BootedCore = backend;
 
@@ -2109,7 +2122,7 @@ SK_StartupCore (const wchar_t* backend, void* callback)
       init_.start_time =
         SK_QueryPerf ();
 
-      game_debug->init (L"logs/game_output.log", L"w");
+      game_debug->init (L"logs/game_output.log", L"wt+,ccs=UTF-8");
       game_debug->lockless = true;
 
       SK_Display_HookModeChangeAPIs ();
@@ -2360,7 +2373,7 @@ SK_StartupCore (const wchar_t* backend, void* callback)
             &d3d9, &dxgi, &d3d11, &d3d12,
               &d3d8, &ddraw, &glide );
 
-      dxgi  |=  SK_IsModuleLoaded (L"dxgi.dll");
+      dxgi  |=  SK_IsModuleLoaded (L"dxgi.dll") && SK_DXGI_IsLoadedByApplication ();
       d3d11 |=  SK_IsModuleLoaded (L"d3d11.dll");
       d3d12 |=  SK_IsModuleLoaded (L"d3d12.dll");
       d3d9  |=  SK_IsModuleLoaded (L"d3d9.dll");
@@ -2566,7 +2579,7 @@ SK_StartupCore (const wchar_t* backend, void* callback)
           &d3d9, &dxgi, &d3d11, &d3d12,
             &d3d8, &ddraw, &glide );
 
-    dxgi  |=  SK_IsModuleLoaded (L"dxgi.dll");
+    dxgi  |=  SK_IsModuleLoaded (L"dxgi.dll") && SK_DXGI_IsLoadedByApplication ();
     d3d11 |=  SK_IsModuleLoaded (L"d3d11.dll");
     d3d12 |=  SK_IsModuleLoaded (L"d3d12.dll");
     d3d9  |=  SK_IsModuleLoaded (L"d3d9.dll");
@@ -3455,6 +3468,8 @@ SK_FrameCallback ( SK_RenderBackend& rb,
     //
     case 0:
     {
+      SK_AutoEventMarker InitFinish (L"[ First Frame Drawn ]");
+
       // By the first frame drawn, we probably have a friendlier
       //   app name to report to NVAPI, so set it now if we can.
       //
@@ -5186,6 +5201,86 @@ DWORD SK_GetParentProcessId (void) // By Napalm @ NetCore2K
     (DWORD)-1;
 }
 
+// Path of a process that is still running, or an empty string if it has exited,
+//   cannot be opened, or was created after ullCreatedBefore (FILETIME).
+static std::wstring
+SK_GetLiveProcessPath (DWORD dwPid, ULONGLONG ullCreatedBefore)
+{
+  SK_AutoHandle hProcess (
+    OpenProcess ( PROCESS_QUERY_LIMITED_INFORMATION,
+                    FALSE, dwPid )
+  );
+
+  if (! hProcess.isValid ())
+    return { };
+
+  FILETIME ftCreate = { }, ftExit = { },
+           ftKernel = { }, ftUser = { };
+
+  if (! GetProcessTimes (hProcess, &ftCreate, &ftExit, &ftKernel, &ftUser))
+    return { };
+
+  // PID was recycled, this is an unrelated process
+  if (ULARGE_INTEGER { ftCreate.dwLowDateTime, ftCreate.dwHighDateTime }.QuadPart > ullCreatedBefore)
+    return { };
+
+  // Not limited to MAX_PATH, launchers may be installed to a long path
+  std::wstring path (32768, L'\0');
+  DWORD        dwLen =
+    static_cast <DWORD> (path.size ());
+
+  if (! QueryFullProcessImageNameW (hProcess, 0, path.data (), &dwLen))
+    return { };
+
+  path.resize        (dwLen);
+  path.shrink_to_fit ();
+
+  return path;
+}
+
+// Fully qualified path to the executable that launched this process, or an
+//   empty string if it cannot be determined.
+//
+//  * Some launchers (i.e. Genshin Impact's HYP.exe) exit before Special K is
+//      loaded into the game. Windows remembers nothing but the PID at that
+//        point, so use the path the launcher recorded when the global hook
+//          was loaded into it.
+//
+//  * The result is cached on first call.
+const wchar_t*
+SK_GetParentProcessPath (void)
+{
+  static const std::wstring parent_path = []()->std::wstring
+  {
+    const DWORD dwParentPid =
+      SK_GetParentProcessId ();
+
+    if (dwParentPid == 0 || dwParentPid == (DWORD)-1)
+      return { };
+
+    FILETIME ftCreate = { }, ftExit = { },
+             ftKernel = { }, ftUser = { };
+
+    if (! GetProcessTimes (SK_GetCurrentProcess (), &ftCreate, &ftExit, &ftKernel, &ftUser))
+      return { };
+
+    // A parent cannot be newer than its child
+    const ULONGLONG ullCreated =
+      ULARGE_INTEGER { ftCreate.dwLowDateTime, ftCreate.dwHighDateTime }.QuadPart;
+
+    std::wstring path =
+      SK_GetLiveProcessPath (dwParentPid, ullCreated);
+
+    if (path.empty ())
+        path = SK_Inject_GetSeenProcessPath (dwParentPid, ullCreated);
+
+    return path;
+  } ();
+
+  return
+    parent_path.c_str ();
+}
+
 // Timeout after 500 ms
 void
 SK_WaitForParentToExit (void)
@@ -5728,15 +5823,21 @@ SK_LazyGlobal <iSK_Logger> epic_log;
 SK_LazyGlobal <iSK_Logger> gog_log;
 
 
-SK_LazyGlobal <concurrency::concurrent_unordered_map <const wchar_t*, uint64_t>> SK_EventMarker_StartTimes;
-SK_LazyGlobal <concurrency::concurrent_unordered_map <const wchar_t*, uint64_t>> SK_EventMarker_EndTimes;
+struct SK_PerfEvent_Sample {
+  uint64_t qpc    = 0;
+  uint64_t cycles = 0; // CPU cycles charged to the thread; excludes time spent waiting
+  DWORD    tid    = 0;
+};
+
+SK_LazyGlobal <concurrency::concurrent_unordered_map <const wchar_t*, SK_PerfEvent_Sample>> SK_EventMarker_StartTimes;
+SK_LazyGlobal <concurrency::concurrent_unordered_map <const wchar_t*, SK_PerfEvent_Sample>> SK_EventMarker_EndTimes;
 
 SK_LazyGlobal <concurrency::concurrent_unordered_map <const wchar_t*, SK_ProfiledTask_Accum>> SK_ProfileAccumulator;
 
 void SK_Perf_PrintEvents (void)
 {
-  std::vector <std::pair <const wchar_t*, uint64_t>> start_times;
-  std::vector <std::pair <const wchar_t*, uint64_t>> end_times;
+  std::vector <std::pair <const wchar_t*, SK_PerfEvent_Sample>> start_times;
+  std::vector <std::pair <const wchar_t*, SK_PerfEvent_Sample>> end_times;
 
   if (SK_EventMarker_StartTimes->empty ())
     return;
@@ -5757,16 +5858,28 @@ void SK_Perf_PrintEvents (void)
 
   std::sort ( start_times.begin (),
               start_times.end   (),
-    [&]( const std::pair <const wchar_t*, uint64_t>& a,
-         const std::pair <const wchar_t*, uint64_t>& b )
+    [&]( const std::pair <const wchar_t*, SK_PerfEvent_Sample>& a,
+         const std::pair <const wchar_t*, SK_PerfEvent_Sample>& b )
     {
-      return ( a.second < b.second );
+      return ( a.second.qpc < b.second.qpc );
     }
   );
 
+  auto _TicksToMs = [](uint64_t ticks, uint64_t freq) -> double
+  {
+    return
+      ( static_cast <double> (ticks) /
+        static_cast <double> (freq) ) * 1000.0;
+  };
+
+  // Start times are relative to the first event
+  const uint64_t first_qpc =
+    start_times.front ().second.qpc;
+
   for ( const auto& event : start_times )
   {
-    uint64_t end = UINT64_MAX;
+    const auto&         start = event.second;
+    SK_PerfEvent_Sample end   = { };
 
     for ( const auto& search : end_times )
     {
@@ -5777,14 +5890,37 @@ void SK_Perf_PrintEvents (void)
       }
     }
 
-    if (end != UINT64_MAX)
+    if (end.qpc != 0)
     {
+      // Cycle counts are per-thread, so they are only comparable on the same one
+      const double cpu_ms =
+        (end.tid == start.tid && end.cycles >= start.cycles) ?
+          _TicksToMs (end.cycles - start.cycles, SK_TscFreq) : 0.0;
+
+      // Names are cached, so this works even if the thread has already exited
+      const wchar_t* wszThreadName =
+        SK_Thread_GetName (start.tid);
+
       dll_log->Log (L"[PerfEvents] "
-        L" Event:  %-50ws\t\t\t\t%16.5f ms",
-          event.first, ( static_cast <double> (end - event.second) /
-                         static_cast <double> (SK_QpcFreq) ) * 1000.0 );
+        L" Event:  %-50ws\t\t\t\t%16.5f ms  (%9.5f ms CPU)  @ %10.5f ms  [tid=%04x]  %ws",
+          event.first, _TicksToMs (end.qpc   - start.qpc, SK_QpcFreq), cpu_ms,
+                       _TicksToMs (start.qpc - first_qpc, SK_QpcFreq), start.tid,
+                         wszThreadName );
     }
   }
+}
+
+static SK_PerfEvent_Sample
+SK_PerfEvent_TakeSample (uint64_t qpc)
+{
+  SK_PerfEvent_Sample
+    sample     = { };
+    sample.qpc = qpc;
+    sample.tid = GetCurrentThreadId ();
+
+  QueryThreadCycleTime (GetCurrentThread (), &sample.cycles);
+
+  return sample;
 }
 
 void SK_PerfEvent_Begin  (const wchar_t* wszEventName)
@@ -5793,7 +5929,7 @@ void SK_PerfEvent_Begin  (const wchar_t* wszEventName)
     SK_QueryPerf ().QuadPart;
 
   if (SK_EventMarker_StartTimes->count  (                wszEventName) == 0)
-      SK_EventMarker_StartTimes->insert (std::make_pair (wszEventName, qpc));
+      SK_EventMarker_StartTimes->insert (std::make_pair (wszEventName, SK_PerfEvent_TakeSample (qpc)));
   else
   {
     if (config.system.log_level > 1)
@@ -5807,7 +5943,7 @@ void SK_PerfEvent_End (const wchar_t* wszEventName)
     SK_QueryPerf ().QuadPart;
 
   if (SK_EventMarker_EndTimes->count  (                wszEventName) == 0)
-      SK_EventMarker_EndTimes->insert (std::make_pair (wszEventName, qpc));
+      SK_EventMarker_EndTimes->insert (std::make_pair (wszEventName, SK_PerfEvent_TakeSample (qpc)));
   else
   {
     if (config.system.log_level > 1)

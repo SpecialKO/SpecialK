@@ -538,6 +538,10 @@ NTSTATUS
 WINAPI
 SK_NtLdr_UnlockLoaderLock (ULONG Flags, ULONG_PTR Cookie);
 
+bool
+WINAPI
+SK_NtLdr_IsLoaderLockOwner (void);
+
 using LdrFindEntryForAddress_pfn    = NTSTATUS (NTAPI *)(HMODULE,PLDR_DATA_TABLE_ENTRY__SK*);
 
 // Returns true if the host executable is Large Address Aware

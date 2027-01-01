@@ -85,6 +85,8 @@ static constexpr constexpr_module_s::list_type __graylist = {
   L"googlecrashhandler64.exe",
 #endif
 
+  L"crashsender1403.exe",  // Not sure the bitness, just cover all bits
+
   L"xvasynth.exe",
 //L"streaming_client.exe", // Don't blacklist, SK will never auto-activate.
                            //
@@ -184,6 +186,8 @@ static constexpr constexpr_module_s::list_type __blacklist = {
 
   // Presumably there's a unitycrashhandler64.exe as well
   L"unitycrashhandler64.exe",
+
+  L"Waylith.CrashHandler.exe", // Rimworld
 
   L"crash_handler.exe", // Metaphor ReFantazio
   L"postcrashdump.exe",

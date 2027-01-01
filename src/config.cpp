@@ -193,6 +193,7 @@ SK_GetCurrentGameID (void) noexcept
           { L"ACOdyssey.exe",                          SK_GAME_ID::AssassinsCreed_Odyssey       },
           { L"ACOrigins.exe",                          SK_GAME_ID::AssassinsCreed_Odyssey       },
           { L"JustCause3.exe",                         SK_GAME_ID::JustCause3                   },
+          { L"JustCause4.exe",                         SK_GAME_ID::JustCause4                   },
           { L"ed8.exe",                                SK_GAME_ID::TrailsOfColdSteel            },
           { L"sekiro.exe",                             SK_GAME_ID::Sekiro                       },
           { L"Octopath_Traveler-Win64-Shipping.exe",   SK_GAME_ID::OctopathTraveler             },
@@ -1090,6 +1091,11 @@ struct {
     sk::ParameterBool*    prefer_10bpc            = nullptr;
     sk::ParameterBool*    upgrade_zbuffer         = nullptr;
   } gl;
+
+  struct {
+    sk::ParameterBool*    use_dxgi_present_ids    = nullptr;
+    sk::ParameterBool*    enable_debug            = nullptr;
+  } vk;
 
   struct {
     sk::ParameterBool*    force_d3d9ex            = nullptr;
@@ -2282,6 +2288,11 @@ auto DeclKeybind =
     ConfigEntry (render.gl.enable_debug,                 L"Enable OpenGL Debug Output (in legacy OpenGL games)",       dll_ini,         L"OpenGL.System",         L"EnableDebug"),
     ConfigEntry (render.gl.prefer_10bpc,                 L"Use 10-bpc in SDR if the game's pixel type allows it",      dll_ini,         L"OpenGL.System",         L"Prefer10bpc"),
     ConfigEntry (render.gl.upgrade_zbuffer,              L"Use the most precise Z-buffer possible (usually 24-bit)",   dll_ini,         L"OpenGL.System",         L"UpgradeZBuffer"),
+
+    // Vulkan
+    //////////////////////////////////////////////////////////////////////////
+    ConfigEntry (render.vk.use_dxgi_present_ids,         L"Use DXGI Interop Present IDs instead of native Vulkan.",    dll_ini,         L"Vulkan.System",         L"UsePresentIDsFromDXGI"),
+    ConfigEntry (render.vk.enable_debug,                 L"Enable Vulkan Debug Output (best with Validation Layer)",   dll_ini,         L"Vulkan.System",         L"EnableDebug"),
 
     // D3D9
     //////////////////////////////////////////////////////////////////////////
@@ -3675,13 +3686,13 @@ auto DeclKeybind =
       case SK_GAME_ID::JustCause3:
       {
         // This game has multiple windows, we can't hook the wndproc
-        config.window.dont_hook_wndproc   = true;
-        //config.system.display_debug_out = true;
-        config.steam.force_load_steamapi  = true;
-        config.steam.auto_inject          = true;
-        config.steam.auto_pump_callbacks  = true;
-        config.platform.silent            = true;
-        config.steam.disable_integration  = true;
+        config.window.dont_hook_wndproc  = true;
+        config.steam.disable_integration = true;
+      } break;
+
+      case SK_GAME_ID::JustCause4:
+      {
+        config.steam.disable_integration = true;
       } break;
 
       case SK_GAME_ID::Hello_Kitty_Island_Adventure:
@@ -5327,6 +5338,12 @@ auto DeclKeybind =
 #endif
   render.gl.prefer_10bpc->load    (config.render.gl.prefer_10bpc);
   render.gl.upgrade_zbuffer->load (config.render.gl.upgrade_zbuffer);
+
+
+  // Vulkan
+  //
+  render.vk.enable_debug->load         (config.render.vk.debug.enable);
+  render.vk.use_dxgi_present_ids->load (config.render.vk.use_dxgi_present_ids);
 
 
   // DXGI
@@ -7852,6 +7869,9 @@ SK_SaveConfig ( std::wstring name,
     render.gl.upgrade_zbuffer->store (config.render.gl.upgrade_zbuffer);
   }
 
+  render.vk.enable_debug->store         (config.render.vk.debug.enable);
+  render.vk.use_dxgi_present_ids->store (config.render.vk.use_dxgi_present_ids);
+
   reshade_cfg.draw_first->store               (config.reshade.draw_first);
   reshade_cfg.allow_runtime_tracking->store   (config.reshade.allow_runtime_tracking);
   reshade_cfg.require_fg_pacing_fix->store    (config.reshade.require_fg_pacing_fix);
@@ -8932,6 +8952,13 @@ SK_AppCache_Manager::addAppToCache ( const wchar_t* wszFullPath,
     if (StrStrIW (wszFullPath, LR"(SteamApps\common\)") == nullptr)
         return false;
 
+    // No name: Steam's manifest for the game could not be read (Steam rewrites it as games start and stop).
+    //
+    //   Keep the name that is known: an empty one sends this start to the profile <program.exe>.  A game that
+    //     is not known yet still starts there, and moves to its own profile once the name can be read.
+    if (*wszAppName == L'\0')
+      return false;
+
     iSK_INISection& rev_map =
       app_cache_db->get_section (L"AppID_Cache.RevMap");
     iSK_INISection& fwd_map =
@@ -9157,6 +9184,17 @@ SK_AppCache_Manager::getConfigPathFromAppPath (const wchar_t* wszPath) const
 
   // Not mapped for this Windows user: the names SKIF shares with all users (e.g. games in the itch.io sandbox)
   if (std::wstring shared  = SK_AppCache_GetSharedProfileName (wszPath);
+                 ! shared.empty ())
+  {
+    auto ret =
+      getConfigPathForGenericApp (shared.c_str ());
+
+    if (! ret.empty ())
+      return ret;
+  }
+
+  // Try the parent process as a last resort, if it has a profile, use that.
+  if (std::wstring shared  = SK_AppCache_GetSharedProfileName (SK_GetParentProcessPath ());
                  ! shared.empty ())
   {
     auto ret =

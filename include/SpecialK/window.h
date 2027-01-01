@@ -93,6 +93,12 @@ HRESULT
 WINAPI
 SK_DWM_EnableMMCSS (BOOL enable);
 
+// Binds the delay-loaded imports from dwmapi.dll; call this during startup, from a
+//   thread that does not hold the loader lock.
+void
+WINAPI
+SK_DWM_BindImports (void);
+
 // Hides a window by having DWM cloak it.
 //
 //  * Does NOT require the window to process its message loop; it works even if the
@@ -513,6 +519,7 @@ struct sk_window_s {
   void    updateDims           (void);
   bool    isCursorHovering     (void) const;
   bool    wantBackgroundRender (void) const;
+  bool    isOwnedByCaller      (void) const;
 
   SetWindowLongPtr_pfn SetWindowLongPtr = SK_SetWindowLongPtrW;
   GetWindowLongPtr_pfn GetWindowLongPtr = SK_GetWindowLongPtrW;

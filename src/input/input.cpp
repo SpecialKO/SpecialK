@@ -478,6 +478,31 @@ SK_ImGui_HandlesMessage (MSG *lpMsg, bool /*remove*/, bool /*peek*/)
     }
   }
 
+  // Hide the keyboard messages a game would not get in exclusive mode, SK's UI
+  //   has already seen them at this point.
+  switch (lpMsg->message)
+  {
+    case WM_SYSKEYDOWN:
+    case WM_SYSKEYUP:
+      if (lpMsg->wParam == VK_F4) // Keep Alt + F4 working
+        break;
+      [[fallthrough]];
+
+    case WM_KEYDOWN:
+    case WM_KEYUP:
+    case WM_CHAR:
+    case WM_DEADCHAR:
+    case WM_SYSCHAR:
+    case WM_SYSDEADCHAR:
+      if (SK_DInput8_IsKeyboardExclusive () ||
+          SK_DInput7_IsKeyboardExclusive ())
+        handled = true;
+      break;
+
+    default:
+      break;
+  }
+
   ////SK_LOG1 ( ( L" -- %s Handled!", handled ? L"Was" : L"Was Not" ),
   ////            L"ImGuiTrace" );
 

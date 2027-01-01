@@ -2575,6 +2575,11 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
   else
     friendly_name = wszAppName; // Not so friendly, but whatever...
 
+  // Replace commas with spaces because NVIDIA's driver reserves commas for delimeters.
+  std::replace ( friendly_name.begin (),
+                 friendly_name.end   (), L',',
+                                         L' ' );
+
   if (! config.apis.NvAPI.enable) {
     nv_hardware = false;
     bLibInit    = TRUE + 1; // Clearly this isn't a boolean; just for looks
@@ -2735,9 +2740,6 @@ NVAPI::InitializeLibrary (const wchar_t* wszAppName)
 
       if (! SK_IsRunDLLInvocation ())
       {
-        SK_GetCurrentRenderBackend ().nvapi.rebar =
-          SK_NvAPI_DRS_GetDWORD (0x000F00BA) != 0x0;
-
         SK_CreateFuncHook (      L"NvAPI_DRS_GetSetting",
                                    NvAPI_QueryInterface (0x73BF8338),
                                    NvAPI_DRS_GetSetting_Detour,
@@ -3708,6 +3710,10 @@ BOOL SK_NvAPI_SetVRREnablement (BOOL bEnable)
 #define OGL_DX_LAYERED_PRESENT_DXGI   0x00000001
 #define OGL_DX_LAYERED_PRESENT_AUTO   0x00000002
 
+// True if vulkan-1.dll has created a DXGI factory, which it will only do if
+//   nvidia's interop is active.
+bool SK_VK_ImplicitNvInteropDXGI;
+
 BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
 {
   // This is completely undefined on Linux, there is no real DXGI to interop with :)
@@ -3765,9 +3771,10 @@ BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
   NVAPI_VERBOSE ();
 
   BOOL bRet =
-   (                   ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_DXGI      ) &&
-   ( !bRequireDXVK || (ogl_dx_present_debug_val.u32CurrentValue  & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
-                                                                   (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
+   (                     ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_DXGI
+                   || (/*ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_AUTO && */ SK_VK_ImplicitNvInteropDXGI)) &&
+   ( !bRequireDXVK || (  ogl_dx_present_debug_val.u32CurrentValue  & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
+                                                                     (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
                                       ? TRUE
                                       : FALSE;
 
@@ -3776,7 +3783,7 @@ BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
   return bRet;
 }
 
-BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
+BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable, BOOL bRequireDXVK)
 {
   // This is completely undefined on Linux, there is no real DXGI to interop with :)
   if (config.compatibility.using_wine)
@@ -3938,7 +3945,7 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
       NVAPI_CALL (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_PRESENT_DEBUG_ID, &ogl_dx_present_debug_val));
 
       // The API call to set this did not work, so we have to invoke the nuclear option (run command as admin)
-      if (ogl_dx_present_debug_val.u32CurrentValue != new_val)
+      if (ogl_dx_present_debug_val.u32CurrentValue != new_val && bRequireDXVK)
       {
         std::wstring wszCommand =
           SK_FormatStringW (
@@ -3948,7 +3955,7 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
                   app_name.c_str ()
           );
 
-        SK_ElevateToAdmin (wszCommand.c_str (), false);
+        SK_ElevateToAdmin (wszCommand.c_str (), false, 5000UL);
         bRestartRequired = true;
       }
     }
@@ -4322,6 +4329,34 @@ SK_NvAPI_DRS_GetDWORD (NvU32 setting_id)
   NVAPI_CALL (DRS_DestroySession (hSession));
 
   return get_val.u32CurrentValue;
+}
+
+// Loading the driver's profile database takes > 150 ms, and only the control
+//   panel needs this, so read it on first use rather than during startup.
+//
+//  * Returns false until nvapi.rebar is valid
+bool
+SK_NvAPI_QueryReBarState (void)
+{
+  static volatile LONG __ready = FALSE;
+
+  static HANDLE hQueryThread =
+  SK_Thread_CreateEx ([](LPVOID)->DWORD
+  {
+    SK_GetCurrentRenderBackend ().nvapi.rebar =
+      SK_NvAPI_DRS_GetDWORD (0x000F00BA) != 0x0;
+
+    WriteRelease (&__ready, TRUE);
+
+    SK_Thread_CloseSelf ();
+
+    return 0;
+  }, L"[SK] NvAPI ReBAR Query");
+
+  std::ignore = hQueryThread;
+
+  return
+    ReadAcquire (&__ready) != FALSE;
 }
 
 bool
@@ -5166,6 +5201,22 @@ SK_NvAPI_SetAppName (const wchar_t* wszAppName)
   std::replace ( app_name.begin (),
                  app_name.end   (), L'\\',
                                     L'/' );
+
+  // NVIDIA does not support commas in paths, the path must be stripped
+  //   down to just the filename if one exists.
+  if (app_name.find (L',') != std::wstring::npos)
+  {
+    app_name =
+      std::filesystem::path (app_name).filename ().wstring ();
+
+    if (app_name.find (L',') != std::wstring::npos)
+    {
+      SK_LOGi0 (
+        L"Game executable filename contains commas and cannot be used to "
+        L"create an NVIDIA driver profile!"
+      );
+    }
+  }
 }
 
 void

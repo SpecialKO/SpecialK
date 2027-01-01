@@ -717,14 +717,9 @@ WaitForSingleObject_Detour (
 BOOL
 SK_Steam_PreHookCore (const wchar_t* wszTry)
 {
-  if (config.steam.disable_integration)
-    return FALSE;
-
   static volatile LONG             init    =   FALSE;
   if (InterlockedCompareExchange (&init, TRUE, FALSE))
     return TRUE;
-
-  SK_PROFILE_FIRST_CALL
 
   if (config.steam.disable_overlay)
   {
@@ -735,6 +730,11 @@ SK_Steam_PreHookCore (const wchar_t* wszTry)
 
     SK_ApplyQueuedHooks ();
   }
+
+  if (config.steam.disable_integration)
+    return FALSE;
+
+  SK_PROFILE_FIRST_CALL
 
   const wchar_t*
     wszSteamLib = wszTry;

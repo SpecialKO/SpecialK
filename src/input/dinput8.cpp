@@ -20,6 +20,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/render/dxgi/dxgi_util.h>
 
 #ifdef  __SK_SUBSYSTEM__
 #undef  __SK_SUBSYSTEM__
@@ -40,14 +41,14 @@ using finish_pfn = void (WINAPI *)(void);
 
 
 #define DINPUT8_CALL(_Ret, _Call) {                                      \
-  dll_log->LogEx (true, L"[   Input  ]  Calling original function: ");   \
+/*dll_log->LogEx (true, L"[   Input  ]  Calling original function: ");*/ \
   (_Ret) = (_Call);                                                      \
-  _com_error err ((_Ret));                                               \
+/*_com_error err ((_Ret));                                               \
   if ((_Ret) != S_OK)                                                    \
     dll_log->LogEx (false, L"(ret=0x%04x - %s)\n", err.WCode        (),  \
                                                    err.ErrorMessage ()); \
   else                                                                   \
-    dll_log->LogEx (false, L"(ret=S_OK)\n");                             \
+    dll_log->LogEx (false, L"(ret=S_OK)\n");                          */ \
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -64,6 +65,12 @@ IDirectInput8W_CreateDevice_pfn
 IDirectInput8W_EnumDevices_pfn
         IDirectInput8W_EnumDevices_Original                = nullptr;
 
+IDirectInputDevice8W_Acquire_pfn
+        IDirectInputDevice8W_Acquire_Original              = nullptr;
+
+IDirectInputDevice8W_Unacquire_pfn
+        IDirectInputDevice8W_Unacquire_Original            = nullptr;
+
 IDirectInputDevice8W_GetDeviceState_pfn
         IDirectInputDevice8W_GetDeviceState_Original       = nullptr;
 
@@ -75,6 +82,12 @@ IDirectInput8A_CreateDevice_pfn
 
 IDirectInput8A_EnumDevices_pfn
         IDirectInput8A_EnumDevices_Original                = nullptr;
+
+IDirectInputDevice8A_Acquire_pfn
+        IDirectInputDevice8A_Acquire_Original              = nullptr;
+
+IDirectInputDevice8A_Unacquire_pfn
+        IDirectInputDevice8A_Unacquire_Original            = nullptr;
 
 IDirectInputDevice8A_GetDeviceState_pfn
         IDirectInputDevice8A_GetDeviceState_Original       = nullptr;
@@ -373,8 +386,9 @@ UNREFERENCED_PARAMETER (user);
     if (d3d12 || SK_GetModuleHandle (L"d3d12.dll"))
       SK_BootDXGI ();
 
-    // Alternate form (or D3D10, but we don't care about that right now)
-    else if (dxgi || SK_GetModuleHandle (L"dxgi.dll"))
+    // Alternate form (or D3D10, but we don't care about that right now);
+    //   dxgi.dll may only be loaded for Special K's own use of DXGI
+    else if (dxgi || (SK_GetModuleHandle (L"dxgi.dll") && SK_DXGI_IsLoadedByApplication ()))
       SK_BootDXGI ();
 
 
@@ -1303,6 +1317,15 @@ IDirectInputDevice8_GetDeviceState_Detour ( LPDIRECTINPUTDEVICE8 This,
       if (SUCCEEDED (hr))
         memcpy (SK_Input_GetDI8Keyboard ()->state, lpvData, cbData);
 
+      if (This == _dik8->pDev)
+      {
+        // DirectInput unacquires the device on its own if the window loses focus
+        if (SUCCEEDED (hr))
+          _dik8->acquired = true;
+        else if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED)
+          _dik8->acquired = false;
+      }
+
       if (disabled_to_game || FAILED (hr))
       {
         RtlZeroMemory (lpvData, cbData);
@@ -1347,6 +1370,53 @@ SK_DInput8_HasKeyboard (void)
 {
   return (_dik8->pDev && ( IDirectInputDevice8A_SetCooperativeLevel_Original ||
                            IDirectInputDevice8W_SetCooperativeLevel_Original ) );
+}
+
+static SRWLOCK _tracked_device_lock = SRWLOCK_INIT;
+
+// SK always uses the keyboard in non-exclusive mode, because its own UI needs
+//   keyboard messages. Windows then also sends these messages to games that
+//   asked for exclusive mode and expect not to get any. Games that handle both
+//   DirectInput and messages would see every key press twice (The Witcher 2).
+bool
+SK_DInput8_IsKeyboardExclusive (void)
+{
+  if (! (_dik8->exclusive && _dik8->acquired))
+    return false;
+
+  // If only SK's own reference is left, the game has released the device
+  bool bInUse = false;
+
+  AcquireSRWLockExclusive (&_tracked_device_lock);
+
+  if (_dik8->pDev != nullptr)
+  {
+    _dik8->pDev->AddRef ();
+
+    bInUse =
+      (_dik8->pDev->Release () > 1);
+  }
+
+  ReleaseSRWLockExclusive (&_tracked_device_lock);
+
+  return bInUse;
+}
+
+void
+SK_DInput8_OnFocusLost (void)
+{
+  _dik8->acquired = false;
+}
+
+void
+SK_DInput_LogExclusiveKeyboard (int version)
+{
+  SK_RunOnce (
+    dll_log->Log (
+      L"[ DInput %d ] Game requested exclusive keyboard input, but SK has stripped "
+      L"it. Keyboard messages will be hidden from the game instead.",
+        version )
+  );
 }
 
 bool
@@ -1509,6 +1579,62 @@ IDirectInputDevice8W_GetDeviceState_Detour ( LPDIRECTINPUTDEVICE8W      This,
 
 HRESULT
 WINAPI
+IDirectInputDevice8A_Acquire_Detour (LPDIRECTINPUTDEVICE8A This)
+{
+  SK_LOG_FIRST_CALL
+
+  HRESULT hr =
+    IDirectInputDevice8A_Acquire_Original (This);
+
+  if (SUCCEEDED (hr) && This == (IDirectInputDevice8A *)_dik8->pDev)
+    _dik8->acquired = true;
+
+  return hr;
+}
+
+HRESULT
+WINAPI
+IDirectInputDevice8A_Unacquire_Detour (LPDIRECTINPUTDEVICE8A This)
+{
+  SK_LOG_FIRST_CALL
+
+  if (This == (IDirectInputDevice8A *)_dik8->pDev)
+    _dik8->acquired = false;
+
+  return
+    IDirectInputDevice8A_Unacquire_Original (This);
+}
+
+HRESULT
+WINAPI
+IDirectInputDevice8W_Acquire_Detour (LPDIRECTINPUTDEVICE8W This)
+{
+  SK_LOG_FIRST_CALL
+
+  HRESULT hr =
+    IDirectInputDevice8W_Acquire_Original (This);
+
+  if (SUCCEEDED (hr) && This == _dik8->pDev)
+    _dik8->acquired = true;
+
+  return hr;
+}
+
+HRESULT
+WINAPI
+IDirectInputDevice8W_Unacquire_Detour (LPDIRECTINPUTDEVICE8W This)
+{
+  SK_LOG_FIRST_CALL
+
+  if (This == _dik8->pDev)
+    _dik8->acquired = false;
+
+  return
+    IDirectInputDevice8W_Unacquire_Original (This);
+}
+
+HRESULT
+WINAPI
 IDirectInputDevice8W_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE8W This,
                                                   HWND                  hwnd,
                                                   DWORD                 dwFlags )
@@ -1517,6 +1643,9 @@ IDirectInputDevice8W_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE8W This,
 
   bool bMouse    = ( This == _dim8->pDev );
   bool bKeyboard = ( This == _dik8->pDev );
+
+  const bool bExclusive =
+    (dwFlags & DISCL_EXCLUSIVE);
 
   if (! (bMouse || bKeyboard))
   {
@@ -1558,7 +1687,13 @@ IDirectInputDevice8W_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE8W This,
 
     // Keyboard   (why do people use DirectInput for keyboards? :-\)
     else if (bKeyboard)
+    {
       _dik8->coop_level = dwFlags;
+      _dik8->exclusive  = bExclusive;
+
+      if (bExclusive)
+        SK_DInput_LogExclusiveKeyboard (8);
+    }
 
     // Anything else is probably not important
   }
@@ -1585,6 +1720,9 @@ IDirectInputDevice8A_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE8A This,
 
   bool bMouse    = ( This == (IDirectInputDevice8A *)_dim8->pDev );
   bool bKeyboard = ( This == (IDirectInputDevice8A *)_dik8->pDev );
+
+  const bool bExclusive =
+    (dwFlags & DISCL_EXCLUSIVE);
 
   if (! (bMouse || bKeyboard))
   {
@@ -1626,7 +1764,13 @@ IDirectInputDevice8A_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE8A This,
 
     // Keyboard   (why do people use DirectInput for keyboards? :-\)
     else if (bKeyboard)
+    {
       _dik8->coop_level = dwFlags;
+      _dik8->exclusive  = bExclusive;
+
+      if (bExclusive)
+        SK_DInput_LogExclusiveKeyboard (8);
+    }
 
     // Anything else is probably not important
   }
@@ -1671,9 +1815,19 @@ SK_DI8_TrackSystemDevice (REFGUID rguid, IUnknown* pDev)
 
   pDev->AddRef ();
 
+  AcquireSRWLockExclusive (&_tracked_device_lock);
+
   auto pOld = static_cast <IUnknown *> (
     InterlockedExchangePointer ((PVOID *)ppTracked, pDev)
   );
+
+  if (ppTracked == &_dik8->pDev && pOld != pDev)
+  {
+    _dik8->exclusive = false;
+    _dik8->acquired  = false;
+  }
+
+  ReleaseSRWLockExclusive (&_tracked_device_lock);
 
   if (pOld != nullptr) // Also balances the AddRef if pDev was already tracked
     pOld->Release ();
@@ -1736,7 +1890,7 @@ IDirectInput8W_CreateDevice_Detour ( IDirectInput8W        *This,
          hook_lock (hookMutex);
 
   std::vector <void *> fns_to_hook;
-                       fns_to_hook.reserve (3);
+                       fns_to_hook.reserve (5);
 
   if (SUCCEEDED (hr) &&  lplpDirectInputDevice != nullptr &&
                         *lplpDirectInputDevice != nullptr)
@@ -1764,6 +1918,26 @@ IDirectInput8W_CreateDevice_Detour ( IDirectInput8W        *This,
                                      IDirectInputDevice8W_SetCooperativeLevel_Detour,
             static_cast_p2p <void> (&IDirectInputDevice8W_SetCooperativeLevel_Original) ) )
               fns_to_hook.push_back (vftable [13]);
+      }
+
+      if (! IDirectInputDevice8W_Acquire_Original)
+      {
+        if ( MH_OK ==
+          SK_CreateFuncHook (      L"IDirectInputDevice8W::Acquire",
+                                     vftable [7],
+                                     IDirectInputDevice8W_Acquire_Detour,
+            static_cast_p2p <void> (&IDirectInputDevice8W_Acquire_Original) ) )
+              fns_to_hook.push_back (vftable [7]);
+      }
+
+      if (! IDirectInputDevice8W_Unacquire_Original)
+      {
+        if ( MH_OK ==
+          SK_CreateFuncHook (      L"IDirectInputDevice8W::Unacquire",
+                                     vftable [8],
+                                     IDirectInputDevice8W_Unacquire_Detour,
+            static_cast_p2p <void> (&IDirectInputDevice8W_Unacquire_Original) ) )
+              fns_to_hook.push_back (vftable [8]);
       }
 
       if (! IDirectInputDevice8W_Poll_Original)
@@ -1862,7 +2036,7 @@ IDirectInput8A_CreateDevice_Detour ( IDirectInput8A        *This,
          hook_lock (hookMutex);
 
   std::vector <void *> fns_to_hook;
-                       fns_to_hook.reserve (3);
+                       fns_to_hook.reserve (5);
 
   if (SUCCEEDED (hr) &&  lplpDirectInputDevice != nullptr &&
                         *lplpDirectInputDevice != nullptr)
@@ -1890,6 +2064,26 @@ IDirectInput8A_CreateDevice_Detour ( IDirectInput8A        *This,
                                      IDirectInputDevice8A_SetCooperativeLevel_Detour,
             static_cast_p2p <void> (&IDirectInputDevice8A_SetCooperativeLevel_Original) ) )
               fns_to_hook.push_back (vftable [13]);
+      }
+
+      if (! IDirectInputDevice8A_Acquire_Original)
+      {
+        if ( MH_OK ==
+          SK_CreateFuncHook (      L"IDirectInputDevice8A::Acquire",
+                                     vftable [7],
+                                     IDirectInputDevice8A_Acquire_Detour,
+            static_cast_p2p <void> (&IDirectInputDevice8A_Acquire_Original) ) )
+              fns_to_hook.push_back (vftable [7]);
+      }
+
+      if (! IDirectInputDevice8A_Unacquire_Original)
+      {
+        if ( MH_OK ==
+          SK_CreateFuncHook (      L"IDirectInputDevice8A::Unacquire",
+                                     vftable [8],
+                                     IDirectInputDevice8A_Unacquire_Detour,
+            static_cast_p2p <void> (&IDirectInputDevice8A_Unacquire_Original) ) )
+              fns_to_hook.push_back (vftable [8]);
       }
 
       if (! IDirectInputDevice8A_Poll_Original)

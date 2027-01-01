@@ -111,6 +111,14 @@ using IDirectInput7W_CreateDeviceEx_pfn = HRESULT (WINAPI *)(
   LPUNKNOWN              pUnkOuter
 );
 
+using IDirectInputDevice7W_Acquire_pfn = HRESULT (WINAPI *)(
+  LPDIRECTINPUTDEVICE7W This
+);
+
+using IDirectInputDevice7W_Unacquire_pfn = HRESULT (WINAPI *)(
+  LPDIRECTINPUTDEVICE7W This
+);
+
 using IDirectInputDevice7W_GetDeviceState_pfn = HRESULT (WINAPI *)(
   LPDIRECTINPUTDEVICE7W This,
   DWORD                 cbData,
@@ -138,6 +146,14 @@ using IDirectInput7A_CreateDeviceEx_pfn = HRESULT (WINAPI *)(
   LPUNKNOWN              pUnkOuter
 );
 
+using IDirectInputDevice7A_Acquire_pfn = HRESULT (WINAPI *)(
+  LPDIRECTINPUTDEVICE7A This
+);
+
+using IDirectInputDevice7A_Unacquire_pfn = HRESULT (WINAPI *)(
+  LPDIRECTINPUTDEVICE7A This
+);
+
 using IDirectInputDevice7A_GetDeviceState_pfn = HRESULT (WINAPI *)(
   LPDIRECTINPUTDEVICE7A This,
   DWORD                 cbData,
@@ -158,7 +174,14 @@ struct SK_DI7_Keyboard {
   uint8_t               state [512] = { };
   DWORD                 coop_level  =  0; // The level the game requested, not necessarily
                                           //   its current state (changes based on UI).
+  std::atomic_bool      exclusive   = false; // The game asked for DISCL_EXCLUSIVE, but SK's low-level
+                                             //   keyboard hook prevents it from taking effect
+  std::atomic_bool      acquired    = false;
 };
+
+// See SK_DInput8_IsKeyboardExclusive
+bool SK_DInput7_IsKeyboardExclusive (void);
+void SK_DInput7_OnFocusLost         (void);
 
 struct SK_DI7_Mouse {
   LPDIRECTINPUTDEVICE7W pDev        = nullptr;

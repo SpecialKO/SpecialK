@@ -1471,6 +1471,8 @@ RtlExitUserThread_Detour (NTSTATUS ExitStatus)
 {
   SK_LOG_FIRST_CALL
 
+  SK_Thread_WaitForGameStartup ();
+
   RtlExitUserThread_Original (ExitStatus);
 }
 
@@ -1565,7 +1567,8 @@ OutputDebugStringA_Detour (LPCSTR lpOutputString)
                         _ReturnAddress ()
                       ).c_str (),        _TRUNCATE );
 
-  game_debug->LogEx (true,   L"%-72ws:  %hs", wszModule, lpOutputString);
+  game_debug->LogEx (true,   L"%-72ws:  %ws", wszModule,
+                       SK_ANSIToWideChar (lpOutputString).c_str ());
 
   if ((! strchr (lpOutputString,  '\n')))
     game_debug->LogEx    (false, L"\n");
@@ -1940,6 +1943,17 @@ ZwSetInformationThread_Detour (
   _In_ PVOID                       ThreadInformation,
   _In_ ULONG                       ThreadInformationLength )
 {
+  // Windows calls this while it initializes a new thread; until that thread has
+  //   its TLS, nothing that depends on TLS (i.e. logging) can be used here.
+  if (SK_Thread_GetTEB_FAST ()->ThreadLocalStoragePointer == nullptr)
+  {
+    return
+      ZwSetInformationThread_Original ( ThreadHandle,
+                                        ThreadInformationClass,
+                                        ThreadInformation,
+                                        ThreadInformationLength );
+  }
+
   SK_LOG_FIRST_CALL
 
   if ( ThreadInformationClass == ThreadZeroTlsCell ||
@@ -4078,6 +4092,17 @@ SK::Diagnostics::Debugger::Allow  (bool bAllow)
     }
 #endif
 
+#ifndef _EXTENDED_DEBUG
+    // Threads of the graphics driver may also end before the game's entry point runs
+    if (SK_Thread_IsEarlyExitUnsafe ())
+    {
+      SK_CreateDLLHook2 (      L"NtDll",
+                                "RtlExitUserThread",
+                                 RtlExitUserThread_Detour,
+        static_cast_p2p <void> (&RtlExitUserThread_Original) );
+    }
+#endif
+
     //if (config.system.trace_create_thread)
     //{
     //  SK_CreateDLLHook2 (      L"kernel32",
@@ -4651,6 +4676,26 @@ SK_NtLdr_LockLoaderLock (ULONG Flags, ULONG* State, ULONG_PTR* Cookie)
 
   return
     LdrLockLoaderLock (Flags, State, Cookie);
+}
+
+// New threads cannot start running while the calling thread owns this lock
+bool
+WINAPI
+SK_NtLdr_IsLoaderLockOwner (void)
+{
+  static constexpr size_t _LoaderLockOffset = // PEB::LoaderLock
+    sizeof (void *) == 8 ? 0x110 : 0xA0;
+
+  const auto* pLoaderLock =
+    *reinterpret_cast <RTL_CRITICAL_SECTION **> (
+      reinterpret_cast <uint8_t *> (NtCurrentTeb ()->ProcessEnvironmentBlock)
+                                  + _LoaderLockOffset );
+
+  return
+    pLoaderLock != nullptr &&
+    static_cast <DWORD> (
+      reinterpret_cast <uintptr_t> (pLoaderLock->OwningThread)
+                        ) == GetCurrentThreadId ();
 }
 
 extern "C"

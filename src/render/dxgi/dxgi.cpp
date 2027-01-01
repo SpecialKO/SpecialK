@@ -8693,6 +8693,15 @@ WINAPI CreateDXGIFactory1 (REFIID   riid,
   // Need to know which GPU vendors APIs are supported before allowing this to proceed.
   WaitForGPUInit ();
 
+  // Skip prompting to enable VulkanBridge if we see vulkan-1 creating a DXGI factory
+  extern bool
+        SK_VK_ImplicitNvInteropDXGI;
+  if (! SK_VK_ImplicitNvInteropDXGI && riid == IID_IDXGIFactory1 && sk::NVAPI::nv_hardware)
+  {
+    SK_VK_ImplicitNvInteropDXGI =
+      SK_IsModuleInCallstack (SK_GetModuleHandle (L"vulkan-1.dll"));
+  }
+
   std::wstring iname = SK_UTF8ToWideChar (SK_GetDXGIFactoryInterfaceEx  (riid));
   int          iver  = SK_GetDXGIFactoryInterfaceVer (riid);
 
@@ -9439,8 +9448,11 @@ SK_HookDXGI (void)
       //   because this could deadlock otherwise.
       if (hSecondaryThread != 0)
       {
-        WaitForSingleObject (hSecondaryThread, 500UL);
-        SK_CloseHandle      (hSecondaryThread);
+        // If we own the loader lock, then that thread never even started!
+        if (! SK_NtLdr_IsLoaderLockOwner ())
+          WaitForSingleObject (hSecondaryThread, 500UL);
+
+        SK_CloseHandle        (hSecondaryThread);
       }
     }
 
@@ -11329,6 +11341,38 @@ struct budget_thread_params_t
 };
 
 SK_LazyGlobal <budget_thread_params_t> budget_thread;
+
+// Special K itself loads dxgi.dll (and, through it, DXCore.dll) early on in
+//   every game: VRAM budget tracking, display / HDR enumeration and so on.
+//   Their presence therefore only says something about the game's render API
+//   if they were loaded before Special K attached, or were loaded later by a
+//   module other than Special K and DXGI's own components.
+//
+//   Evaluated during CRT initialization of Special K's DLL, before any of its
+//     own code runs. DXCore.dll is not considered: on current Windows the D3D9
+//       runtime loads it too.
+static volatile LONG SK_DXGI_AppLoadedDXGI =
+  ( GetModuleHandleW (L"dxgi.dll")   != nullptr ||
+    GetModuleHandleW (L"d3d11.dll")  != nullptr ||
+    GetModuleHandleW (L"d3d12.dll")  != nullptr ) ? TRUE : FALSE;
+
+bool
+SK_DXGI_IsLoadedByApplication (void) noexcept
+{
+  if (ReadAcquire (&SK_DXGI_AppLoadedDXGI) == FALSE)
+    return false;
+
+  return
+    SK_GetModuleHandleW (L"dxgi.dll")   != nullptr ||
+    SK_GetModuleHandleW (L"DXCore.dll") != nullptr;
+}
+
+void
+SK_DXGI_NoteApplicationLoad (void) noexcept
+{
+  if (InterlockedExchange (&SK_DXGI_AppLoadedDXGI, TRUE) == FALSE)
+    SK_LOGi0 (L"DXGI was loaded by the application; treating it as a render API candidate.");
+}
 
 void
 SK_DXGI_SignalBudgetThread (void) noexcept

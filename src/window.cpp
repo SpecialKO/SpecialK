@@ -37,7 +37,7 @@
 static constexpr int SK_MAX_WINDOW_DIM = 16384;
 
 // WS_SYSMENU keeps the window's icon unchanged (but is invalid without WS_CAPTION!)
-#define SK_BORDERLESS    ( WS_VISIBLE | WS_POPUP | WS_MINIMIZEBOX | WS_CLIPSIBLINGS )
+#define SK_BORDERLESS    ( WS_VISIBLE | WS_POPUP | WS_MINIMIZEBOX | WS_CLIPSIBLINGS | WS_CLIPCHILDREN )
 #define SK_BORDERLESS_EX ( WS_EX_APPWINDOW )
 
 #define SK_LOG_LEVEL_UNTESTED
@@ -1284,6 +1284,12 @@ ActivateWindow ( HWND hWnd,
       SK_GetCurrentRenderBackend ();
 
     SK_Steam_ProcessWindowActivation (active);
+
+    if (! active)
+    {
+      SK_DInput8_OnFocusLost ();
+      SK_DInput7_OnFocusLost ();
+    }
 
     HWND hWndFocus =
       SK_GetFocus ();
@@ -7969,9 +7975,44 @@ SK_CRAPCOM_SurrogateWindowProc ( _In_  HWND   hWnd,
     CallWindowProcA (__SK_CRAPCOM_RealWndProc, hWnd, uMsg, wParam, lParam);
 };
 
+// Was the window's class registered using DefWindowProc{A|W} as its procedure?
+//
+//  * The address of the class procedure is not enough to tell; in 32-bit games,
+//      it is the function in User32 that DefWindowProc{A|W} forwards to.
+static bool
+SK_Window_IsClassProcDefault (HWND hWnd)
+{
+  const HMODULE hModUser32 =
+    SK_GetModuleHandle (L"user32");
+
+  const auto def_proc_w = (WNDPROC)SK_GetProcAddress (hModUser32, "DefWindowProcW");
+  const auto def_proc_a = (WNDPROC)SK_GetProcAddress (hModUser32, "DefWindowProcA");
+
+  const auto hInstance = (HINSTANCE)GetClassLongPtrW (hWnd, GCLP_HMODULE);
+  const ATOM atomClass =      (ATOM)GetClassLongW    (hWnd, GCW_ATOM);
+
+  WNDCLASSEXW wnd_class_w = { .cbSize = sizeof (WNDCLASSEXW) };
+  WNDCLASSEXA wnd_class_a = { .cbSize = sizeof (WNDCLASSEXA) };
+
+  if ( GetClassInfoExW (hInstance, MAKEINTRESOURCEW (atomClass), &wnd_class_w) &&
+       ( wnd_class_w.lpfnWndProc == def_proc_w ||
+         wnd_class_w.lpfnWndProc == def_proc_a ) )
+    return true;
+
+  if ( GetClassInfoExA (hInstance, MAKEINTRESOURCEA (atomClass), &wnd_class_a) &&
+       ( wnd_class_a.lpfnWndProc == def_proc_w ||
+         wnd_class_a.lpfnWndProc == def_proc_a ) )
+    return true;
+
+  return false;
+}
+
 void
 SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
 {
+  const bool is_def_class_proc =
+    SK_Window_IsClassProcDefault (hWnd);
+
   if (SK_Win32_IsDummyWindowClass (hWnd))
   {
     return;
@@ -8075,6 +8116,15 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
     alt_proc = ( target_proc == class_proc ? wnd_proc :
                                            class_proc );
 
+  // Never hook DefWindowProc as if it belonged to the game; hook the window's
+  //   own procedure, or replace it if that is DefWindowProc as well.
+  if (is_def_class_proc)
+  {
+    target_proc = wnd_proc;
+    alt_proc    = wnd_proc;
+    ignore_proc = (wnd_proc == class_proc);
+  }
+
   const bool
     hook_func = (! config.window.dont_hook_wndproc) &&
                 (! ignore_proc);
@@ -8128,14 +8178,18 @@ SK_MakeWindowHook (WNDPROC class_proc, WNDPROC wnd_proc, HWND hWnd)
   {
     target_proc = wnd_proc;
 
+    // Replacing the class procedure has no effect on a window that already exists
+    const bool replace_class_proc =
+      (target_proc == class_proc) && (! is_def_class_proc);
+
     dll_log->Log ( L"[Window Mgr]  >> Hooking was impossible; installing new "
                    L"%s procedure instead (this may be undone "
-                   L"by other software).", target_proc == class_proc ?
+                   L"by other software).", replace_class_proc ?
                    L"Class" : L"Window"   );
 
     game_window.WndProc_Original = target_proc;
 
-    if (target_proc == class_proc)
+    if (replace_class_proc)
     {
       if (game_window.unicode)
         SetClassLongPtrW ( (HWND)hWnd, GCLP_WNDPROC, (LONG_PTR)SK_DetourWindowProc );
@@ -9056,16 +9110,34 @@ SK_DWM_EnableMMCSS (BOOL enable)
       DwmEnableMMCSS (  enable  ) : E_NOTIMPL;
 }
 
+static std::atomic_bool __SK_DWM_ImportsReady = false;
+
+void
+WINAPI
+SK_DWM_BindImports (void)
+{
+  if (SUCCEEDED (__HrLoadAllImportsForDll ("dwmapi.dll")))
+    __SK_DWM_ImportsReady = true;
+}
+
 // Does not require the window to process its message loop, see window.h
 bool
 WINAPI
 SK_DWM_HideWindow (HWND hWnd)
 {
+#if 0
+  // This will cause deadlocks at shutdown if ReShade is loaded, assume
+  //   that other mods may have the same problem and just avoid doing it.
   SK_ShowWindowAsync (hWnd, SW_HIDE);
+#endif
+
+  // Nothing may be loaded while crashing / exiting, so this only works if the
+  //   delay-loaded import was already bound by SK_DWM_BindImports (...)
+  if (! __SK_DWM_ImportsReady)
+    return false;
 
   BOOL bCloak = TRUE;
 
-  // Statically imported, so that nothing has to be loaded while crashing / exiting
   return
     SUCCEEDED (
       DwmSetWindowAttribute (hWnd, DWMWA_CLOAK, &bCloak, sizeof (bCloak))
