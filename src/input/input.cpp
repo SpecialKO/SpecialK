@@ -494,7 +494,8 @@ SK_ImGui_HandlesMessage (MSG *lpMsg, bool /*remove*/, bool /*peek*/)
     case WM_DEADCHAR:
     case WM_SYSCHAR:
     case WM_SYSDEADCHAR:
-      if (SK_DInput8_IsKeyboardExclusive ())
+      if (SK_DInput8_IsKeyboardExclusive () ||
+          SK_DInput7_IsKeyboardExclusive ())
         handled = true;
       break;
 

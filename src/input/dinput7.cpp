@@ -70,6 +70,12 @@ IDirectInput7W_CreateDevice_pfn
 IDirectInput7W_CreateDeviceEx_pfn
         IDirectInput7W_CreateDeviceEx_Original            = nullptr;
 
+IDirectInputDevice7W_Acquire_pfn
+        IDirectInputDevice7W_Acquire_Original             = nullptr;
+
+IDirectInputDevice7W_Unacquire_pfn
+        IDirectInputDevice7W_Unacquire_Original           = nullptr;
+
 IDirectInputDevice7W_GetDeviceState_pfn
         IDirectInputDevice7W_GetDeviceState_Original      = nullptr;
 
@@ -81,6 +87,12 @@ IDirectInput7A_CreateDevice_pfn
 
 IDirectInput7A_CreateDeviceEx_pfn
         IDirectInput7A_CreateDeviceEx_Original            = nullptr;
+
+IDirectInputDevice7A_Acquire_pfn
+        IDirectInputDevice7A_Acquire_Original             = nullptr;
+
+IDirectInputDevice7A_Unacquire_pfn
+        IDirectInputDevice7A_Unacquire_Original           = nullptr;
 
 IDirectInputDevice7A_GetDeviceState_pfn
         IDirectInputDevice7A_GetDeviceState_Original      = nullptr;
@@ -1111,6 +1123,41 @@ SK_DInput7_HasKeyboard (void)
                            IDirectInputDevice7W_SetCooperativeLevel_Original ) );
 }
 
+static SRWLOCK _tracked_device_lock = SRWLOCK_INIT;
+
+// DirectInput 7 uses a low-level keyboard hook to withhold keyboard messages in
+//   exclusive mode. That has no effect, because SK does not let the game's hooks
+//     block keys. Hide the messages from the game, the same as in DirectInput 8.
+bool
+SK_DInput7_IsKeyboardExclusive (void)
+{
+  if (! (_dik7->exclusive && _dik7->acquired))
+    return false;
+
+  // If only SK's own reference is left, the game has released the device
+  bool bInUse = false;
+
+  AcquireSRWLockExclusive (&_tracked_device_lock);
+
+  if (_dik7->pDev != nullptr)
+  {
+    _dik7->pDev->AddRef ();
+
+    bInUse =
+      (_dik7->pDev->Release () > 1);
+  }
+
+  ReleaseSRWLockExclusive (&_tracked_device_lock);
+
+  return bInUse;
+}
+
+void
+SK_DInput7_OnFocusLost (void)
+{
+  _dik7->acquired = false;
+}
+
 bool
 SK_DInput7_BlockWindowsKey (bool block)
 {
@@ -1143,6 +1190,16 @@ SK_DInput7_HasMouse (void)
                            IDirectInputDevice7W_SetCooperativeLevel_Original ) );
 }
 
+// DirectInput unacquires the device on its own if the window loses focus
+static void
+SK_DI7_TrackKeyboardState (HRESULT hr)
+{
+  if (SUCCEEDED (hr))
+    _dik7->acquired = true;
+  else if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED)
+    _dik7->acquired = false;
+}
+
 HRESULT
 WINAPI
 IDirectInputDevice7A_GetDeviceState_Detour ( LPDIRECTINPUTDEVICE7A      This,
@@ -1151,6 +1208,9 @@ IDirectInputDevice7A_GetDeviceState_Detour ( LPDIRECTINPUTDEVICE7A      This,
 {
   HRESULT hr =
     IDirectInputDevice7A_GetDeviceState_Original ( This, cbData, lpvData );
+
+  if (This == (IDirectInputDevice7A *)_dik7->pDev)
+    SK_DI7_TrackKeyboardState (hr);
 
   if (SUCCEEDED (hr))
     IDirectInputDevice7_GetDeviceState_Detour ( (LPDIRECTINPUTDEVICE7)This, cbData, lpvData );
@@ -1167,6 +1227,9 @@ IDirectInputDevice7W_GetDeviceState_Detour ( LPDIRECTINPUTDEVICE7W      This,
   HRESULT hr =
     IDirectInputDevice7W_GetDeviceState_Original ( This, cbData, lpvData );
 
+  if (This == _dik7->pDev)
+    SK_DI7_TrackKeyboardState (hr);
+
   if (SUCCEEDED (hr))
     IDirectInputDevice7_GetDeviceState_Detour ( This, cbData, lpvData );
 
@@ -1177,12 +1240,63 @@ IDirectInputDevice7W_GetDeviceState_Detour ( LPDIRECTINPUTDEVICE7W      This,
 
 HRESULT
 WINAPI
+IDirectInputDevice7A_Acquire_Detour (LPDIRECTINPUTDEVICE7A This)
+{
+  HRESULT hr =
+    IDirectInputDevice7A_Acquire_Original (This);
+
+  if (SUCCEEDED (hr) && This == (IDirectInputDevice7A *)_dik7->pDev)
+    _dik7->acquired = true;
+
+  return hr;
+}
+
+HRESULT
+WINAPI
+IDirectInputDevice7A_Unacquire_Detour (LPDIRECTINPUTDEVICE7A This)
+{
+  if (This == (IDirectInputDevice7A *)_dik7->pDev)
+    _dik7->acquired = false;
+
+  return
+    IDirectInputDevice7A_Unacquire_Original (This);
+}
+
+HRESULT
+WINAPI
+IDirectInputDevice7W_Acquire_Detour (LPDIRECTINPUTDEVICE7W This)
+{
+  HRESULT hr =
+    IDirectInputDevice7W_Acquire_Original (This);
+
+  if (SUCCEEDED (hr) && This == _dik7->pDev)
+    _dik7->acquired = true;
+
+  return hr;
+}
+
+HRESULT
+WINAPI
+IDirectInputDevice7W_Unacquire_Detour (LPDIRECTINPUTDEVICE7W This)
+{
+  if (This == _dik7->pDev)
+    _dik7->acquired = false;
+
+  return
+    IDirectInputDevice7W_Unacquire_Original (This);
+}
+
+HRESULT
+WINAPI
 IDirectInputDevice7W_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE7W This,
                                                   HWND                  hwnd,
                                                   DWORD                 dwFlags )
 {
   bool bMouse    = ( This == _dim7->pDev );
   bool bKeyboard = ( This == _dik7->pDev );
+
+  const bool bExclusive =
+    (dwFlags & DISCL_EXCLUSIVE);
 
   if (! (bMouse || bKeyboard))
   {
@@ -1218,7 +1332,13 @@ IDirectInputDevice7W_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE7W This,
 
     // Keyboard   (why do people use DirectInput for keyboards? :-\)
     else if (This == _dik7->pDev)
+    {
       _dik7->coop_level = dwFlags;
+      _dik7->exclusive  = bExclusive;
+
+      if (bExclusive)
+        SK_DInput_LogExclusiveKeyboard (7);
+    }
 
     // Anything else is probably not important
   }
@@ -1241,6 +1361,9 @@ IDirectInputDevice7A_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE7A This,
 {
   bool bMouse    = ( This == (LPDIRECTINPUTDEVICE7A)_dim7->pDev );
   bool bKeyboard = ( This == (LPDIRECTINPUTDEVICE7A)_dik7->pDev );
+
+  const bool bExclusive =
+    (dwFlags & DISCL_EXCLUSIVE);
 
   if (! (bMouse || bKeyboard))
   {
@@ -1276,7 +1399,13 @@ IDirectInputDevice7A_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE7A This,
 
     // Keyboard   (why do people use DirectInput for keyboards? :-\)
     else if (This == (IDirectInputDevice7A *)_dik7->pDev)
+    {
       _dik7->coop_level = dwFlags;
+      _dik7->exclusive  = bExclusive;
+
+      if (bExclusive)
+        SK_DInput_LogExclusiveKeyboard (7);
+    }
 
     // Anything else is probably not important
   }
@@ -1308,9 +1437,19 @@ SK_DI7_TrackSystemDevice (REFGUID rguid, IUnknown* pDev)
 
   pDev->AddRef ();
 
+  AcquireSRWLockExclusive (&_tracked_device_lock);
+
   auto pOld = static_cast <IUnknown *> (
     InterlockedExchangePointer ((PVOID *)ppTracked, pDev)
   );
+
+  if (ppTracked == &_dik7->pDev && pOld != pDev)
+  {
+    _dik7->exclusive = false;
+    _dik7->acquired  = false;
+  }
+
+  ReleaseSRWLockExclusive (&_tracked_device_lock);
 
   if (pOld != nullptr) // Also balances the AddRef if pDev was already tracked
     pOld->Release ();
@@ -1323,7 +1462,7 @@ SK_DI7_HookDeviceA (void* pDevice)
          hook_lock (SK_DI7_HookMutex);
 
   std::vector <void *> fns_to_hook;
-                       fns_to_hook.reserve (2);
+                       fns_to_hook.reserve (4);
 
   // Only one set of device hooks (ANSI or Unicode) is ever installed
   if (! IDirectInputDevice7W_GetDeviceState_Original)
@@ -1339,6 +1478,26 @@ SK_DI7_HookDeviceA (void* pDevice)
                                    IDirectInputDevice7A_GetDeviceState_Detour,
           static_cast_p2p <void> (&IDirectInputDevice7A_GetDeviceState_Original) ) )
             fns_to_hook.push_back (vftable [9]);
+    }
+
+    if (! IDirectInputDevice7A_Acquire_Original)
+    {
+      if ( MH_OK ==
+        SK_CreateFuncHook (       L"IDirectInputDevice7A::Acquire",
+                                   vftable [7],
+                                   IDirectInputDevice7A_Acquire_Detour,
+          static_cast_p2p <void> (&IDirectInputDevice7A_Acquire_Original) ) )
+            fns_to_hook.push_back (vftable [7]);
+    }
+
+    if (! IDirectInputDevice7A_Unacquire_Original)
+    {
+      if ( MH_OK ==
+        SK_CreateFuncHook (       L"IDirectInputDevice7A::Unacquire",
+                                   vftable [8],
+                                   IDirectInputDevice7A_Unacquire_Detour,
+          static_cast_p2p <void> (&IDirectInputDevice7A_Unacquire_Original) ) )
+            fns_to_hook.push_back (vftable [8]);
     }
 
     if (! IDirectInputDevice7A_SetCooperativeLevel_Original)
@@ -1362,7 +1521,7 @@ SK_DI7_HookDeviceW (void* pDevice)
          hook_lock (SK_DI7_HookMutex);
 
   std::vector <void *> fns_to_hook;
-                       fns_to_hook.reserve (2);
+                       fns_to_hook.reserve (4);
 
   // Only one set of device hooks (ANSI or Unicode) is ever installed
   if (! IDirectInputDevice7A_GetDeviceState_Original)
@@ -1378,6 +1537,26 @@ SK_DI7_HookDeviceW (void* pDevice)
                                    IDirectInputDevice7W_GetDeviceState_Detour,
           static_cast_p2p <void> (&IDirectInputDevice7W_GetDeviceState_Original) ) )
             fns_to_hook.push_back (vftable [9]);
+    }
+
+    if (! IDirectInputDevice7W_Acquire_Original)
+    {
+      if ( MH_OK ==
+        SK_CreateFuncHook (       L"IDirectInputDevice7W::Acquire",
+                                   vftable [7],
+                                   IDirectInputDevice7W_Acquire_Detour,
+          static_cast_p2p <void> (&IDirectInputDevice7W_Acquire_Original) ) )
+            fns_to_hook.push_back (vftable [7]);
+    }
+
+    if (! IDirectInputDevice7W_Unacquire_Original)
+    {
+      if ( MH_OK ==
+        SK_CreateFuncHook (       L"IDirectInputDevice7W::Unacquire",
+                                   vftable [8],
+                                   IDirectInputDevice7W_Unacquire_Detour,
+          static_cast_p2p <void> (&IDirectInputDevice7W_Unacquire_Original) ) )
+            fns_to_hook.push_back (vftable [8]);
     }
 
     if (! IDirectInputDevice7W_SetCooperativeLevel_Original)

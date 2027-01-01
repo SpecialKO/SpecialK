@@ -4591,6 +4591,9 @@ SK_Input_GetDI8Mouse (void);
 bool SK_DInput8_IsKeyboardExclusive (void);
 void SK_DInput8_OnFocusLost         (void);
 
+// Logs (once) that a game does not get the exclusive access it has asked for
+void SK_DInput_LogExclusiveKeyboard (int version);
+
 
 __declspec (noinline)
 bool

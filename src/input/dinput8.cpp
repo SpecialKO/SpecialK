@@ -1408,6 +1408,17 @@ SK_DInput8_OnFocusLost (void)
   _dik8->acquired = false;
 }
 
+void
+SK_DInput_LogExclusiveKeyboard (int version)
+{
+  SK_RunOnce (
+    dll_log->Log (
+      L"[ DInput %d ] Game requested exclusive keyboard input, but SK has stripped "
+      L"it. Keyboard messages will be hidden from the game instead.",
+        version )
+  );
+}
+
 bool
 SK_DInput8_BlockWindowsKey (bool block)
 {
@@ -1679,6 +1690,9 @@ IDirectInputDevice8W_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE8W This,
     {
       _dik8->coop_level = dwFlags;
       _dik8->exclusive  = bExclusive;
+
+      if (bExclusive)
+        SK_DInput_LogExclusiveKeyboard (8);
     }
 
     // Anything else is probably not important
@@ -1753,6 +1767,9 @@ IDirectInputDevice8A_SetCooperativeLevel_Detour ( LPDIRECTINPUTDEVICE8A This,
     {
       _dik8->coop_level = dwFlags;
       _dik8->exclusive  = bExclusive;
+
+      if (bExclusive)
+        SK_DInput_LogExclusiveKeyboard (8);
     }
 
     // Anything else is probably not important
