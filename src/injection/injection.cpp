@@ -1636,32 +1636,14 @@ SK_Inject_SpawnUnloadListener (void)
           return 0;
         }
 
-        static SK_AutoHandle hWinRTSuspending (
-          SK_CreateEvent (nullptr, TRUE, FALSE, nullptr)
-        );
-
-        static PAPPSTATE_REGISTRATION app_state_cookie = {};
-
         const HANDLE
           signals [] =
-          {  hWinRTSuspending,
-                hHookTeardown,
+          {     hHookTeardown,
             __SK_DLL_TeardownEvent };
 
         if (hHookTeardown.isValid ())
         {
           InterlockedIncrement (&injected_procs);
-
-          SK_RegisterAppStateChangeNotification ([](BOOLEAN suspending, PVOID)
-          {
-            if (suspending)
-            {
-              SignalObjectAndWait ( hWinRTSuspending,
-                    __SK_DLL_TeardownEvent, INFINITE, FALSE );
-
-              SK_UnregisterAppStateChangeNotification (app_state_cookie);
-            }
-          }, nullptr, &app_state_cookie);
 
           if (RtlpWaitCouldDeadlock ())
           {
@@ -1682,28 +1664,16 @@ SK_Inject_SpawnUnloadListener (void)
                                                dwTimeout );
 
           // Is Process Actively Using Special K (?)
-          if ( dwWaitState      == WAIT_OBJECT_0+1 &&
+          if ( dwWaitState      == WAIT_OBJECT_0 &&
                hModHookInstance != nullptr )
           {
             // Global Injection Shutting Down, SK is -ACTIVE- in this App.
             //
             //  ==> Must continue waiting for application exit ...
             //
-            const HANDLE
-              tier2_events [ ] =
-                 { signals [0], signals [2] };
-
             if (! RtlpWaitCouldDeadlock ())
-              WaitForMultipleObjects (2, tier2_events, FALSE, INFINITE);
+              WaitForSingleObject (signals [1], INFINITE);
           }
-
-          if (dwWaitState != WAIT_TIMEOUT &&
-                             WAIT_TIMEOUT != WaitForSingleObject (hWinRTSuspending, 0))
-          {
-            OutputDebugStringW (L"WinRT Process Suspending... Deploying UWP Parachute!\r\n");
-          }
-
-          hWinRTSuspending.Close ();
 
           // All clear, one less process to worry about
           InterlockedDecrement  (&injected_procs);
@@ -1712,7 +1682,7 @@ SK_Inject_SpawnUnloadListener (void)
           //   injection tools manage its lifetime themselves.
           if ( hModHookInstance == nullptr      &&
                ( dwWaitState == WAIT_TIMEOUT    ||
-                 dwWaitState == WAIT_OBJECT_0+1 ) &&
+                 dwWaitState == WAIT_OBJECT_0 ) &&
               (! RtlpWaitCouldDeadlock ())      &&
               (! SK_GetHostAppUtil ()->isInjectionTool ()) )
           {
