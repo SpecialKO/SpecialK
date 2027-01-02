@@ -1327,6 +1327,24 @@ SK_ReShadeAddOn_Present (       reshade::api::command_queue *queue,
 }
 
 bool SK_ReShadeAddOn_HadLocalINI = true;
+bool SK_ReShade_WillRenoDXSeeWarpDevices (void)
+{
+  if (SK_ReShade_HasRenoDX ())
+  {
+    static reshade::internal::version version =
+      reshade::internal::get_reshade_version ();
+
+    if ((version.major  < 6                                              ) ||
+        (version.major == 6 && version.minor  < 9                        ) ||
+        (version.major == 6 && version.minor == 9 && version.revision < 2))
+    {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 BOOL SK_ReShade_HasRenoDX (void)
 {
   SK_PROFILE_SCOPED_TASK (SK_ReShade_HasRenoDX)

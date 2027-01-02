@@ -2719,7 +2719,7 @@ SK_Streamline_SetupNativeLimiter (void)
     SK_ComPtr <ID3D12Device> pDevice12;
 
     // RenoDX must not see a D3D12 device that is not the game's (see HookD3D12)
-    if (config.render.dxgi.use_warp_for_dev_hooks && (! SK_ReShade_HasRenoDX ()))
+    if (config.render.dxgi.use_warp_for_dev_hooks && (! SK_ReShade_WillRenoDXSeeWarpDevices ()))
     {
       SK_ComPtr <IDXGIFactory4>                     pFactory4;
       if (CreateDXGIFactory1_Import != nullptr)

@@ -118,7 +118,7 @@ HookD3D12 (LPVOID user)
 
       // RenoDX shares GPU resources from the first D3D12 device it sees with all others,
       //   so that must be the game's. HW devices are singletons (per-adapter), WARP is not.
-      if (config.render.dxgi.use_warp_for_dev_hooks && (! SK_ReShade_HasRenoDX ()))
+      if (config.render.dxgi.use_warp_for_dev_hooks && (! SK_ReShade_WillRenoDXSeeWarpDevices ()))
       {
         SK_ComPtr <IDXGIFactory4>                     pFactory;
         if (CreateDXGIFactory1_Import != nullptr)

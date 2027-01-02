@@ -93,7 +93,8 @@ namespace reshade { namespace internal
 		static HMODULE handle = initial_handle;
 		return handle;
 	}
-    inline BOOL has_addon(const wchar_t* name)
+
+  inline BOOL has_addon(const wchar_t* name)
   {
     if (name == nullptr)
       return FALSE;
@@ -117,6 +118,81 @@ namespace reshade { namespace internal
     }
 
     return FALSE;
+  }
+
+  struct version {
+    int major;
+    int minor;
+    int revision;
+    int build;
+  };
+
+  inline version get_reshade_version (void)
+	{
+#if 0
+    UINT cbTranslatedBytes = 0,
+         cbVersionBytes    = 0;
+
+    uint8_t cbData [4097] = { };
+    size_t  dwSize= 4096;
+
+    const wchar_t* wszFileVersion = nullptr;
+
+    struct LANGANDCODEPAGE {
+      WORD wLanguage;
+      WORD wCodePage;
+    } *lpTranslate = nullptr;
+
+    BOOL bRet =
+      GetFileVersionInfoExW ( FILE_VER_GET_NEUTRAL |
+                              FILE_VER_GET_PREFETCHED,
+                                 wszName,
+                                   0x00,
+                static_cast <DWORD> (dwSize),
+                                       cbData );
+
+    if (! bRet)
+      return L"";
+
+    if ( VerQueryValueW ( cbData,
+                            TEXT ("\\VarFileInfo\\Translation"),
+                static_cast_p2p <void> (&lpTranslate),
+                                        &cbTranslatedBytes ) && cbTranslatedBytes &&
+                                                                lpTranslate )
+    {
+      wchar_t        wszPropName [64] = { };
+      _snwprintf_s ( wszPropName, 63,
+                      LR"(\StringFileInfo\%04x%04x\FileVersion)",
+                        lpTranslate   [0].wLanguage,
+                          lpTranslate [0].wCodePage );
+
+      VerQueryValueW ( cbData,
+                         wszPropName,
+             static_cast_p2p <void> (&wszFileVersion),
+                                     &cbVersionBytes );
+    }
+
+    if (cbVersionBytes == 0)
+    {
+      return L"";
+    }
+
+    return wszFileVersion;
+#endif
+
+    wchar_t                                          wszFileName [MAX_PATH + 2] {};
+    GetModuleFileName (get_reshade_module_handle (), wszFileName, MAX_PATH);
+
+    std::wstring version_str =
+      SK_GetDLLVersionShort (wszFileName);
+
+    version v = { };
+
+    if (swscanf (version_str.c_str (), L"%d.%d.%d.%d",
+                   &v.major, &v.minor, &v.revision, &v.build) != 4)
+      return { }; // Malformed: all zeros
+
+    return v;
   }
 }}
 

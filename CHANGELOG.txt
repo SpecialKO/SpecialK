@@ -1,7 +1,7 @@
 ﻿27.1.1.10
 =========
  + Added workaround for RenoDX to avoid creating a D3D12 WARP device, because it
-     will crash.
+     will crash. * Workaround applies to versions of ReShade older than 6.9.2.
 
 27.1.1.9
 ========

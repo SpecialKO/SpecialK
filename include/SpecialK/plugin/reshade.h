@@ -99,6 +99,7 @@ struct reshade_format
     format fmt_;
 };
 
+bool SK_ReShade_WillRenoDXSeeWarpDevices (void);
 BOOL SK_ReShade_HasRenoDX (void);
 
 namespace reshade {
