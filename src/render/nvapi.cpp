@@ -3714,14 +3714,13 @@ BOOL SK_NvAPI_SetVRREnablement (BOOL bEnable)
 //   nvidia's interop is active.
 bool SK_VK_ImplicitNvInteropDXGI;
 
-BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
+// Reads the settings in a session of its own, because changes that were not
+//   saved are only visible to the session that made them.
+static bool
+SK_NvAPI_ReadVulkanBridgeSettings (NvU32& dwLayeredPresent, NvU32& dwPresentDebug)
 {
-  // This is completely undefined on Linux, there is no real DXGI to interop with :)
-  if (config.compatibility.using_wine)
-    return FALSE;
-
-  if (! nv_hardware)
-    return FALSE;
+  dwLayeredPresent = 0;
+  dwPresentDebug   = 0;
 
   NvAPI_Status       ret       = NVAPI_ERROR;
   NvDRSSessionHandle hSession  = { };
@@ -3754,7 +3753,7 @@ BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
     if (ret != NVAPI_OK)
     {
       NVAPI_CALL (DRS_DestroySession (hSession));
-      return FALSE;
+      return false;
     }
   }
 
@@ -3770,17 +3769,64 @@ BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
   NVAPI_CALL    (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_LAYERED_PRESENT_ID, &ogl_dx_present_layer_val));
   NVAPI_VERBOSE ();
 
-  BOOL bRet =
-   (                     ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_DXGI
-                   || (/*ogl_dx_present_layer_val.u32CurrentValue == OGL_DX_LAYERED_PRESENT_AUTO && */ SK_VK_ImplicitNvInteropDXGI)) &&
-   ( !bRequireDXVK || (  ogl_dx_present_debug_val.u32CurrentValue  & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
-                                                                     (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
-                                      ? TRUE
-                                      : FALSE;
+  dwLayeredPresent = ogl_dx_present_layer_val.u32CurrentValue;
+  dwPresentDebug   = ogl_dx_present_debug_val.u32CurrentValue;
 
   NVAPI_CALL (DRS_DestroySession (hSession));
 
-  return bRet;
+  return true;
+}
+
+// Changes a driver profile setting as admin, and waits until that is done
+static void
+SK_NvAPI_SetDWORDAsAdmin (NvU32 dwSettingID, NvU32 dwValue)
+{
+  const std::wstring wszParams =
+    SK_FormatStringW (
+      L"\"%ws\", RunDLL_NvAPI_SetDWORD %x %x %ws",
+        SK_GetModuleFullName (SK_GetDLL ()).c_str (),
+          dwSettingID, dwValue,
+            app_name.c_str ()
+    );
+
+  SHELLEXECUTEINFOW
+    sexec_info              = { };
+    sexec_info.cbSize       = sizeof (SHELLEXECUTEINFOW);
+    sexec_info.fMask        = SEE_MASK_NOCLOSEPROCESS;
+    sexec_info.lpVerb       = L"runas";
+    sexec_info.lpFile       = L"rundll32.exe";
+    sexec_info.lpParameters = wszParams.c_str ();
+    sexec_info.nShow        = SW_HIDE;
+
+  if (ShellExecuteExW (&sexec_info) && sexec_info.hProcess != nullptr)
+  {
+    SK_WaitForSingleObject (sexec_info.hProcess, INFINITE);
+    SK_CloseHandle         (sexec_info.hProcess);
+  }
+}
+
+BOOL SK_NvAPI_GetVulkanBridgeState (BOOL bRequireDXVK)
+{
+  // This is completely undefined on Linux, there is no real DXGI to interop with :)
+  if (config.compatibility.using_wine)
+    return FALSE;
+
+  if (! nv_hardware)
+    return FALSE;
+
+  NvU32 dwLayeredPresent = 0,
+        dwPresentDebug   = 0;
+
+  if (! SK_NvAPI_ReadVulkanBridgeSettings (dwLayeredPresent, dwPresentDebug))
+    return FALSE;
+
+  return
+   (                     dwLayeredPresent == OGL_DX_LAYERED_PRESENT_DXGI
+                   || (/*dwLayeredPresent == OGL_DX_LAYERED_PRESENT_AUTO && */ SK_VK_ImplicitNvInteropDXGI)) &&
+   ( !bRequireDXVK || (  dwPresentDebug    & (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS)) ==
+                                             (ENABLE_DXVK|ENABLE_DFLIP_ALWAYS))
+                                      ? TRUE
+                                      : FALSE;
 }
 
 BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable, BOOL bRequireDXVK)
@@ -3884,7 +3930,70 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable, BOOL bRequireDXVK)
     }
   }
 
+  const NvU32 new_val =
+    bEnable ? uiOptimalInteropFlags
+            : 0x0;
+
   bool bRestartRequired = false;
+
+  auto _GiveUp = [&](void) -> BOOL
+  {
+    SK_LOGi0 ( L"Could not turn %ws VulkanBridge, because the driver profile was not changed.",
+                 bEnable ? L"on" : L"off" );
+
+    config.apis.NvAPI.vulkan_bridge = SK_NoPreference;
+
+    SK_SaveConfig ();
+
+    return !bEnable;
+  };
+
+  // Only an admin can change this setting, and only DXVK needs it. The bridge is off without
+  //   the other setting, so that is only worth asking for when the bridge is turned on.
+  if (bEnable && bRequireDXVK)
+  {
+    NVDRS_SETTING present_debug_val         = {               };
+                  present_debug_val.version = NVDRS_SETTING_VER;
+
+    NVAPI_SILENT ();
+    NVAPI_CALL   (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_PRESENT_DEBUG_ID, &present_debug_val));
+
+    if (present_debug_val.u32CurrentValue != new_val)
+    {
+      NVAPI_SET_DWORD (                                         present_debug_val, OGL_DX_PRESENT_DEBUG_ID, new_val);
+      NVAPI_CALL2     (SK_DRS_SetSetting (hSession, hProfile,  &present_debug_val), ret);
+
+      if (ret != NVAPI_OK)
+      {
+        NVAPI_CALL (DRS_DestroySession (hSession));
+
+        SK_NvAPI_SetDWORDAsAdmin (OGL_DX_PRESENT_DEBUG_ID, new_val);
+
+        NvU32 dwLayeredPresent = 0,
+              dwPresentDebug   = 0;
+
+        // The user may have declined, restarting the game would only ask again
+        if ( (! SK_NvAPI_ReadVulkanBridgeSettings (dwLayeredPresent, dwPresentDebug)) ||
+                                                                     dwPresentDebug != new_val )
+        {
+          return
+            _GiveUp ();
+        }
+
+        // The old session would overwrite the change with what it has loaded
+        NVAPI_CALL (DRS_CreateSession         (&hSession));
+        NVAPI_CALL (DRS_LoadSettings          ( hSession));
+        NVAPI_CALL (DRS_FindApplicationByName ( hSession, (NvU16 *)app_name.c_str (),
+                                                  &hProfile, &app ));
+
+        bRestartRequired = true;
+      }
+    }
+    NVAPI_VERBOSE ();
+  }
+
+  const bool bHookedD3D9   = config.apis.d3d9.hook,
+             bHookedD3D9Ex = config.apis.d3d9ex.hook;
 
   if (config.apis.d3d9.hook != !bEnable)
   {
@@ -3925,12 +4034,6 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable, BOOL bRequireDXVK)
 
   if (hSession != 0)
   {
-    NvU32 new_val =
-      bEnable ? /*ogl_dx_present_debug_val.u32CurrentValue |*/
-                 uiOptimalInteropFlags
-              :  0x0/*ogl_dx_present_debug_val.u32CurrentValue &
-               (~ENABLE_DXVK)*/;
-
     NvU32 orig_val =
       ogl_dx_present_debug_val.u32CurrentValue;
 
@@ -3940,24 +4043,6 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable, BOOL bRequireDXVK)
     if (new_val != orig_val)
     {
       bPendingChanges = true;
-
-                                                                                   ogl_dx_present_debug_val.u32CurrentValue++;
-      NVAPI_CALL (SK_DRS_GetSetting (hSession, hProfile, OGL_DX_PRESENT_DEBUG_ID, &ogl_dx_present_debug_val));
-
-      // The API call to set this did not work, so we have to invoke the nuclear option (run command as admin)
-      if (ogl_dx_present_debug_val.u32CurrentValue != new_val && bRequireDXVK)
-      {
-        std::wstring wszCommand =
-          SK_FormatStringW (
-            L"rundll32.exe \"%ws\", RunDLL_NvAPI_SetDWORD %x %x %ws",
-              SK_GetModuleFullName (SK_GetDLL ()).c_str (),
-                OGL_DX_PRESENT_DEBUG_ID, new_val,
-                  app_name.c_str ()
-          );
-
-        SK_ElevateToAdmin (wszCommand.c_str (), false, 5000UL);
-        bRestartRequired = true;
-      }
     }
     NVAPI_VERBOSE ();
 
@@ -3965,6 +4050,23 @@ BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable, BOOL bRequireDXVK)
       NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
 
     NVAPI_CALL (DRS_DestroySession (hSession));
+  }
+
+  if (bPendingChanges)
+  {
+    NvU32 dwSavedLayeredPresent = 0,
+          dwSavedPresentDebug   = 0;
+
+    // Restarting the game would only try the same change again
+    if ( (! SK_NvAPI_ReadVulkanBridgeSettings (dwSavedLayeredPresent, dwSavedPresentDebug)) ||
+                                               dwSavedLayeredPresent != dwLayeredPresent )
+    {
+      config.apis.d3d9.hook   = bHookedD3D9;
+      config.apis.d3d9ex.hook = bHookedD3D9Ex;
+
+      return
+        _GiveUp ();
+    }
   }
 
   if (bRestartRequired)

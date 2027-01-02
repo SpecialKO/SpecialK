@@ -979,9 +979,10 @@ SK_VK_CreateDevice (
 
         if (! SK_NvAPI_GetVulkanBridgeState ())
         {
-          config.utility.save_async   (    );
-          SK_NvAPI_EnableVulkanBridge (TRUE);
-          SK_RestartGame              (    );
+          config.utility.save_async ();
+
+          if (SK_NvAPI_EnableVulkanBridge (TRUE))
+              SK_RestartGame              (    );
         }
       }
 
