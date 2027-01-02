@@ -898,6 +898,182 @@ public:
   bool    enabled          = true;
 } SK_Shenmue_Limiter;
 
+// The black bars at the top and bottom of some cutscenes in Shenmue II are part
+//   of the UI, which is limited to the 4:3 area. Draw them once more on each side.
+struct SK_Shenmue2_Letterbox
+{
+  using DrawLetterbox_pfn = void   (*)(void);
+  using DrawPillarbox_pfn = void   (*)(float alpha, int aspect, int flags);
+  using GetViewport_pfn   = float* (*)(float* viewport, int aspect);
+  using RenderUI_pfn      = void   (*)(const float* viewport);
+
+  static inline DrawLetterbox_pfn DrawLetterbox_Original = nullptr;
+  static inline DrawPillarbox_pfn DrawPillarbox_Original = nullptr;
+  static inline GetViewport_pfn   GetViewport            = nullptr;
+  static inline RenderUI_pfn      RenderUI               = nullptr;
+
+  static inline uint8_t** ui_context = nullptr;
+  static inline float*    animation  = nullptr; // Progress, Speed
+  static inline bool      drawn      = false;
+
+  static void DrawLetterbox_Detour (void)
+  {
+    drawn = true;
+
+    DrawLetterbox_Original ();
+  }
+
+  // Called once per frame, after the UI that includes the letterbox was rendered
+  static void DrawPillarbox_Detour (float alpha, int aspect, int flags)
+  {
+    DrawPillarbox_Original (alpha, aspect, flags);
+
+    if ( std::exchange (drawn, false) && aspect != 0 && *ui_context != nullptr &&
+           ReadAcquire (&__SK_SHENMUE_FullAspectCutscenes) != 0 )
+    {
+      // x, y, width, height, min. depth, max. depth
+      float                            center [6] = { };
+      GetViewport (center, aspect);
+
+      const float left  [6] = { 0.0f,                     0.0f, center [0],
+                                center [3], center [4], center [5] };
+      const float right [6] = { center [0] + center [2],  0.0f, center [0],
+                                center [3], center [4], center [5] };
+
+      if (center [0] > 0.0f)
+      {
+        // Do not advance the animation
+        const float speed =
+          std::exchange (animation [1], 0.0f);
+
+        for (auto* viewport : { left, right })
+        {
+          DrawLetterbox_Original ();
+
+          memcpy (*ui_context + 0x898, viewport, sizeof (left));
+                 *(*ui_context + 0x99C) |= 1;
+
+          RenderUI (viewport);
+        }
+
+        animation [1] = speed;
+      }
+    }
+  }
+
+  static void Init (void)
+  {
+    // The scan does not stop at the end of the game's executable
+    auto _Scan = [](const char* pattern, size_t len, const char* mask) -> uint8_t*
+    {
+      auto* addr =
+        static_cast <uint8_t *> (SK_ScanAlignedExec (pattern, len, mask));
+
+      return
+        addr != nullptr && SK_GetModuleFromAddr (addr) == SK_Modules->HostApp () ?
+        addr : nullptr;
+    };
+
+    // Address used by an instruction that is len bytes long, disp32 is at offset
+    auto _Target = [](uint8_t* insn, int offset, int len) -> uint8_t*
+    {
+      return
+        insn + len + *reinterpret_cast <int32_t *> (insn + offset);
+    };
+
+    uint8_t* letterbox =
+      _Scan ( "\x48\x8B\xC4\x53\x48\x81\xEC\xD0\x00\x00\x00\x0F\x29\x70\xE8\x0F"
+              "\x29\x78\xD8\x44\x0F\x29\x40\xC8", 24, nullptr );
+
+    uint8_t* pillarbox =
+      _Scan ( "\x48\x83\xEC\x58\x48\x83\x3D\x00\x00\x00\x00\x00\x45\x8B\xD0\x0F"
+              "\x28\xE0\x74", 19,
+              "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x00\x00\x00\x00\xFF\xFF\xFF\xFF\xFF"
+              "\xFF\xFF\xFF" );
+
+    // or byte ptr [r10+99Ch], 1 ... lea rcx, [rbp-50h]; call RenderUI
+    uint8_t* render =
+      _Scan ( "\x41\x80\x8A\x9C\x09\x00\x00\x01\xF2\x0F\x10\x4D\xF0\x41\x0F\x11"
+              "\x82\x98\x08\x00\x00", 21, nullptr );
+
+    if ( letterbox == nullptr || pillarbox == nullptr || render == nullptr ||
+         memcmp (letterbox + 0x3A, "\xF3\x0F\x58\x05", 4) != 0  ||
+         pillarbox [0x22] != 0xE8 || render [0x22] != 0xE8 )
+    {
+      SK_LOG0 ( ( L"Letterbox code not found, letterboxed cutscenes will have uncovered corners" ),
+                  L"ShenmueDbg" );
+
+      return;
+    }
+
+    animation   = reinterpret_cast <float           *> (_Target (letterbox + 0x3A, 4, 8));
+    ui_context  = reinterpret_cast <uint8_t        **> (_Target (pillarbox + 0x04, 3, 8));
+    GetViewport = reinterpret_cast <GetViewport_pfn  > (_Target (pillarbox + 0x22, 1, 5));
+    RenderUI    = reinterpret_cast <RenderUI_pfn     > (_Target (render    + 0x22, 1, 5));
+
+    if ( MH_OK == SK_CreateFuncHook (       L"Shenmue2_DrawLetterbox",
+                                                         letterbox,
+                                                     DrawLetterbox_Detour,
+                            static_cast_p2p <void> (&DrawLetterbox_Original) ) &&
+         MH_OK == SK_CreateFuncHook (       L"Shenmue2_DrawPillarbox",
+                                                         pillarbox,
+                                                     DrawPillarbox_Detour,
+                            static_cast_p2p <void> (&DrawPillarbox_Original) ) )
+    {
+      MH_EnableHook (letterbox);
+      MH_EnableHook (pillarbox);
+    }
+  }
+};
+
+// Cutscenes are rendered in 16:9, the games then draw two black rectangles
+//   on top of them. Turn the branch that is taken when no bars are needed
+//     into an unconditional jump.
+void
+SK_Shenmue_EnableFullAspectCutscenes (bool enable)
+{
+  static uint8_t* branch_addr = []
+  {
+    const bool bShenmue2 =
+      (0 == _wcsicmp (SK_GetHostApp (), L"Shenmue2.exe"));
+
+    void* addr = bShenmue2 ?
+      SK_ScanAlignedExec ( "\x85\xD2\x74\x10\x45\x8B\xC2\x48\x8D\x54\x24\x20"
+                           "\x0F\x28\xC4\xE8", 16, nullptr )
+                           :
+      SK_ScanAlignedExec ( "\x85\xD2\x74\x19\x44\x8B\x05\x00\x00\x00\x00\x48\x8D\x54\x24\x20"
+                           "\xF3\x0F\x10\x05\x00\x00\x00\x00\xE8", 25,
+                           "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x00\x00\x00\x00\xFF\xFF\xFF\xFF\xFF"
+                           "\xFF\xFF\xFF\xFF\x00\x00\x00\x00\xFF" );
+
+    // The scan does not stop at the end of the game's executable
+    if (addr == nullptr || SK_GetModuleFromAddr (addr) != SK_Modules->HostApp ())
+    {
+      SK_LOG0 ( ( L"Cutscene pillarbox code not found, 16:9 cutscenes are unavailable" ),
+                  L"ShenmueDbg" );
+
+      return (uint8_t *)nullptr;
+    }
+
+    return
+      static_cast <uint8_t *> (addr) + 2;
+  } ();
+
+  if (branch_addr == nullptr)
+    return;
+
+  DWORD dwOldProt = 0;
+
+  if (VirtualProtect (branch_addr, 1, PAGE_EXECUTE_READWRITE, &dwOldProt))
+  {
+    *branch_addr = enable ? 0xEB  // jmp
+                          : 0x74; // je
+
+    VirtualProtect        (branch_addr, 1, dwOldProt, &dwOldProt);
+    FlushInstructionCache (GetCurrentProcess (), branch_addr, 1);
+  }
+}
+
 bool
 SK_Shenmue_IsLimiterBypassed (void)
 {
@@ -954,6 +1130,10 @@ SK_SM_PlugInInit (void)
     InterlockedExchange (&__SK_SHENMUE_FullAspectCutscenes, 0);
   }
 
+  SK_Shenmue_EnableFullAspectCutscenes (bSK_SHENMUE_FullAspectCutscenes);
+
+  if (0 == _wcsicmp (SK_GetHostApp (), L"Shenmue2.exe"))
+    SK_Shenmue2_Letterbox::Init ();
 
   cp->AddVariable ( "Shenmue.ClockFuzz",
                       new SK_IVarStub <float> ((float *)&__SK_SHENMUE_ClockFuzz));
@@ -977,6 +1157,8 @@ SK_SM_PlugInInit (void)
           }
           else
             InterlockedDecrement (&SK_D3D11_DrawTrackingReqs);
+
+          SK_Shenmue_EnableFullAspectCutscenes (*(bool *) val);
         }
       }
 
@@ -1159,6 +1341,8 @@ SK_SM_PlugInCfg (void)
 
         InterlockedExchange ( &__SK_SHENMUE_FullAspectCutscenes,
                                 bSK_SHENMUE_FullAspectCutscenes ? 1L : 0L );
+
+        SK_Shenmue_EnableFullAspectCutscenes (bSK_SHENMUE_FullAspectCutscenes);
       }
     }
 
