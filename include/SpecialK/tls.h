@@ -535,6 +535,13 @@ public:
     UINT      SizeHeader =   0;
   }               cached_input;
 
+  // Last blocked event that was passed on (in part) to release mouse buttons;
+  //   the game may read the same event more than once.
+  struct {
+    HRAWINPUT hRawInput  =   0;
+    USHORT    usReleased =   0;
+  }               mouse_release;
+
   size_t Cleanup (SK_TLS_CleanupReason_e reason = Unload) override;
 };
 
