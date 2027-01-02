@@ -335,7 +335,7 @@ SK_WMI_ServerThread (LPVOID lpUser)
   SK_AutoCOMInit auto_com;
   HRESULT        hr;
 
-  if (FAILED (hr = CoCreateInstance (
+  if (FAILED (hr = SK_CoCreateInstance (
                      CLSID_WbemLocator,
                      nullptr,
                      CLSCTX_INPROC_SERVER,
