@@ -681,9 +681,9 @@ SK_XInput_Polling_Thread (LPVOID user)
   SK_XInputCold_DecommisionEvent =
                   SK_CreateEvent (nullptr, TRUE, FALSE, nullptr);
   
-  SetThreadPriority      ( SK_GetCurrentThread (),
+  SK_SetThreadPriority      ( SK_GetCurrentThread (),
     THREAD_PRIORITY_BELOW_NORMAL );
-  SetThreadPriorityBoost ( SK_GetCurrentThread (),
+  SK_SetThreadPriorityBoost ( SK_GetCurrentThread (),
     TRUE                         );
   
   HANDLE hWaitEvents [] = {

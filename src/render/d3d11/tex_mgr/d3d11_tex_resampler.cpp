@@ -83,8 +83,8 @@ struct resample_dispatch_s
         auto pResampler =
           (resample_dispatch_s *)pDispatchBase;
 
-        SetThreadPriority ( SK_GetCurrentThread (),
-                            THREAD_MODE_BACKGROUND_BEGIN );
+        SK_SetThreadPriority ( SK_GetCurrentThread (),
+                               THREAD_MODE_BACKGROUND_BEGIN );
 
         static volatile LONG thread_num = 0;
 
@@ -124,7 +124,7 @@ struct resample_dispatch_s
                                        sk::narrow_cast <DWORD> (thread_idx) );
         if (! disjoint)
         {
-          SetThreadAffinityMask ( SK_GetCurrentThread (), logic_mask );
+          SK_SetThreadAffinityMask ( SK_GetCurrentThread (), logic_mask );
         }
 
         std::wstring desc = L"[SK] D3D11 Texture Resampling ";
@@ -172,10 +172,10 @@ struct resample_dispatch_s
 
         else
         {
-          SetThreadPriorityBoost ( SK_GetCurrentThread (),
-                                   TRUE );
-          SetThreadPriority (      SK_GetCurrentThread (),
-                                   THREAD_PRIORITY_TIME_CRITICAL );
+          SK_SetThreadPriorityBoost ( SK_GetCurrentThread (),
+                                      TRUE );
+          SK_SetThreadPriority (      SK_GetCurrentThread (),
+                                      THREAD_PRIORITY_TIME_CRITICAL );
         }
 
         do
@@ -226,10 +226,10 @@ struct resample_dispatch_s
             if ( task        == nullptr                ||
                  task->dwTid != SK_Thread_GetCurrentId () )
             {
-              SetThreadPriorityBoost ( SK_GetCurrentThread (),
-                                       FALSE );
-              SetThreadPriority (      SK_GetCurrentThread (),
-                                       THREAD_PRIORITY_LOWEST );
+              SK_SetThreadPriorityBoost ( SK_GetCurrentThread (),
+                                          FALSE );
+              SK_SetThreadPriority (      SK_GetCurrentThread (),
+                                          THREAD_PRIORITY_LOWEST );
             }
 
             SK_WaitForSingleObject (hResampleWork, INFINITE);

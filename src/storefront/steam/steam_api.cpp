@@ -3426,7 +3426,7 @@ SteamAPI_PumpThread (LPVOID user)
   }
 
   SetCurrentThreadDescription (               L"[SK] SteamAPI Callback Pump" );
-  SetThreadPriority           ( SK_GetCurrentThread (), THREAD_PRIORITY_IDLE );
+  SK_SetThreadPriority        ( SK_GetCurrentThread (), THREAD_PRIORITY_IDLE );
 
   bool   start_immediately = (user != nullptr);
   double callback_freq     =  0.0;
@@ -3498,7 +3498,7 @@ SteamAPI_PumpThread (LPVOID user)
     if ( SteamAPI_InitSafe_Original  != nullptr &&
          SteamAPI_InitSafe_Original ()             )
     {
-      SetThreadPriority (SK_GetCurrentThread (), THREAD_PRIORITY_LOWEST);
+      SK_SetThreadPriority (SK_GetCurrentThread (), THREAD_PRIORITY_LOWEST);
 
       steam_log->Log ( L" >> Installing a callback auto-pump at 8 Hz.\n\n");
 
@@ -4675,9 +4675,9 @@ SteamAPI_Delay_Init (LPVOID)
   const auto thread =
     SK_GetCurrentThread ();
 
-  SetThreadPriority           ( thread, THREAD_PRIORITY_BELOW_NORMAL  );
   SetCurrentThreadDescription ( L"[SK] SteamAPI Delayed Init. Thread" );
-  SetThreadPriorityBoost      ( thread, TRUE                          );
+  SK_SetThreadPriority        ( thread, THREAD_PRIORITY_BELOW_NORMAL  );
+  SK_SetThreadPriorityBoost   ( thread, TRUE                          );
 
   int tries = 0;
 
@@ -5880,8 +5880,8 @@ SK_SteamAPIContext::OnFileDetailsDone ( FileDetailsResult_t* pParam,
     {
       // We don't need these results anytime soon, get them when we get them...
       SetCurrentThreadDescription (L"[SK] Steam File Validator");
-      SetThreadPriority           ( GetCurrentThread (), THREAD_PRIORITY_IDLE         );
-      SetThreadPriorityBoost      ( GetCurrentThread (), TRUE                         );
+      SK_SetThreadPriority        ( GetCurrentThread (), THREAD_PRIORITY_IDLE         );
+      SK_SetThreadPriorityBoost   ( GetCurrentThread (), TRUE                         );
 
       hash_job_prio_queue_s* prio_queue =
         (hash_job_prio_queue_s *)user;

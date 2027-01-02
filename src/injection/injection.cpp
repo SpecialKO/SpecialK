@@ -1613,9 +1613,9 @@ SK_Inject_SpawnUnloadListener (void)
           }
         }
 
-        SetThreadPriority (g_hPacifierThread, THREAD_PRIORITY_TIME_CRITICAL);
-        SK_CloseHandle    (g_hPacifierThread);
-                           g_hPacifierThread = nullptr;
+        SK_SetThreadPriority (g_hPacifierThread, THREAD_PRIORITY_TIME_CRITICAL);
+        SK_CloseHandle       (g_hPacifierThread);
+                              g_hPacifierThread = nullptr;
 
         // Do the bare minimum in blacklisted processes
         if (SK_GetHostAppUtil ()->isBlacklisted ())

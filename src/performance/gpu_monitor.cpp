@@ -90,7 +90,7 @@ SK_GPUPollingThread (LPVOID user)
 
   SetCurrentThreadDescription  (L"[SK] GPU Performance Monitor");
   SK_Thread_SetCurrentPriority (THREAD_PRIORITY_BELOW_NORMAL);
-  SetThreadPriorityBoost       (GetCurrentThread (),   FALSE);
+  SK_SetThreadPriorityBoost    (GetCurrentThread (),   FALSE);
 
 
   auto SwitchToThreadMinPageFaults = [](void) ->

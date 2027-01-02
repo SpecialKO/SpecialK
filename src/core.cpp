@@ -1143,7 +1143,7 @@ WINAPI
 CheckVersionThread (LPVOID)
 {
   SetCurrentThreadDescription (                   L"[SK] Auto-Update Worker"   );
-  SetThreadPriority           ( SK_GetCurrentThread (), THREAD_PRIORITY_LOWEST );
+  SK_SetThreadPriority        ( SK_GetCurrentThread (), THREAD_PRIORITY_LOWEST );
 
   // If a local repository is present, use that.
   if (GetFileAttributes (LR"(Version\installed.ini)") == INVALID_FILE_ATTRIBUTES)
@@ -1310,8 +1310,8 @@ DllThread (LPVOID user)
   WriteULongNoFence (&dwInitThreadId, SK_Thread_GetCurrentId ());
 
   SetCurrentThreadDescription (                 L"[SK] Primary Initialization Thread" );
-  SetThreadPriority           ( SK_GetCurrentThread (), THREAD_PRIORITY_TIME_CRITICAL );
-  SetThreadPriorityBoost      ( SK_GetCurrentThread (), FALSE                         );
+  SK_SetThreadPriority        ( SK_GetCurrentThread (), THREAD_PRIORITY_TIME_CRITICAL );
+  SK_SetThreadPriorityBoost   ( SK_GetCurrentThread (), FALSE                         );
 
   // Unreal Engine primarily requires this during FMVs.
   if (! config.window.allow_ghosting)

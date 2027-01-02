@@ -2397,7 +2397,7 @@ SK_EnumLoadedModules (SK_ModuleEnum when)
       );
 
       SetCurrentThreadDescription (L"[SK] DLL Enumerator");
-      SetThreadPriority           (GetCurrentThread (), THREAD_PRIORITY_TIME_CRITICAL);
+      SK_SetThreadPriority        (GetCurrentThread (), THREAD_PRIORITY_TIME_CRITICAL);
 
       if ( WAIT_TIMEOUT ==
              SK_WaitForSingleObject (hWalkDone.m_h, 7500UL) )

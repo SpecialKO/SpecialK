@@ -30,7 +30,7 @@ void
 Consume (TRACEHANDLE traceHandle)
 {
   SetCurrentThreadDescription (L"[SK] PresentMon <Consume>");
-  SetThreadPriority (GetCurrentThread (), THREAD_PRIORITY_TIME_CRITICAL);
+  SK_SetThreadPriority        (GetCurrentThread (), THREAD_PRIORITY_TIME_CRITICAL);
 
   // You must call OpenTrace() prior to calling this function
   //

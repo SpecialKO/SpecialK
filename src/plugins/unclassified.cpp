@@ -487,7 +487,7 @@ SK_FFXV_Thread::setup (HANDLE __hThread)
     InterlockedExchange ( &dwPrio,
                             priority_levels [prio] );
 
-    SetThreadPriority ( hThread, ReadAcquire (&dwPrio) );
+    SK_SetThreadPriority ( hThread, ReadAcquire (&dwPrio) );
   }
 }
 
@@ -507,9 +507,9 @@ SK_FFXV_SetupThreadPriorities (void)
 
   else  if ((iters++ % 120) == 0)
   {
-    SetThreadPriority (sk_ffxv_swapchain->hThread, sk_ffxv_swapchain->dwPrio);
-    SetThreadPriority (sk_ffxv_vsync->hThread,     sk_ffxv_vsync->dwPrio);
-    SetThreadPriority (sk_ffxv_async_run->hThread, sk_ffxv_async_run->dwPrio);
+    SK_SetThreadPriority (sk_ffxv_swapchain->hThread, sk_ffxv_swapchain->dwPrio);
+    SK_SetThreadPriority (sk_ffxv_vsync->hThread,     sk_ffxv_vsync->dwPrio);
+    SK_SetThreadPriority (sk_ffxv_async_run->hThread, sk_ffxv_async_run->dwPrio);
   }
 }
 
@@ -591,8 +591,8 @@ SK_FFXV_PlugInCfg (void)
       {
         if (ImGui::Combo (name, &idx, "Normal Priority\0Above Normal\0Highest\0Time Critical\0\0"))
         {
-          InterlockedExchange ( &thread.dwPrio, priority_levels [idx]);
-          SetThreadPriority   ( thread.hThread, ReadAcquire (&thread.dwPrio) );
+          InterlockedExchange  ( &thread.dwPrio, priority_levels [idx]);
+          SK_SetThreadPriority (  thread.hThread, ReadAcquire (&thread.dwPrio) );
 
           thread.prio_cfg->store ( idx );
                   dll_ini->write ( dll_ini->get_filename () );

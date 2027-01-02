@@ -2706,7 +2706,7 @@ SK_Image_DispatchTonemapJobs (std::vector <parallel_tonemap_job_s>& jobs)
         parallel_tonemap_job_s* pJob =
           (parallel_tonemap_job_s *)lpUser;
 
-        SetThreadPriority       (SK_GetCurrentThread (), THREAD_PRIORITY_BELOW_NORMAL);
+        SK_SetThreadPriority    (SK_GetCurrentThread (), THREAD_PRIORITY_BELOW_NORMAL);
         SK_SetThreadDescription (SK_GetCurrentThread (),
             SK_FormatStringW (L"[SK] Tonemap Parallel Job %d", pJob->job_id).c_str ());
 

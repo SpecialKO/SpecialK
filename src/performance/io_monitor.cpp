@@ -409,7 +409,7 @@ SK_MonitorCPU (LPVOID user_param)
                              "GetSystemCpuSetInformation" );
   }
 
-  SetThreadPriorityBoost       (GetCurrentThread (), TRUE);
+  SK_SetThreadPriorityBoost (GetCurrentThread (), TRUE);
 
   UNREFERENCED_PARAMETER (user_param);
 
@@ -581,7 +581,7 @@ SK_MonitorDisk (LPVOID user)
   SK_Thread_SetCurrentPriority (THREAD_PRIORITY_LOWEST);
   SetCurrentThreadDescription  (L"[SK] WMI Disk Monitor");
 
-  SetThreadPriorityBoost       (GetCurrentThread (), TRUE);
+  SK_SetThreadPriorityBoost    (GetCurrentThread (), TRUE);
 
   SK_WMI_WaitForInit ();
 
@@ -1018,7 +1018,7 @@ SK_MonitorPagefile (LPVOID user)
   SK_Thread_SetCurrentPriority (THREAD_PRIORITY_LOWEST);
   SetCurrentThreadDescription  (L"[SK] WMI Pagefile Monitor");
 
-  SetThreadPriorityBoost       (GetCurrentThread (), TRUE);
+  SK_SetThreadPriorityBoost    (GetCurrentThread (), TRUE);
 
   SK_WMI_WaitForInit ();
 

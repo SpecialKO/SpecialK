@@ -2955,7 +2955,7 @@ SK_Exception_HandleThreadName (
 
             mask <<= (j * (cores / _PoolSize));
 
-            SetThreadAffinityMask (hThread, mask);
+            SK_SetThreadAffinityMask (hThread, mask);
 
             dll_log->Log (L"Clus%d %08x", j, mask);
           }
@@ -2973,7 +2973,7 @@ SK_Exception_HandleThreadName (
 
             mask <<= (highest++ * (cores / _PoolSize));
 
-            SetThreadAffinityMask (hThread, mask);
+            SK_SetThreadAffinityMask (hThread, mask);
 
             dll_log->Log (L"Highest%d %08x", highest-1, mask);
           }
@@ -2991,7 +2991,7 @@ SK_Exception_HandleThreadName (
 
             mask <<= (highest++ * (cores / _PoolSize));
 
-            SetThreadAffinityMask (hThread, mask);
+            SK_SetThreadAffinityMask (hThread, mask);
 
             dll_log->Log (L"LoadProcess%d %08x", highest-1, mask);
           }
@@ -3009,7 +3009,7 @@ SK_Exception_HandleThreadName (
 
             mask <<= (highest++ * (cores / _PoolSize));
 
-            SetThreadAffinityMask (hThread, mask);
+            SK_SetThreadAffinityMask (hThread, mask);
 
             dll_log->Log (L"AllC%d %08x", highest-1, mask);
           }
@@ -3037,7 +3037,7 @@ SK_Exception_HandleThreadName (
       else if (SK_GetCurrentGameID () == SK_GAME_ID::AssassinsCreed_Odyssey)
       {
 #define SK_DisableThreadPriorityBoost(thread) \
-          SetThreadPriorityBoost ((thread), TRUE)
+          SK_SetThreadPriorityBoost ((thread), TRUE)
 
         SK_AutoHandle hThread (
           OpenThread ( THREAD_ALL_ACCESS,
@@ -3047,7 +3047,7 @@ SK_Exception_HandleThreadName (
 
         if (! strcmp (info->szName, "AsyncFileCompletionThread"))
         {
-          SetThreadPriority (hThread.m_h, THREAD_PRIORITY_HIGHEST);
+          SK_SetThreadPriority          (hThread.m_h, THREAD_PRIORITY_HIGHEST);
           SK_DisableThreadPriorityBoost (hThread.m_h);
 
           SK_MMCS_TaskEntry* task_me =
@@ -3065,7 +3065,7 @@ SK_Exception_HandleThreadName (
         else
           if (! strcmp (info->szName, "Loading Thread"))
           {
-            SetThreadPriority (hThread.m_h, THREAD_PRIORITY_ABOVE_NORMAL);
+            SK_SetThreadPriority (hThread.m_h, THREAD_PRIORITY_ABOVE_NORMAL);
 
             SK_MMCS_TaskEntry* task_me =
               ( config.render.framerate.enable_mmcss ?
@@ -3115,7 +3115,7 @@ SK_Exception_HandleThreadName (
                 if (      strstr (info->szName, "TaskThread") == info->szName &&
                     (0 != strcmp (info->szName, "TaskThread0")))
                 {
-                  SetThreadPriority (hThread, THREAD_PRIORITY_ABOVE_NORMAL);
+                  SK_SetThreadPriority (hThread, THREAD_PRIORITY_ABOVE_NORMAL);
 
                   SK_MMCS_TaskEntry* task_me =
                    ( config.render.framerate.enable_mmcss ?
@@ -3213,8 +3213,8 @@ SK_Exception_HandleThreadName (
 
             if (! config.render.framerate.enable_mmcss)
             {
-              SetThreadPriority      (hThread, THREAD_PRIORITY_HIGHEST);
-              SetThreadPriorityBoost (hThread, FALSE);
+              SK_SetThreadPriority      (hThread, THREAD_PRIORITY_HIGHEST);
+              SK_SetThreadPriorityBoost (hThread, FALSE);
             }
 
             else if (task_me != nullptr)
@@ -3233,8 +3233,8 @@ SK_Exception_HandleThreadName (
 
             if (! config.render.framerate.enable_mmcss)
             {
-              SetThreadPriority      (hThread, THREAD_PRIORITY_ABOVE_NORMAL);
-              SetThreadPriorityBoost (hThread, FALSE);
+              SK_SetThreadPriority      (hThread, THREAD_PRIORITY_ABOVE_NORMAL);
+              SK_SetThreadPriorityBoost (hThread, FALSE);
             }
 
             else if (task_me != nullptr)
@@ -3253,8 +3253,8 @@ SK_Exception_HandleThreadName (
 
             if (config.render.framerate.enable_mmcss)
             {
-              SetThreadPriority      (hThread, THREAD_PRIORITY_ABOVE_NORMAL);
-              SetThreadPriorityBoost (hThread, FALSE);
+              SK_SetThreadPriority      (hThread, THREAD_PRIORITY_ABOVE_NORMAL);
+              SK_SetThreadPriorityBoost (hThread, FALSE);
             }
 
             else if (task_me != nullptr)

@@ -60,8 +60,8 @@ SK::ControlPanel::OSD::DrawVideoCaptureOptions (void)
       SK_Thread_Create ( [](LPVOID toggle) -> DWORD
       {
         SetCurrentThreadDescription (                 L"[SK] Video Capture OSD Failsafe" );
-        SetThreadPriority           ( SK_GetCurrentThread (), THREAD_PRIORITY_TIME_CRITICAL );
-        SetThreadPriorityBoost      ( SK_GetCurrentThread (), TRUE                          );
+        SK_SetThreadPriority        ( SK_GetCurrentThread (), THREAD_PRIORITY_TIME_CRITICAL );
+        SK_SetThreadPriorityBoost   ( SK_GetCurrentThread (), TRUE                          );
 
         toggle_state_s* pToggle = (toggle_state_s *)toggle;
 

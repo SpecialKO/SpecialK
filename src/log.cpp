@@ -103,7 +103,7 @@ WINAPI
 SK_Log_AsyncFlushThreadPump (LPVOID)
 {
   SetCurrentThreadDescription (            L"[SK] Async Log Flush Thread Pump" );
-  SetThreadPriority           ( SK_GetCurrentThread (), THREAD_PRIORITY_LOWEST );
+  SK_SetThreadPriority        ( SK_GetCurrentThread (), THREAD_PRIORITY_LOWEST );
 
   HANDLE wait_objects [] = {
     hFlushReq, __SK_DLL_TeardownEvent

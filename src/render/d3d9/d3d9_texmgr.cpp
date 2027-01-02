@@ -1036,9 +1036,9 @@ SK::D3D9::TextureManager::injectTexture (TexLoadRequest* load)
 
           if (streamed && size > (128 * 1024))
           {
-            SetThreadPriority ( SK_GetCurrentThread (),
-                                  THREAD_PRIORITY_BELOW_NORMAL |
-                                  THREAD_MODE_BACKGROUND_BEGIN );
+            SK_SetThreadPriority ( SK_GetCurrentThread (),
+                                     THREAD_PRIORITY_BELOW_NORMAL |
+                                     THREAD_MODE_BACKGROUND_BEGIN );
           }
 
           auto _LogD3DXFailure = []( wchar_t *wszFunc,
@@ -1174,9 +1174,9 @@ SK::D3D9::TextureManager::injectTexture (TexLoadRequest* load)
 
     if (streamed && size > (128 * 1024))
     {
-      SetThreadPriority ( SK_GetCurrentThread (),
-                            THREAD_PRIORITY_LOWEST |
-                            THREAD_MODE_BACKGROUND_BEGIN );
+      SK_SetThreadPriority ( SK_GetCurrentThread (),
+                               THREAD_PRIORITY_LOWEST |
+                               THREAD_MODE_BACKGROUND_BEGIN );
     }
 
     if (InFile_OpenW (&arc_stream.file, arc_name))
@@ -1306,8 +1306,8 @@ SK::D3D9::TextureManager::injectTexture (TexLoadRequest* load)
 
   if (streamed && size > (128 * 1024))
   {
-    SetThreadPriority ( SK_GetCurrentThread (),
-                          THREAD_MODE_BACKGROUND_END );
+    SK_SetThreadPriority ( SK_GetCurrentThread (),
+                             THREAD_MODE_BACKGROUND_END );
   }
 
   return hr;
@@ -3562,7 +3562,7 @@ SK::D3D9::TextureWorkerThread::ThreadProc (LPVOID user)
   //   CPU... let's try to keep our worker threads OFF that CPU.
 
   SK_SetThreadIdealProcessor (SK_GetCurrentThread (),         processor_num);
-     SetThreadAffinityMask   (SK_GetCurrentThread (), (1UL << processor_num) & 0xFFFFFFFF);
+  SK_SetThreadAffinityMask   (SK_GetCurrentThread (), (1UL << processor_num) & 0xFFFFFFFF);
 
   auto* pThread =
     static_cast <TextureWorkerThread *> (user);

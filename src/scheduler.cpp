@@ -206,8 +206,8 @@ SK_Thread_WaitWhilePumpingMessages (DWORD dwMilliseconds, BOOL bAlertable, SK_TL
         auto thread =
           SK_GetCurrentThread ();
 
-        SetThreadPriority      (thread, THREAD_PRIORITY_HIGHEST);
-        SetThreadPriorityBoost (thread, FALSE);
+        SK_SetThreadPriority      (thread, THREAD_PRIORITY_HIGHEST);
+        SK_SetThreadPriorityBoost (thread, FALSE);
 
         SK_MMCS_TaskEntry* task_me =
           (config.render.framerate.enable_mmcss ?
@@ -267,8 +267,8 @@ SK_Thread_WaitWhilePumpingMessages (DWORD dwMilliseconds, BOOL bAlertable, SK_TL
         auto thread =
           SK_GetCurrentThread ();
 
-        SetThreadPriority  (thread,
-         GetThreadPriority (thread) + 1);
+        SK_SetThreadPriority (thread,
+           GetThreadPriority (thread) + 1);
 
         SK_MMCS_TaskEntry* task_me =
           ( config.render.framerate.enable_mmcss ?
@@ -646,8 +646,8 @@ NtWaitForSingleObject_Detour (
 
         if (pTLS->scheduler->mru_wait.preemptive == FALSE)
         {
-          SetThreadPriorityBoost ( GetCurrentThread (), TRUE );
-          InterlockedIncrement   (&SK_POE2_ThreadBoostsKilled);
+          SK_SetThreadPriorityBoost ( GetCurrentThread (), TRUE );
+          InterlockedIncrement      (&SK_POE2_ThreadBoostsKilled);
         }
 
         //
@@ -703,8 +703,8 @@ NtWaitForSingleObject_Detour (
 
         if (pTLS->scheduler->mru_wait.preemptive != FALSE)
         {
-          SetThreadPriorityBoost (GetCurrentThread (), FALSE);
-          InterlockedIncrement   (&SK_POE2_ThreadBoostsKilled);
+          SK_SetThreadPriorityBoost (GetCurrentThread (), FALSE);
+          InterlockedIncrement      (&SK_POE2_ThreadBoostsKilled);
         }
       }
     }
@@ -713,7 +713,7 @@ NtWaitForSingleObject_Detour (
   // They took our jobs!
   else if (pTLS->scheduler->mru_wait.preemptive != -1)
   {
-    SetThreadPriorityBoost (
+    SK_SetThreadPriorityBoost (
       GetCurrentThread (),
         pTLS->scheduler->mru_wait.preemptive );
 

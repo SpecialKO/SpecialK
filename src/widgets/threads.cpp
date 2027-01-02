@@ -715,20 +715,20 @@ SK_Thread_ReprioritizeUnreal (HANDLE hThread, const std::wstring& name)
   // Re-prioritize Unreal Engine threads
   if (game_thread_iters < 2 && !_wcsicmp (name.c_str (), L"GameThread"))
   {
-    if (GetThreadPriority (hThread) < THREAD_PRIORITY_HIGHEST)
-    if (SetThreadPriority (hThread,   THREAD_PRIORITY_HIGHEST)) ++game_thread_iters;
+    if (   GetThreadPriority (hThread) < THREAD_PRIORITY_HIGHEST)
+    if (SK_SetThreadPriority (hThread,   THREAD_PRIORITY_HIGHEST)) ++game_thread_iters;
   }
   
   if (fg_thread_iters < 4 && StrStrIW (name.c_str (), L"Foreground Worker #"))
   {
-    if (GetThreadPriority (hThread) < THREAD_PRIORITY_ABOVE_NORMAL)
-    if (SetThreadPriority (hThread,   THREAD_PRIORITY_ABOVE_NORMAL)) ++fg_thread_iters;
+    if (   GetThreadPriority (hThread) < THREAD_PRIORITY_ABOVE_NORMAL)
+    if (SK_SetThreadPriority (hThread,   THREAD_PRIORITY_ABOVE_NORMAL)) ++fg_thread_iters;
   }
   
   if (io_service_iters < 10 && !_wcsicmp (name.c_str (), L"IoService"))
   {
-    if (GetThreadPriority (hThread) < THREAD_PRIORITY_HIGHEST)
-    if (SetThreadPriority (hThread,   THREAD_PRIORITY_HIGHEST)) ++io_service_iters;
+    if (   GetThreadPriority (hThread) < THREAD_PRIORITY_HIGHEST)
+    if (SK_SetThreadPriority (hThread,   THREAD_PRIORITY_HIGHEST)) ++io_service_iters;
   }
 }
 
@@ -2106,7 +2106,7 @@ public:
               default:                                               break;
             }
 
-            SetThreadPriority (hSelectedThread, dwPrio);
+            SK_SetThreadPriority (hSelectedThread, dwPrio);
           }
         }
 
@@ -2117,7 +2117,7 @@ public:
           bool boost = (bDisableBoost == FALSE);
           if (ImGui::Checkbox ("Enable Dynamic Boost", &boost))
           {
-            SetThreadPriorityBoost (hSelectedThread, ! boost);
+            SK_SetThreadPriorityBoost (hSelectedThread, ! boost);
           }
         }
 
@@ -2161,12 +2161,12 @@ public:
 
         if (ImGui::Checkbox ("Enable Power Throttling", &throttle))
         {
-          SetThreadPriority ( hSelectedThread, throttle ? THREAD_MODE_BACKGROUND_BEGIN | THREAD_PRIORITY_IDLE :
-                                                          THREAD_MODE_BACKGROUND_END );
+          SK_SetThreadPriority ( hSelectedThread, throttle ? THREAD_MODE_BACKGROUND_BEGIN | THREAD_PRIORITY_IDLE :
+                                                             THREAD_MODE_BACKGROUND_END );
 
           if ((! throttle) && contains_thread)
           {
-            SetThreadPriority ( hSelectedThread, SKWG_Threads [dwSelectedTid]->orig_prio );
+            SK_SetThreadPriority ( hSelectedThread, SKWG_Threads [dwSelectedTid]->orig_prio );
           }
         }
 

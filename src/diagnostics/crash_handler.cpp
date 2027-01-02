@@ -285,7 +285,7 @@ CrashHandler::Init (void)
         {
           InitSyms ();
 
-          SetThreadPriority (SK_GetCurrentThread (), THREAD_PRIORITY_LOWEST);
+          SK_SetThreadPriority (SK_GetCurrentThread (), THREAD_PRIORITY_LOWEST);
 
           HRSRC   default_sound =
             FindResource (SK_GetDLL (), MAKEINTRESOURCE (IDR_CRASH), L"WAVE");

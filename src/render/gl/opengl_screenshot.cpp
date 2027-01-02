@@ -550,7 +550,7 @@ SK_GL_ProcessScreenshotQueueEx ( SK_ScreenshotStage stage_ = SK_ScreenshotStage:
       SK_RenderBackend& rb =
         SK_GetCurrentRenderBackend ();
 
-      SetThreadPriority ( SK_GetCurrentThread (), THREAD_PRIORITY_NORMAL );
+      SK_SetThreadPriority ( SK_GetCurrentThread (), THREAD_PRIORITY_NORMAL );
 
       do
       {
@@ -911,7 +911,7 @@ SK_GL_ProcessScreenshotQueueEx ( SK_ScreenshotStage stage_ = SK_ScreenshotStage:
 
         if (purge_and_run)
         {
-          SetThreadPriority ( SK_GetCurrentThread (), THREAD_PRIORITY_NORMAL );
+          SK_SetThreadPriority ( SK_GetCurrentThread (), THREAD_PRIORITY_NORMAL );
 
           purge_and_run = false;
 
@@ -984,8 +984,8 @@ SK_GL_ProcessScreenshotQueueEx ( SK_ScreenshotStage stage_ = SK_ScreenshotStage:
                 images_to_write =
                   (concurrency::concurrent_queue <SK_Screenshot::framebuffer_s *>*)pUser;
 
-              SetThreadPriority           ( SK_GetCurrentThread (), THREAD_MODE_BACKGROUND_BEGIN );
-              SetThreadPriority           ( SK_GetCurrentThread (), THREAD_PRIORITY_BELOW_NORMAL );
+              SK_SetThreadPriority ( SK_GetCurrentThread (), THREAD_MODE_BACKGROUND_BEGIN );
+              SK_SetThreadPriority ( SK_GetCurrentThread (), THREAD_PRIORITY_BELOW_NORMAL );
 
               while (0 == ReadAcquire (&__SK_DLL_Ending))
               {
@@ -1252,9 +1252,9 @@ SK_GL_ProcessScreenshotQueueEx ( SK_ScreenshotStage stage_ = SK_ScreenshotStage:
       {
         if ( purge && (! screenshot_write_queue->empty ()) )
         {
-          SetThreadPriority   ( hWriteThread,          THREAD_PRIORITY_TIME_CRITICAL );
-          SignalObjectAndWait ( signal.abort.initiate,
-                                signal.abort.finished, INFINITE,              FALSE  );
+          SK_SetThreadPriority ( hWriteThread,          THREAD_PRIORITY_TIME_CRITICAL );
+          SignalObjectAndWait  ( signal.abort.initiate,
+                                 signal.abort.finished, INFINITE,              FALSE  );
         }
 
         wait  = false;

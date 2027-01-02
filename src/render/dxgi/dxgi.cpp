@@ -11724,8 +11724,8 @@ SK::DXGI::BudgetThread ( LPVOID user_data )
   SK_AutoCOMInit auto_com;
 
 
-  SetThreadPriority      ( SK_GetCurrentThread (), THREAD_PRIORITY_LOWEST );
-  SetThreadPriorityBoost ( SK_GetCurrentThread (), TRUE                   );
+  SK_SetThreadPriority      ( SK_GetCurrentThread (), THREAD_PRIORITY_LOWEST );
+  SK_SetThreadPriorityBoost ( SK_GetCurrentThread (), TRUE                   );
 
   DWORD dwWaitStatus = DWORD_MAX;
 
