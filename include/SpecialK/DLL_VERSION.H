@@ -3,8 +3,8 @@
 #define SK_YEAR  27
 #define SK_MONTH 1
 #define SK_DATE  1
-#define SK_REV_N 9
-#define SK_REV   9
+#define SK_REV_N 10
+#define SK_REV   10
 
 #ifndef _A2
 #define _A2(a)     #a
