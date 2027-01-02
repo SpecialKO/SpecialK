@@ -1,4 +1,10 @@
-﻿27.1.1.10
+﻿27.1.1.11
+=========
+ + Keep the overlay in D3D9 games that use D3D11 for parts of their UI.    #475
+ + Fix crashing or missing D3D11 texture mods in Unreal Engine games.      #487
+ + Fix crashes and black textures with generated D3D11 mipmaps.            #488
+
+27.1.1.10
 =========
  + Added workaround for RenoDX to avoid creating a D3D12 WARP device, because it
      will crash. * Workaround applies to versions of ReShade older than 6.9.2.
