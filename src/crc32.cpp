@@ -43,7 +43,7 @@ SK_File_GetCRC32C (const wchar_t* wszFile, SK_HashProgressCallback_pfn callback)
 
 
 
-static uint32_t crc32_tab [] =
+static constexpr uint32_t crc32_tab [256] =
 {
    0x00000000, 0x77073096, 0xee0e612c, 0x990951ba, 0x076dc419, 0x706af48f,
    0xe963a535, 0x9e6495a3, 0x0edb8832, 0x79dcb8a4, 0xe0d5e91e, 0x97d2d988,
@@ -90,6 +90,31 @@ static uint32_t crc32_tab [] =
    0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d
  };
 
+// Slice-by-8 tables, generated at compile-time so that crc32 (...) is safe to
+//   call before static initializers have run.
+struct crc32_slices_s {
+  uint32_t tab [8][256] = { };
+
+  constexpr crc32_slices_s (void) noexcept
+  {
+    for (int n = 0; n < 256; ++n)
+      tab [0][n] = crc32_tab [n];
+
+    for (int k = 1; k < 8; ++k)
+    {
+      for (int n = 0; n < 256; ++n)
+      {
+        const uint32_t prev = tab [k - 1][n];
+
+        tab [k][n] =
+          crc32_tab [prev & 0xFF] ^ (prev >> 8);
+      }
+    }
+  }
+};
+
+static constexpr crc32_slices_s crc32_slices;
+
 
 // Initialize static member data
 std::unique_ptr <InstructionSet::InstructionSet_Internal> InstructionSet::CPU_Rep;
@@ -103,6 +128,28 @@ crc32 (uint32_t crc, _Notnull_ const void *buf, size_t size) noexcept
        static_cast <const uint8_t *> (buf);
 
   crc = crc ^ ~0U;
+
+  const auto& tab =
+    crc32_slices.tab;
+
+  // Process 8 bytes at a time; produces the same checksum as the loop below
+  while (size >= 8)
+  {
+    uint32_t lo, hi;
+
+    memcpy (&lo, p,     sizeof (lo));
+    memcpy (&hi, p + 4, sizeof (hi));
+
+    lo ^= crc;
+
+    crc = tab [7][ lo        & 0xFF] ^ tab [6][(lo >>  8) & 0xFF] ^
+          tab [5][(lo >> 16) & 0xFF] ^ tab [4][ lo >> 24        ] ^
+          tab [3][ hi        & 0xFF] ^ tab [2][(hi >>  8) & 0xFF] ^
+          tab [1][(hi >> 16) & 0xFF] ^ tab [0][ hi >> 24        ];
+
+    p    += 8;
+    size -= 8;
+  }
 
   while (size--)
   {
