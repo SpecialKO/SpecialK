@@ -43,6 +43,10 @@ sk::iParameter::load (void)
     {
       set_value_str (*key);
 
+      // The text may be formatted differently when this is stored (i.e. True -> true),
+      //   and that must not be mistaken for a change to the value.
+      ini->set_transient_canonical (ini_section, ini_key, get_value_str ());
+
       return true;
     }
   }

@@ -22,6 +22,7 @@
 #define __SK__INI_H__
 
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -168,6 +169,22 @@ interface iSK_INI : public IUnknown
 
   STDMETHOD_ (bool&,             get_allow_empty) (void);
 
+  // Applies another INI's values on top of this one's, without writing them to
+  //   this INI's file unless they are changed later.
+  //
+  //  * Changed keys are listed in [Master.Overrides], and are not imported again.
+  //
+  //  (These are non-virtual in order to preserve the vtable layout)
+  bool import_transient        (const wchar_t* fname);
+
+  // Treats the current value of all transient keys as unchanged
+  void rebase_transient        (void);
+
+  // Identifies the text that an unchanged transient value is going to be stored as
+  void set_transient_canonical (const std::wstring& section,
+                                const std::wstring& key,
+                                const std::wstring& value);
+
 protected:
   std::recursive_mutex  lock;
   std::recursive_mutex  section_lock;
@@ -197,6 +214,20 @@ private:
   FILETIME file_stamp  =  { 0 };
   HANDLE   file_watch  = nullptr;
   bool     allow_empty =  false;
+
+  struct transient_value_s {
+    std::optional <std::wstring> original;  // This INI's own value, if it had one
+    std::wstring                 raw;       // Text that was imported
+    std::wstring                 canonical; // Same value, as formatted by sk::iParameter
+  };
+
+  // Section -> Key -> Value
+  std::unordered_map <std::wstring,
+    std::unordered_map <std::wstring, transient_value_s>
+  >         transients;
+
+  // Turns transient keys that have been changed (or removed) into normal keys
+  void     commit_transient_changes (void);
 };
 
 iSK_INI*

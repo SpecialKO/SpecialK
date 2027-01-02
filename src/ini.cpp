@@ -197,6 +197,7 @@ iSK_INI::reload (const wchar_t *fname)
   {
     sections.clear         ();
     ordered_sections.clear ();
+    transients.clear       ();
 
     auto size =
       sk::narrow_cast <long> (SK_File_GetSize (fname));
@@ -1369,6 +1370,8 @@ iSK_INI::write (const wchar_t* fname)
   if (StrStrIW (fname, LR"(\default_)"))
     return;
 
+  commit_transient_changes ();
+
   std::wstring outbuf;
                outbuf.reserve (262144);
 
@@ -1384,19 +1387,54 @@ iSK_INI::write (const wchar_t* fname)
       if (section.name._Equal (L"Invalid.Section.DoNotFlush"))
         continue;
 
+      const auto transient_section =
+        transients.find (section.name);
+
+      const size_t section_start = outbuf.size ();
+
       // Append C strings, so that anything after an embedded nul is ignored
       outbuf.append (L"[").append (section.name.c_str ()).append (L"]\n");
+
+      bool skipped_keys = false,
+           wrote_keys   = false;
 
       for ( auto& key_it : section.ordered_keys )
       {
         if (key_it.empty ())
           continue;
 
-        const std::wstring& val =
-          section.get_cvalue (key_it);
+        const std::wstring* val =
+          &section.get_cvalue (key_it);
+
+        // Write the original value (if any) in place of a transient one
+        if (transient_section != transients.cend ())
+        {
+          const auto transient =
+            transient_section->second.find (key_it);
+
+          if (transient != transient_section->second.cend ())
+          {
+            if (! transient->second.original.has_value ())
+            {
+              skipped_keys = true;
+              continue;
+            }
+
+            val = &*transient->second.original;
+          }
+        }
 
         outbuf.append (key_it.c_str ()).append (L"=").
-               append (   val.c_str ()).append (L"\n");
+               append (  val->c_str ()).append (L"\n");
+
+        wrote_keys = true;
+      }
+
+      // Everything in this section is transient, so remove its header
+      if (skipped_keys && (! wrote_keys))
+      {
+        outbuf.resize (section_start);
+        continue;
       }
 
       outbuf += L"\n";
@@ -1862,6 +1900,190 @@ iSK_INI::import_file (const wchar_t* fname)
   }
 
   return false;
+}
+
+static constexpr wchar_t
+  SK_INI_OverrideSection [] = L"Master.Overrides";
+
+static std::wstring
+SK_INI_GetOverrideKey (const std::wstring& section, const std::wstring& key)
+{
+  return
+    section + L"/" + key;
+}
+
+bool
+iSK_INI::import_transient (const wchar_t* fname)
+{
+  if (fname == nullptr || *fname == L'\0')
+    return false;
+
+  // Keep any unsaved changes if this is not the first import
+  commit_transient_changes ();
+
+  iSK_INI overlay (fname);
+
+  if (overlay.ordered_sections.empty ())
+    return false;
+
+  // Nothing imported here is written to the file, so do not force a flush
+  const uint32_t orig_crc32 = crc32_;
+
+  const iSK_INISection* overrides =
+    contains_section (std::wstring (SK_INI_OverrideSection));
+
+  for ( const auto* src : overlay.ordered_sections )
+  {
+    if (src->name.empty () || src->name._Equal (SK_INI_OverrideSection))
+      continue;
+
+    for ( const auto& key : src->ordered_keys )
+    {
+      const std::wstring& value =
+        src->get_cvalue (key);
+
+      // Keys without a value are the same as unspecified keys
+      if (key.empty () || value.empty ())
+        continue;
+
+      if (overrides != nullptr)
+      {
+        const std::wstring* override_ =
+          overrides->contains_key (SK_INI_GetOverrideKey (src->name, key));
+
+        if (override_ != nullptr && _wcsicmp (override_->c_str (), L"false"))
+          continue;
+      }
+
+      // Sections must not be created unless they are going to have keys,
+      //   the mere presence of some (i.e. Import.*) has side-effects.
+      iSK_INISection& dst =
+        get_section (src->name);
+
+      auto& transient_section =
+        transients [src->name];
+
+      // Already imported, and the original value is no longer in dst
+      if (transient_section.contains (key))
+        continue;
+
+      transient_value_s transient;
+
+      if ( const auto it  = dst.keys.find (key);
+                      it != dst.keys.cend () )
+      {
+        transient.original = it->second;
+      }
+
+      transient.raw       = value;
+      transient.canonical = value;
+
+      transient_section.emplace (key, std::move (transient));
+
+      dst.add_key_value (key, value);
+    }
+  }
+
+  crc32_ = orig_crc32;
+
+  return true;
+}
+
+void
+iSK_INI::rebase_transient (void)
+{
+  for ( auto& [section_name, keys] : transients )
+  {
+    const iSK_INISection* section =
+      contains_section (section_name);
+
+    if (section == nullptr)
+      continue;
+
+    for ( auto& [key, transient] : keys )
+    {
+      if ( const auto it  = section->keys.find (key);
+                      it != section->keys.cend () &&
+                      it->second != transient.raw )
+      {
+        transient.raw       = it->second;
+        transient.canonical = it->second;
+      }
+    }
+  }
+}
+
+void
+iSK_INI::set_transient_canonical ( const std::wstring& section,
+                                   const std::wstring& key,
+                                   const std::wstring& value )
+{
+  if (transients.empty ())
+    return;
+
+  const auto transient_section =
+    transients.find (section);
+
+  if (transient_section == transients.end ())
+    return;
+
+  const auto transient =
+    transient_section->second.find (key);
+
+  if (transient == transient_section->second.end ())
+    return;
+
+  // If the text is different, then the value that was loaded is not the imported one
+  const iSK_INISection* ini_section =
+    contains_section (section);
+
+  if (                               ini_section == nullptr ||
+      ini_section->get_cvalue (key) != transient->second.raw)
+    return;
+
+  transient->second.canonical = value;
+}
+
+void
+iSK_INI::commit_transient_changes (void)
+{
+  for ( auto& [section_name, keys] : transients )
+  {
+    const iSK_INISection* section =
+      contains_section (section_name);
+
+    // Section is flagged for deferred removal, it is still in use
+    if (section != nullptr && section->name._Equal (L"Invalid.Section.DoNotFlush"))
+      continue;
+
+    for ( auto it = keys.begin (); it != keys.end (); )
+    {
+      const auto& [key, transient] = *it;
+
+      if (section != nullptr)
+      {
+        const auto current =
+          section->keys.find (key);
+
+        if ( current != section->keys.cend () &&
+             ( current->second == transient.raw ||
+               current->second == transient.canonical ) )
+        {
+          ++it;
+          continue;
+        }
+      }
+
+      SK_LOG1 ( ( L"Overriding Master INI: [%ws] %ws", section_name.c_str (), key.c_str () ),
+                  L"ConfigMgmt" );
+
+      get_section (SK_INI_OverrideSection).add_key_value (
+        SK_INI_GetOverrideKey (section_name, key), std::wstring (L"true")
+      );
+
+      it = keys.erase (it);
+    }
+  }
 }
 
 __declspec(nothrow)

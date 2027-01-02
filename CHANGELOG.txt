@@ -1,4 +1,28 @@
-﻿27.1.2
+﻿27.1.2.1
+========
+ + Added experimental support for Global/master_SpecialK.ini to always take hold,
+     while not overwriting per-game INI settings. You may edit the per-game INI,
+       but anything the master INI sets will apply instead.
+ + A new INI section:
+
+    [Master.Overrides], allows forcefully ignoring master settings without
+      removing them from the master INI.
+
+      [Master.Overrides]
+      INISection/INIKey={true|false}  Default: false
+
+    If set to true, the INI value supplied by master_SpecialK.ini is ignored.
+
+    For Example:
+
+      [Master.Overrides]
+      Steam.Log/Silent=true, allows you to enable/disable SteamAPI in a single
+                             game if you normally force it off for all games.
+
+    * This game will then use the value stored in its INI and ignore the master.
+
+
+27.1.2
 ======
  + Disable OpenGL-IK for doofuses loading Special K as dxgi.dll in OpenGL games;
      the only way such a game ever loads dxgi.dll is if driver interop is active

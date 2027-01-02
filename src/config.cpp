@@ -1751,7 +1751,7 @@ SK_LoadConfigEx (std::wstring name, bool create)
         SK_CreateINI (platform_config.c_str ());
       macro_ini       =
         SK_CreateINI (macro_config.c_str ());
-      notify_ini       =
+      notify_ini      =
         SK_CreateINI (notify_config.c_str ());
 
       created_aux_inis = true;
@@ -2612,12 +2612,16 @@ auto DeclKeybind =
 
   if (GetFileAttributesW (master_name.c_str ()) != INVALID_FILE_ATTRIBUTES)
   {
-    dll_ini->import_file (master_name.c_str ());
+    // Not written to the game's INI, except for any settings the user changes
+    dll_ini->import_transient (master_name.c_str ());
   }
 
   if (GetFileAttributesW (custom_name.c_str ()) != INVALID_FILE_ATTRIBUTES)
   {
     dll_ini->import_file (custom_name.c_str ());
+
+    // Values that replaced the master INI's are not changes made by the user
+    dll_ini->rebase_transient ();
   }
 
   sec = sections.cbegin ();
