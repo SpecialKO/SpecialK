@@ -2814,12 +2814,31 @@ SK_GL_SwapBuffers (HDC hDC, LPVOID pfnSwapFunc)
 
           pSwapChain = nullptr;
 
+          // If we have never presented a single frame using OpenGL-IK, chances are that
+          //   NVIDIA or AMD's driver interop is preventing SwapChain creation and OpenGL-IK
+          //     is going to be dead in the water.
+          if (dx_gl_interop.present_man.frames == 0)
+          {
+            // After 30 tries, it's game over man, there's no coming back from this.
+            if (dx_gl_interop.output.failures > 30)
+            {
+              SK_LOGi0 (L"OpenGL-IK non-functional after 30 attempts to initialize; "
+                        L"falling back to legacy OpenGL!");
+
+              SK_GL_OnD3D11 = false;
+            }
+
+            return
+              static_cast_pfn <wglSwapBuffers_pfn> (pfnSwapFunc)(hDC);
+          }
+
           // Drop the frame and try again on the next one.
           //
           //   * The real SwapBuffers must never be called, it cannot display anything in
           //       a window that has a Flip Model SwapChain and the first call activates
           //         driver features such as NVIDIA's DXGI layer.
-          return TRUE;
+          else
+            return TRUE;
         }
 
         if (std::exchange (dx_gl_interop.output.failures, 0) > 0)

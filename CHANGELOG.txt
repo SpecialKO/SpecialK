@@ -1,4 +1,13 @@
-﻿27.1.1.11
+﻿27.1.2
+======
+ + Disable OpenGL-IK for doofuses loading Special K as dxgi.dll in OpenGL games;
+     the only way such a game ever loads dxgi.dll is if driver interop is active
+       and driver interop prevents OpenGL-IK from working and would crash!
+ + Disable OpenGL-IK and resort to native (broken) OpenGL overlay rendering if
+     30 unsuccessful attempts to create a DXGI SwapChain occur in a row and no
+       frame was ever successfully drawn using DXGI.
+
+27.1.1.11
 =========
  + Keep the overlay in D3D9 games that use D3D11 for parts of their UI.    #475
  + Fix crashing or missing D3D11 texture mods in Unreal Engine games.      #487

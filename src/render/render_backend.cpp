@@ -595,6 +595,15 @@ SK_BootOpenGL (void)
   if (! config.apis.OpenGL.hook)
     return;
 
+  if (! SK_IsInjected ())
+  {
+    if (StrStrIW (SK_GetDLLName ().c_str (), L"dxgi.dll"))
+    {
+      SK_LOGi0 (L"dxgi.dll is invalid for OpenGL games, if this DLL is loaded then native OpenGL must be disabled.");
+      return;
+    }
+  }
+
 #ifndef SK_BUILD__INSTALLER
   static volatile LONG __booted = FALSE;
 
@@ -609,9 +618,6 @@ SK_BootOpenGL (void)
       L"[API Detect]  <!> [ Bootstrapping OpenGL (OpenGL32.dll) ] <!>\t(Initialization tid=%x)",
              SK_GetCurrentThreadId ()
     );
-
-
-
 
     if (SK_GetDLLRole () == DLL_ROLE::OpenGL)
     {
