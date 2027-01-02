@@ -63,6 +63,13 @@ public:
 
   virtual ~iSK_INISection (void) = default;
 
+  // The virtual destructor suppresses the implicit move operations, and without
+  //   them std::move (section) silently copies every key and value.
+  iSK_INISection             (const iSK_INISection& ) = default;
+  iSK_INISection             (      iSK_INISection&&) = default;
+  iSK_INISection& operator = (const iSK_INISection& ) = default;
+  iSK_INISection& operator = (      iSK_INISection&&) = default;
+
   /*** IUnknown methods ***/
   STDMETHOD  (       QueryInterface)(THIS_ REFIID riid, void** ppvObj);
   STDMETHOD_ (ULONG, AddRef)        (THIS);
