@@ -1109,7 +1109,7 @@ SK_Input_ClearKeyboardState (void)
   if (dwInputTid == 0)
   {
     dwInputTid =
-      GetWindowThreadProcessId (game_window.hWnd, nullptr);
+      SK_GetWindowThreadProcessId (game_window.hWnd, nullptr);
   }
 
   static SK_AutoHandle
@@ -9183,8 +9183,8 @@ SK_ClipCursor_GameSpecificFixes (const RECT* lpRect)
       {
         RECT rcWindow = game_window.actual.window;
 
-        static int width  = GetSystemMetrics (SM_CXSIZEFRAME);
-        static int height = GetSystemMetrics (SM_CYSIZEFRAME);
+        static int width  = SK_GetSystemMetrics (SM_CXSIZEFRAME);
+        static int height = SK_GetSystemMetrics (SM_CYSIZEFRAME);
 
         rcWindow.left   +=  width * 2;
         rcWindow.right  -=  width * 2;
@@ -9401,8 +9401,8 @@ SK_Win32_BackgroundWndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_SETCURSOR:
       if (game_window.active)
       {
-        if (       GetCurrentThreadId () !=
-             GetWindowThreadProcessId (game_window.hWnd, nullptr) )
+        if (          GetCurrentThreadId () !=
+             SK_GetWindowThreadProcessId (game_window.hWnd, nullptr) )
         {
           SetCursor (NULL);
         }
@@ -10168,8 +10168,8 @@ public:
     m_ulRefCount = 1;
     
     // CLSCTX_INPROC_SERVER
-    if (FAILED (CoCreateInstance (CLSID_DragDropHelper, NULL, CLSCTX_INPROC_SERVER,
-                                 IID_IDropTargetHelper, reinterpret_cast <LPVOID *>(&m_pDropTargetHelper))))
+    if (FAILED (SK_CoCreateInstance (CLSID_DragDropHelper, NULL, CLSCTX_INPROC_SERVER,
+                                    IID_IDropTargetHelper, reinterpret_cast <LPVOID *>(&m_pDropTargetHelper))))
     {
       m_pDropTargetHelper = nullptr;
     }

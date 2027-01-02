@@ -3783,7 +3783,7 @@ SK_ImGui_Util_TrackFgProcessChange (void)
   return;
 
   DWORD dwFgPid = 0x0;
-  GetWindowThreadProcessId (
+  SK_GetWindowThreadProcessId (
     SK_GetForegroundWindow (),
       &dwFgPid
   );

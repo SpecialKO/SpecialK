@@ -463,7 +463,7 @@ SK::ArknightsEndfield::Utils::EnumWindowsProc (HWND hwnd, LPARAM lParam)
     return FALSE;
 
   DWORD windowPID = 0;
-  GetWindowThreadProcessId (hwnd, &windowPID);
+  SK_GetWindowThreadProcessId (hwnd, &windowPID);
 
   if (windowPID == pData->pid)
   {

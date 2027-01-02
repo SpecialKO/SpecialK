@@ -585,7 +585,7 @@ sk_window_s::isOwnedByCaller (void) const
     return false;
 
   const DWORD dwWindowTid =
-    GetWindowThreadProcessId (hWnd, nullptr);
+    SK_GetWindowThreadProcessId (hWnd, nullptr);
 
   return dwWindowTid != 0 &&
          dwWindowTid == SK_GetCurrentThreadId ();

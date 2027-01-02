@@ -161,7 +161,7 @@ SK_UWP_InjectThread (HWND hWnd)
 {
   DWORD       dwPid = 0;
   const DWORD dwTid =
-    GetWindowThreadProcessId (hWnd, &dwPid);
+    SK_GetWindowThreadProcessId (hWnd, &dwPid);
 
   if (dwTid == 0 || dwPid == 0 || SK_Inject_IsInvadingProcess (dwPid))
     return;

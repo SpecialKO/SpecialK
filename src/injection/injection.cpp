@@ -946,7 +946,7 @@ SK_Inject_InstallDeferredWinEventHook (void)
   if (hWndPending == nullptr)
     return;
 
-  if (GetWindowThreadProcessId (hWndPending, nullptr) != GetCurrentThreadId ())
+  if (SK_GetWindowThreadProcessId (hWndPending, nullptr) != GetCurrentThreadId ())
     return;
 
   if (InterlockedCompareExchangePointer (&g_hWndPendingWinEventHook, nullptr, hWndPending) != hWndPending)
@@ -985,7 +985,7 @@ SK_Inject_SetFocusWindow (HWND hWndFocus)
       //
       //   Install the hook on the window's own thread, deferring it to the window procedure
       //     when this is called from any other thread.
-      if (GetWindowThreadProcessId (hWndFocus, nullptr) == GetCurrentThreadId ())
+      if (SK_GetWindowThreadProcessId (hWndFocus, nullptr) == GetCurrentThreadId ())
       {
         SK_Inject_InstallWinEventHook ();
       }

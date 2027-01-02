@@ -4965,8 +4965,8 @@ SK_EndBufferSwap (HRESULT hr, IUnknown* device, SK_TLS* pTLS)
 #ifdef __UNRELIABLE_WINDOW_ACTIVATION_WORKAROUND
   // Handle missed window activation events; most commonly this is
   //   because of games that use multiple windows.
-  DWORD                                                 dwProcess;
-  GetWindowThreadProcessId (SK_GetForegroundWindow (), &dwProcess);
+  DWORD                                                    dwProcess;
+  SK_GetWindowThreadProcessId (SK_GetForegroundWindow (), &dwProcess);
 
   void
   ActivateWindow ( HWND hWnd,
