@@ -2452,6 +2452,28 @@ SK_DXGI_IsSwapChainReal (const DXGI_SWAP_CHAIN_DESC& desc) noexcept
     }
   }
 
+  // UI libraries (e.g. Qt with ANGLE) may use D3D11 for hidden windows inside of a D3D9 game,
+  //   and SK would switch to that window and stop drawing in the game's own.
+  //
+  //  * Only while D3D9 is active, because a window may also begin this small and grow later.
+  if (! dummy_window)
+  {
+    const SK_RenderBackend& rb =
+      SK_GetCurrentRenderBackend ();
+
+    const bool d3d9 =
+      ( rb.api == SK_RenderAPI::D3D9 ||
+        rb.api == SK_RenderAPI::D3D9Ex );
+
+    if ( d3d9 && rb.windows.device != nullptr           &&
+                 rb.windows.device != desc.OutputWindow &&
+           ( desc.BufferDesc.Width  == 1 ||
+             desc.BufferDesc.Height == 1 ) )
+    {
+      dummy_window = true;
+    }
+  }
+
   if (dummy_window)
   {
     // Do not log our own dummy window.
