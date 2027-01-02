@@ -1709,8 +1709,16 @@ SK_LoadConfigEx (std::wstring name, bool create)
 
   if (init == FALSE || dll_ini == nullptr)
   {
-    SK_RunOnce (     dll_ini   =
-      SK_CreateINI (full_name.c_str ()));
+    // SK_CreateINI (...) loads the file, only reload INIs that already existed
+    bool created_dll_ini  = false,
+         created_aux_inis = false;
+
+    SK_RunOnce (
+    {
+      dll_ini         =
+        SK_CreateINI (full_name.c_str ());
+      created_dll_ini = true;
+    });
 
     init = -1;
 
@@ -1721,7 +1729,10 @@ SK_LoadConfigEx (std::wstring name, bool create)
     }
 
     dll_ini->set_encoding (iSK_INI::INI_UTF16LE);
-    dll_ini->reload       (full_name.c_str ());
+
+    // An empty file is still reloaded, because that re-detects its encoding
+    if ((! created_dll_ini) || dll_ini->get_sections ().empty ())
+      dll_ini->reload     (full_name.c_str ());
 
 
     empty   =
@@ -1742,14 +1753,18 @@ SK_LoadConfigEx (std::wstring name, bool create)
         SK_CreateINI (macro_config.c_str ());
       notify_ini       =
         SK_CreateINI (notify_config.c_str ());
+
+      created_aux_inis = true;
     });
 
-
-    osd_ini->reload      ();
-    input_ini->reload    ();
-    platform_ini->reload ();
-    macro_ini->reload    ();
-    notify_ini->reload   ();
+    if (! created_aux_inis)
+    {
+      osd_ini->reload      ();
+      input_ini->reload    ();
+      platform_ini->reload ();
+      macro_ini->reload    ();
+      notify_ini->reload   ();
+    }
 
 
 auto DeclKeybind =
