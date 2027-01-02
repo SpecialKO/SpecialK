@@ -1389,8 +1389,10 @@ BOOL SK_ReShade_HasRenoDX (void)
   static BOOL _HasRenoDX =
     reshade::internal::has_addon (L"RenoDX");
 
+  config.reshade.has_renodx |= (_HasRenoDX != FALSE);
+
   return
-    _(_HasRenoDX);
+    config.reshade.has_renodx;
 }
 
 std::filesystem::path
