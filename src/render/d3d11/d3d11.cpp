@@ -5689,8 +5689,15 @@ D3D11Dev_CreateTexture2DCore_Impl (
 
   //--- HDR Format Wars (or at least format re-training) ---
   DXGI_SWAP_CHAIN_DESC      swapDesc = { };
-  if (pSwapChain != nullptr)
-      pSwapChain->GetDesc (&swapDesc);
+
+  // Only call this if the SwapChain's description is really needed: it waits for
+  //   Present (...) to finish, including VSYNC. Games that load textures while
+  //     drawing a loading screen would only create about one texture per-frame.
+  auto _GetSwapChainDesc = [&](void)
+  {
+    if (pSwapChain != nullptr)
+        pSwapChain->GetDesc (&swapDesc);
+  };
 
   //
   // Hack for Frostbite Engine, it is not known why it tries to do this
@@ -5703,6 +5710,8 @@ D3D11Dev_CreateTexture2DCore_Impl (
         L"Assuming it was trying to create storage for SwapChain backbuffer copy..."
       )
     );
+
+    _GetSwapChainDesc ();
 
     pDesc->Format = swapDesc.BufferDesc.Format;
   }
@@ -5722,6 +5731,8 @@ D3D11Dev_CreateTexture2DCore_Impl (
                    ( pInitialData          == nullptr ||
                      pInitialData->pSysMem == nullptr ) )
   {
+    _GetSwapChainDesc ();
+
     static constexpr UINT _UnwantedBindFlags =
         ( D3D11_BIND_VERTEX_BUFFER   | D3D11_BIND_INDEX_BUFFER     |
           D3D11_BIND_CONSTANT_BUFFER | D3D11_BIND_STREAM_OUTPUT    |
