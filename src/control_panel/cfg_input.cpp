@@ -3420,6 +3420,174 @@ SK_ImGui_KeybindDialog (SK_Keybind* keybind)
   }
 }
 
+bool
+SK_ImGui_KeybindPrompt (SK_Keybind* keybind, bool allow_modifiers, bool allow_mouse)
+{
+  if (keybind == nullptr || keybind->bind_name == nullptr)
+    return false;
+
+  static std::string open_for;    // The binding the prompt is open for
+  static bool        down [256];  // Keys that were down in the last frame
+  static int         modifier;    // A modifier that was pressed, and no other key since
+
+  auto& io =
+    ImGui::GetIO ();
+
+  const float font_size =
+    ImGui::GetFont ()->FontSize * io.FontGlobalScale;
+
+  // Room for its text and the button without scrolling
+  ImGui::SetNextWindowSizeConstraints ( ImVec2 (font_size * 24.0f, font_size *  8.0f),
+                                        ImVec2 (font_size * 48.0f, font_size * 20.0f) );
+
+  if (! ImGui::BeginPopupModal (keybind->bind_name, nullptr, ImGuiWindowFlags_AlwaysAutoResize |
+                                                             ImGuiWindowFlags_NoCollapse       |
+                                                             ImGuiWindowFlags_NoSavedSettings))
+  {
+    if (open_for == keybind->bind_name)
+        open_for.clear ();
+
+    return false;
+  }
+
+  // Keeps the keys pressed here from doing what they are bound to
+  SK_ImGui_BeginKeybindEditorFrame ();
+
+  io.WantCaptureKeyboard = true;
+
+  bool now [256] = { };
+
+  for ( int vk = 1 ; vk < 256 ; ++vk )
+    now [vk] = (SK_GetAsyncKeyState (vk) & 0x8000) != 0;
+
+  // Just opened: keys that are down already (the click that opened it) count once they are released
+  if (open_for != keybind->bind_name)
+  {   open_for  = keybind->bind_name;
+      modifier  = 0;
+
+    memcpy (down, now, sizeof (down));
+  }
+
+  SK_Keybind result  = *keybind;
+  bool       bound   = false;
+  bool       cleared = false;
+
+  const auto _Bind = [&](int vk)
+  {
+    SK_Keybind candidate = *keybind;
+
+    candidate.vKey  = static_cast <USHORT> (vk);
+    candidate.ctrl  = now [VK_CONTROL];
+    candidate.shift = now [VK_SHIFT];
+    candidate.alt   = now [VK_MENU];
+
+    candidate.update ();
+
+    // A key without a name could not be read back from an INI file
+    if (candidate.human_readable.empty () || candidate.masked_code == 0)
+      return;
+
+    result = candidate;
+    bound  = true;
+  };
+
+  for ( int vk = VK_MBUTTON ; vk < 256 && (! bound) && (! cleared) ; ++vk )
+  {
+    const bool pressed  =    now [vk]  && (! down [vk]);
+    const bool released = (! now [vk]) &&    down [vk];
+
+    switch (vk)
+    {
+      // These come with their left and right keys
+      case VK_SHIFT:
+      case VK_CONTROL:
+      case VK_MENU:
+        break;
+
+      case VK_ESCAPE:
+        cleared = pressed;
+        break;
+
+      case VK_LSHIFT:   case VK_RSHIFT:
+      case VK_LCONTROL: case VK_RCONTROL:
+      case VK_LMENU:    case VK_RMENU:
+        if (pressed)
+          modifier = vk;
+
+        else if (released && modifier == vk && allow_modifiers)
+          _Bind (vk);
+        break;
+
+      case VK_MBUTTON:
+      case VK_XBUTTON1:
+      case VK_XBUTTON2:
+        if (! allow_mouse)
+          break;
+
+        [[fallthrough]];
+
+      default:
+        if (pressed)
+        {
+          modifier = 0;
+
+          _Bind (vk);
+        }
+        break;
+    }
+  }
+
+  memcpy (down, now, sizeof (down));
+
+  if (cleared)
+  {
+    result.vKey = 0;
+    result.update ();
+
+    bound = true;
+  }
+
+  const bool changed =
+    bound && result.human_readable != keybind->human_readable;
+
+  if (bound)
+  {
+    if (changed)
+      *keybind = result;
+
+    open_for.clear ();
+
+    ImGui::CloseCurrentPopup ();
+  }
+
+  else
+  {
+    ImGui::TextUnformatted (allow_mouse ? "Press a key or a mouse button (Mouse 3 to 5)."
+                                        : "Press a key.");
+
+    if (allow_modifiers)
+    {
+      ImGui::TextDisabled  ("Shift, Ctrl and Alt bind on their own when released alone;");
+      ImGui::TextDisabled  ("held with another key, they become its modifiers.");
+    }
+
+    ImGui::Separator       ();
+    ImGui::Text            ("Bound to:  %hs", SK_WideCharToUTF8 (keybind->human_readable).c_str ());
+    ImGui::TextDisabled    ("Escape clears it.");
+
+    if (ImGui::Button ("Cancel"))
+    {
+      open_for.clear ();
+
+      ImGui::CloseCurrentPopup ();
+    }
+  }
+
+  ImGui::EndPopup ();
+
+  return changed;
+}
+
 struct SK_GamepadCombo_V0 {
   const wchar_t** button_names     = nullptr;
   std::string     combo_name       =  "";

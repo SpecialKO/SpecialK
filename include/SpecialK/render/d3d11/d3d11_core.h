@@ -319,40 +319,24 @@ SK_D3D11_IgnoreWrappedOrDeferred ( bool                 bWrapped,
       }
     }
 
-#if 1
-    // Ugly, but effective, optimization
-           ID3D11Device*        pDev        = nullptr;
-    static ID3D11Device*        pLastDev    = nullptr;
-    static ID3D11DeviceContext* pLastDevCtx = nullptr;
-
-    if (pLastDevCtx == pDevCtx)
-            pDev = pLastDev;
-    else
-    {
-      SK_ComPtr <ID3D11Device>
-                           pDevice;
-      pDevCtx->GetDevice (&pDevice.p);
-                pLastDev = pDevice.p;
-                pDev     = pDevice.p;
-    }
-
-    pLastDevCtx = pDevCtx;
-#else
+    // Do not remember this by the context's address: once a device is gone, the context of the
+    //   next one can get the same address, and the remembered device is freed memory.
+    //
+    //  (This costs ~10 ns, and only contexts without a verdict above get here)
     SK_ComPtr <ID3D11Device>
                          pDev;
     pDevCtx->GetDevice (&pDev.p);
-#endif
 
     // TOO HIGH OVERHEAD: Use direct compare and expect a few misses
     //if (! rb.getDevice <ID3D11Device> ().IsEqualObject (pDevice))
-    if (rb.device.p != pDev && (! config.reshade.is_addon))
+    if (rb.device.p != pDev.p && (! config.reshade.is_addon))
     {
       if (rb.device.p == nullptr)
       {
-        rb.device = pDev;
+        rb.device = pDev.p;
       }
 
-      else if (! SK_D3D11_EnsureMatchingDevices ((ID3D11Device *)rb.device.p, pDev))
+      else if (! SK_D3D11_EnsureMatchingDevices ((ID3D11Device *)rb.device.p, pDev.p))
       {
         if (config.system.log_level > 2)
         {
@@ -373,31 +357,12 @@ SK_D3D11_IgnoreWrappedOrDeferred ( bool                 bWrapped,
   //
   if (rb.api != SK_RenderAPI::D3D11)
   {
-#if 1
-           ID3D11Device*        pDev        = nullptr;
-    static ID3D11Device*        pLastDev    = nullptr;
-    static ID3D11DeviceContext* pLastDevCtx = nullptr;
-
-    if (pLastDevCtx == pDevCtx)
-            pDev = pLastDev;
-    else
-    {
-      SK_ComPtr <ID3D11Device>
-                           pDevice;
-      pDevCtx->GetDevice (&pDevice.p);
-                pLastDev = pDevice.p;
-                pDev     = pDevice.p;
-    }
-
-    pLastDevCtx = pDevCtx;
-#else
     SK_ComPtr <ID3D11Device>
                          pDev;
     pDevCtx->GetDevice (&pDev.p);
-#endif
 
     SK_ComPtr <IUnknown> pD3D11On12Device;
-    if (pDev)
+    if (pDev.p != nullptr)
         pDev->QueryInterface (
           IID_ID3D11On12Device,
     (void **)&pD3D11On12Device.p);
@@ -2247,6 +2212,18 @@ void SK_D3D11_AssociatePShaderWithHUD (uint32_t crc32, bool set = true);
 
 
 extern SK_LazyGlobal <SK_D3D11_KnownShaders> SK_D3D11_Shaders;
+
+// What the shader tools can do with a shader
+enum class SK_D3D11_ShaderMark {
+  HUD,      // hidden together with the game's HUD
+  Hide,
+  OnTop,
+  Wireframe
+};
+
+// Sets such a mark, or takes one back; any thread, also before the game has created the shader.  False
+//   if this type of shader has no such mark, or there was none to take back
+bool SK_D3D11_MarkShader (SK_D3D11_ShaderType type, uint32_t crc32c, SK_D3D11_ShaderMark mark, bool set);
 
 #define SK_D3D11_DeclHUDShader_Vtx(crc32c)  {                    \
     InterlockedIncrement (&SK_D3D11_TrackingCount->Conditional); \

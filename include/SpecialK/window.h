@@ -633,6 +633,11 @@ BOOL
 WINAPI
 SK_ClipCursor (const RECT *lpRect);
 
+// What a plug-in keeps the cursor in (see the plug-in API's confine_cursor): the game's picture, in
+//   screen coordinates. False when none asks for it now, or the user's own settings say otherwise.
+bool
+SK_Window_GetPlugInClipRect (RECT* lpRect);
+
 BOOL
 WINAPI
 SK_GetCursorPos (LPPOINT lpPoint);

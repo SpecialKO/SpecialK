@@ -1440,6 +1440,14 @@ SK_MMDev_Endpoint::OnSessionCreated (IAudioSessionControl *pNewSession)
   return S_OK;
 }
 
+void
+SK_WASAPI_WatchEndPoints (void)
+{
+  // Registers itself with Windows when it is first used
+  std::ignore =
+    SK_WASAPI_EndPointMgr.getPtr ();
+}
+
 size_t
 SK_WASAPI_EndPointManager::getNumRenderEndpoints (DWORD dwState)
 {
@@ -1497,7 +1505,8 @@ SK_WASAPI_EndPointManager::OnDeviceStateChanged (_In_ LPCWSTR pwstrDeviceId, _In
   std::ignore = pwstrDeviceId;
   std::ignore = dwNewState;
 
-  resetSessionManager ();
+  resetSessionManager            ();
+  SK_HID_NotifyAudioDeviceChange ();
 
   const SK_RenderBackend_V2 &rb =
     SK_GetCurrentRenderBackend ();
@@ -1519,7 +1528,8 @@ SK_WASAPI_EndPointManager::OnDeviceAdded (_In_ LPCWSTR pwstrDeviceId)
 {
   std::ignore = pwstrDeviceId;
 
-  resetSessionManager ();
+  resetSessionManager            ();
+  SK_HID_NotifyAudioDeviceChange ();
 
   const SK_RenderBackend_V2 &rb =
     SK_GetCurrentRenderBackend ();
@@ -1536,7 +1546,8 @@ SK_WASAPI_EndPointManager::OnDeviceRemoved (_In_ LPCWSTR pwstrDeviceId)
 {
   std::ignore = pwstrDeviceId;
 
-  resetSessionManager ();
+  resetSessionManager            ();
+  SK_HID_NotifyAudioDeviceChange ();
 
   //SK_ImGui_Warning (pwstrDeviceId);
 
@@ -2615,10 +2626,13 @@ public:
   SK_IVirtualAudioClient2 (void) : refs_ (1) {
     for (auto& ps_controller : SK_HID_PlayStationControllers)
     {
-      if (ps_controller.bConnected && ps_controller.bDualSense && ps_controller.audio_endpoint.p)
+      const auto audio_endpoint =
+        ps_controller.getAudioEndpoint ();
+
+      if (ps_controller.bConnected && ps_controller.bDualSense && audio_endpoint.p != nullptr)
       {
         // This will leak, we're only querying it to get the appropriate buffer size, etc. for a real DualSense controller.
-        ps_controller.audio_endpoint.p->QueryInterface (__uuidof (IAudioClient2), reinterpret_cast<void**> (&pReal.p));
+        audio_endpoint.p->QueryInterface (__uuidof (IAudioClient2), reinterpret_cast<void**> (&pReal.p));
         break;
       }
     }

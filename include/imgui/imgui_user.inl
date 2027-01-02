@@ -4534,7 +4534,11 @@ SK_ImGui_User_NewFrame (void)
       SK_AdjustWindowRectForTaskbar (rcWindow);
     }
 
-    if (SK_ImGui_Active () || capture_mouse)
+    // What a plug-in asks for comes before capture_mouse, which is also set while the cursor
+    //   is outside of the window: it would never be brought in
+    if (RECT rcPlugIn; (! SK_ImGui_Active ()) && SK_Window_GetPlugInClipRect (&rcPlugIn))
+      SK_ClipCursor (&rcPlugIn);
+    else if (SK_ImGui_Active () || capture_mouse)
       SK_ClipCursor (config.window.confine_cursor ?
                       &rcWindow                   : nullptr);
     else if (config.window.unconfine_cursor)

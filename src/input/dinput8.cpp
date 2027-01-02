@@ -20,6 +20,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
 #include <SpecialK/render/dxgi/dxgi_util.h>
 
 #ifdef  __SK_SUBSYSTEM__
@@ -1336,6 +1337,10 @@ IDirectInputDevice8_GetDeviceState_Detour ( LPDIRECTINPUTDEVICE8 This,
 
       else
         SK_DI8_VIEW (sk_input_dev_type::Keyboard);
+
+      // External plug-ins (plug-in API)
+      if (cbData == 256)
+        SK_PlugInAPI_KeyboardFilter (static_cast <BYTE *> (lpvData), true);
     }
 
     else if ( cbData == sizeof (DIMOUSESTATE2) ||
@@ -1359,6 +1364,10 @@ IDirectInputDevice8_GetDeviceState_Detour ( LPDIRECTINPUTDEVICE8 This,
 
       else
         SK_DI8_VIEW (sk_input_dev_type::Mouse);
+
+      // External plug-ins (plug-in API); true makes the call succeed (replay)
+      if (SK_PlugInAPI_DI8MouseFilter (cbData, lpvData))
+        hr = DI_OK;
     }
   }
 

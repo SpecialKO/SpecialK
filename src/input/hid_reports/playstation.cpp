@@ -167,6 +167,161 @@ SK_HID_DumpDescriptor (const wchar_t* devicePath)
   CloseHandle (hDevice);
 }
 
+// The device's container: everything Windows takes for one physical device
+static bool
+SK_HID_GetContainerId (const wchar_t* wszDevicePath, GUID& container_id)
+{
+  bool found = false;
+
+  HDEVINFO hDevInfo =
+    SetupDiCreateDeviceInfoList (nullptr, nullptr);
+
+  if (hDevInfo == INVALID_HANDLE_VALUE)
+    return found;
+
+  SP_DEVICE_INTERFACE_DATA devInterfaceData = { .cbSize = sizeof (SP_DEVICE_INTERFACE_DATA) };
+  SP_DEVINFO_DATA          devInfoData      = { .cbSize = sizeof (SP_DEVINFO_DATA)          };
+
+  if ( SetupDiOpenDeviceInterfaceW (hDevInfo, wszDevicePath, 0, &devInterfaceData) &&
+       SetupDiEnumDeviceInfo       (hDevInfo, 0,                &devInfoData) )
+  {
+    DEVPROPTYPE prop_type = 0;
+
+    found =
+      SetupDiGetDevicePropertyW ( hDevInfo, &devInfoData, &DEVPKEY_Device_ContainerId, &prop_type,
+                                    (PBYTE)&container_id, sizeof (GUID), nullptr, 0 ) != FALSE;
+  }
+
+  SetupDiDestroyDeviceInfoList (hDevInfo);
+
+  return found;
+}
+
+// The active playback device in a container, or nullptr
+static SK_ComPtr <IMMDevice>
+SK_HID_FindAudioEndpoint (const GUID& container_id)
+{
+  // What is part of the computer shares one container: its own speakers are
+  //   not those of a controller that software emulates
+  static constexpr GUID GUID_ComputerContainer =
+    { 0x00000000, 0x0000, 0x0000, { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } };
+
+  if ( IsEqualGUID (container_id, GUID_NULL) ||
+       IsEqualGUID (container_id, GUID_ComputerContainer) )
+    return nullptr;
+
+  SK_ComPtr                    <IMMDeviceEnumerator>                                      pDevEnum;
+  SK_CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS (&pDevEnum.p));
+
+  if (pDevEnum.p == nullptr)
+    return nullptr;
+
+  SK_ComPtr <IMMDeviceCollection>                              pAudioDeviceCollection;
+  pDevEnum->EnumAudioEndpoints (eRender, DEVICE_STATE_ACTIVE, &pAudioDeviceCollection.p);
+
+  if (pAudioDeviceCollection == nullptr)
+    return nullptr;
+
+  UINT                               device_count = 0;
+  pAudioDeviceCollection->GetCount (&device_count);
+
+  for (UINT i = 0; i < device_count; ++i)
+  {
+    SK_ComPtr <IMMDevice>             pAudioDevice;
+    pAudioDeviceCollection->Item (i, &pAudioDevice.p);
+
+    if (pAudioDevice == nullptr)
+      continue;
+
+    SK_ComPtr <IPropertyStore>                   pAudioDeviceProperties;
+    pAudioDevice->OpenPropertyStore (STGM_READ, &pAudioDeviceProperties.p);
+
+    if (pAudioDeviceProperties == nullptr)
+      continue;
+
+    PROPVARIANT       audio_container = {};
+    PropVariantInit (&audio_container);
+
+    pAudioDeviceProperties->GetValue (PKEY_Device_ContainerId, &audio_container);
+
+    const bool same_container =
+      ( audio_container.vt == VT_CLSID &&
+        IsEqualGUID (container_id, *audio_container.puuid) );
+
+    PropVariantClear (&audio_container);
+
+    if (same_container)
+      return pAudioDevice;
+  }
+
+  return nullptr;
+}
+
+// Guards the audio endpoint: the hot-plug thread finds it, others read it
+static SRWLOCK SK_HID_AudioEndpointLock = SRWLOCK_INIT;
+
+void
+SK_HID_PlayStationDevice::setAudioEndpoint (IMMDevice* pDevice)
+{
+  SK_ComPtr <IMMDevice> last; // Released without the lock
+
+  AcquireSRWLockExclusive (&SK_HID_AudioEndpointLock);
+  last           = audio_endpoint;
+  audio_endpoint = pDevice;
+  ReleaseSRWLockExclusive (&SK_HID_AudioEndpointLock);
+}
+
+SK_ComPtr <IMMDevice>
+SK_HID_PlayStationDevice::getAudioEndpoint (void) const
+{
+  AcquireSRWLockShared    (&SK_HID_AudioEndpointLock);
+  SK_ComPtr <IMMDevice> endpoint = audio_endpoint;
+  ReleaseSRWLockShared    (&SK_HID_AudioEndpointLock);
+
+  return endpoint;
+}
+
+bool
+SK_HID_FindPlayStationAudioEndpoints (void)
+{
+  bool wired = false;
+
+  for ( auto& controller : SK_HID_PlayStationControllers )
+  {
+    // Nothing to find for Bluetooth: Windows has no audio device for it
+    if (controller.bBluetooth || controller.bDualShock3)
+      continue;
+
+    // It may come back with another one
+    if (! controller.bConnected)
+    {
+      controller.setAudioEndpoint (nullptr);
+      continue;
+    }
+
+    wired = true;
+
+    if ( IsEqualGUID (controller.container_id, GUID_NULL) &&
+         (! SK_HID_GetContainerId (controller.wszDevicePath, controller.container_id)) )
+      continue;
+
+    controller.setAudioEndpoint (
+      SK_HID_FindAudioEndpoint (controller.container_id)
+    );
+  }
+
+  return wired;
+}
+
+static volatile LONG SK_HID_PlayStationSetupFinished = FALSE;
+
+bool
+SK_HID_IsPlayStationSetupFinished (void) noexcept
+{
+  return
+    ReadAcquire (&SK_HID_PlayStationSetupFinished) != FALSE;
+}
+
 void SK_HID_SetupPlayStationControllers (void)
 {
   // Only do this once, and make all other threads trying to do it wait
@@ -361,51 +516,9 @@ void SK_HID_SetupPlayStationControllers (void)
 
             SK_LOGi0 (L"Found Container ID for Device=%ws - %ws", wszFileName, wszGUID);
 
-            SK_ComPtr                    <IMMDeviceEnumerator>                                      pDevEnum;
-            SK_CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS (&pDevEnum.p));
-
-            if (pDevEnum.p != nullptr)
-            {
-              SK_ComPtr <IMMDeviceCollection>                              pAudioDeviceCollection;
-              pDevEnum->EnumAudioEndpoints (eRender, DEVICE_STATE_ACTIVE, &pAudioDeviceCollection);
-
-              if (pAudioDeviceCollection != nullptr)
-              {
-                UINT                               device_count = 0;
-                pAudioDeviceCollection->GetCount (&device_count);
-
-                for (UINT i = 0; i < device_count; ++i)
-                {
-                  SK_ComPtr <IMMDevice>             pAudioDevice;
-                  pAudioDeviceCollection->Item (i, &pAudioDevice.p);
-
-                  if (pAudioDevice != nullptr)
-                  {
-                    SK_ComPtr <IPropertyStore>                   pAudioDeviceProperties;
-                    pAudioDevice->OpenPropertyStore (STGM_READ, &pAudioDeviceProperties.p);
-
-                    if (pAudioDeviceProperties != nullptr)
-                    {
-                      PROPVARIANT       container_id = {};
-                      PropVariantInit (&container_id);
-
-                      pAudioDeviceProperties->GetValue (PKEY_Device_ContainerId, &container_id);
-
-                      if ( container_id.vt == VT_CLSID &&
-                           IsEqualGUID (controller.container_id, *reinterpret_cast <GUID*> (container_id.puuid)) )
-                      {
-                        controller.audio_endpoint = std::move (pAudioDevice);
-
-                        PropVariantClear (&container_id);
-                        break;
-                      }
-
-                      PropVariantClear (&container_id);
-                    }
-                  }
-                }
-              }
-            }
+            controller.setAudioEndpoint (
+              SK_HID_FindAudioEndpoint (controller.container_id)
+            );
 
 #ifdef SK_ENABLE_DUALSENSE_VIRTUAL_HAPTICS
             if (controller.audio_endpoint.p == nullptr)
@@ -579,6 +692,11 @@ void SK_HID_SetupPlayStationControllers (void)
 
       SK_SetupDiDestroyDeviceInfoList (hid_device_set);
     }
+
+    WriteRelease (&SK_HID_PlayStationSetupFinished, TRUE);
+
+    // Audio devices that Windows adds later than the controller
+    SK_HID_NotifyAudioDeviceChange ();
 
     InterlockedIncrement (&_init);
   }
@@ -1834,11 +1952,11 @@ SK_HID_PlayStationDevice::request_input_report (void)
 
                 if (! pDevice->bDualShock4)
                 {
-                  if (/*std::exchange(pDevice->bHeadphones, pDualSense->PluggedHeadphones) !=
-                                                            pDualSense->PluggedHeadphones || */!std::exchange (pDevice->bAudioInit, true))
-                  {
-                    pDevice->bHeadphones = pDualSense->PluggedHeadphones;
+                  const bool bPlugged    = pDualSense->PluggedHeadphones != 0,
+                             bWasPlugged = std::exchange (pDevice->bHeadphonesPlugged, bPlugged);
 
+                  if ((! std::exchange (pDevice->bAudioInit, true)) || bPlugged != bWasPlugged)
+                  {
                     pDevice->dwLastHeadphoneHotplug =
                       SK_timeGetTime ();
 
@@ -1860,6 +1978,10 @@ SK_HID_PlayStationDevice::request_input_report (void)
 
                 else
                 {
+                  pDevice->bHeadphonesPlugged = pDualShock4->PluggedHeadphones != 0;
+                  pDevice->bAdaptorEmpty      = pDualShock4->NotConnected      != 0 &&
+                                                pDevice->pid == SK_HID_PID_DUALSHOCK4_DONGLE;
+
                   pDevice->battery.state =
                     pDualShock4->PluggedPowerCable ?
                                           Charging :
@@ -3141,50 +3263,10 @@ SK_HID_PlayStationDevice::write_output_report (bool force)
             {
               SK_LOGi0 (L"Headphone Hotplug Event");
 
-              pDevice->bHeadphones = false;
-
-              if (pDevice->audio_endpoint != nullptr)
-              {
-                SK_IMMDeviceEnumerator pDevEnum  = nullptr;
-                SK_IMMDevice           pAudioDev = nullptr;
-
-                if (SUCCEEDED (SK_CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS (&pDevEnum.p))))
-                {
-                  pDevEnum->GetDefaultAudioEndpoint (eRender,
-                                                       eConsole,
-                                                         &pAudioDev);
-
-                  if (pAudioDev != nullptr)
-                  {
-                    PROPVARIANT       friendly_name_dev = {};
-                    PropVariantInit (&friendly_name_dev);
-
-                    SK_ComPtr <IPropertyStore>                                             pPropertyStoreDev;
-                    if (SUCCEEDED (pDevice->audio_endpoint->OpenPropertyStore (STGM_READ, &pPropertyStoreDev.p)) &&
-                        SUCCEEDED (pPropertyStoreDev->GetValue (PKEY_Device_FriendlyName, &friendly_name_dev)))
-                    {
-                      PROPVARIANT       friendly_name_default = {};
-                      PropVariantInit (&friendly_name_default);
-
-                      SK_ComPtr <IPropertyStore>                               pPropertyStoreDefault;
-                      if (SUCCEEDED (pAudioDev->OpenPropertyStore (STGM_READ, &pPropertyStoreDefault.p)) &&
-                          SUCCEEDED (pPropertyStoreDefault->GetValue (PKEY_Device_FriendlyName, &friendly_name_default)))
-                      {
-                        // Ensure that audio comes out of the headphone jack if user is
-                        //   running the gamepad as the default audio device.
-                        if (! _wcsicmp (friendly_name_dev.pwszVal, friendly_name_default.pwszVal))
-                        {
-                          pDevice->bHeadphones = true;
-                        }
-                      }
-
-                      PropVariantClear (&friendly_name_default);
-                    }
-
-                    PropVariantClear (&friendly_name_dev);
-                  }
-                }
-              }
+              // The controller does not do this by itself.  Windows has one audio device for both, so which of
+              //   its devices is the default one makes no difference; a plug-in can ask for the speaker
+              pDevice->bHeadphones =
+                pDevice->bHeadphonesPlugged && ReadAcquire (&pDevice->bUseSpeaker) == FALSE;
 
               output->AllowAudioControl    = 1;
               output->AllowAudioControl2   = 1;
@@ -3194,7 +3276,8 @@ SK_HID_PlayStationDevice::write_output_report (bool force)
               output->VolumeHeadphones     = 0x7f;
 
               output->AllowSpeakerVolume   = 1;
-              output->VolumeSpeaker        = 0xff;
+              output->VolumeSpeaker        = ReadAcquire (&pDevice->bUseSpeaker) != FALSE ?
+                                                          pDevice->speakerVolume () : 0xff;
               output->SpeakerCompPreGain   = 0x4;
 
               SK_LOGi0 ( L"Headphone Status: %hs",
@@ -5264,6 +5347,12 @@ SK_HID_PlayStationDevice::reset_device (void)
   bAudioInit  = false;
   bHeadphones = false;
 
+  bHeadphonesPlugged = false;
+  bAdaptorEmpty      = false;
+
+  WriteRelease (&bUseSpeaker,      FALSE);
+  WriteRelease (&lSpeakerVolume, 100L);
+
   for ( auto& button : buttons )
   {
     button.last_state = 0;
@@ -5417,6 +5506,161 @@ SK_HID_IsDeviceDualSense (const wchar_t* wszDevicePath)
 
   return
     bDualSense;
+}
+
+// Plays the controller's audio device on its speaker, or through its jack again
+//
+//   Special K has a DualSense play on whichever has something plugged into it (see hHeadphoneEvent),
+//     a DualShock 4 plays through its jack by itself.
+//
+//   This writes an output report that sets nothing except audio, using a file
+//     handle of its own; everything else about the controller stays the way
+//       write_output_report (...), the game or Steam Input last left it.
+bool
+SK_HID_PlayStationDevice::setSpeaker (bool enable)
+{
+  if ((! bConnected) || bBluetooth || (! (bDualSense || bDualShock4)))
+    return false;
+
+  WriteRelease (&bUseSpeaker, enable ? TRUE : FALSE);
+
+  if (bDualSense && (! enable))
+  {
+    SetEvent     (hHeadphoneEvent);
+    WriteRelease (&bNeedOutput, TRUE);
+
+    return true;
+  }
+
+  return
+    writeSpeakerState (true, enable);
+}
+
+// Loudness of the speaker alone, in percent: unlike the volume that Windows has for the audio
+//   device, it leaves a DualSense's vibration motors as they are, and is gone with the connection
+bool
+SK_HID_PlayStationDevice::setSpeakerVolume (uint32_t percent)
+{
+  if ((! bConnected) || bBluetooth || (! (bDualSense || bDualShock4)))
+    return false;
+
+  WriteRelease (&lSpeakerVolume, static_cast <LONG> (std::min (percent, 100U)));
+
+  // Otherwise, it is set together with the speaker
+  if (ReadAcquire (&bUseSpeaker) == FALSE)
+    return true;
+
+  return
+    writeSpeakerState (false, true);
+}
+
+uint8_t
+SK_HID_PlayStationDevice::speakerVolume (void) const
+{
+  const auto percent =
+    static_cast <uint32_t> (ReadAcquire (&lSpeakerVolume));
+
+  if (percent == 0)
+    return 0;
+
+  // Most of what either takes can hardly be heard.  A DualSense's range is the one the PS5 uses
+  if (bDualSense)
+    return static_cast <uint8_t> (0x3D + (0x64 - 0x3D) * percent / 100);
+
+  // A DualShock 4's was found by ear: even steps down to 10%, and from there quickly to silence
+  return percent >= 10 ? static_cast <uint8_t> (0x3F + (0x4F - 0x3F) * (percent - 10) / 90)
+                       : static_cast <uint8_t> (0x30 + (0x3F - 0x30) *  percent       / 10);
+}
+
+bool
+SK_HID_PlayStationDevice::writeSpeakerState (bool route, bool enable)
+{
+  if (SK_CreateFileW == nullptr || SK_WriteFile == nullptr || SK_GetOverlappedResult == nullptr || SK_CancelIoEx == nullptr)
+    return false;
+
+  SK_AutoHandle hFile (
+    SK_CreateFileW ( wszDevicePath, FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                                    FILE_SHARE_READ   | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr )
+  );
+
+  if (! hFile.isValid ())
+    return false;
+
+  std::vector <BYTE> report (output_report.size (), 0ui8);
+
+  auto _WriteReport = [&](void) -> bool
+  {
+    SK_AutoHandle hWritten (
+      SK_CreateEvent (nullptr, TRUE, FALSE, nullptr)
+    );
+
+    OVERLAPPED async_request        = { };
+               async_request.hEvent = hWritten.m_h;
+
+    DWORD dwBytesWritten = 0;
+
+    if ( (! SK_WriteFile (hFile.m_h, report.data (), sk::narrow_cast <DWORD> (report.size ()), nullptr, &async_request)) &&
+         GetLastError () != ERROR_IO_PENDING )
+      return false;
+
+    if (WaitForSingleObject (hWritten.m_h, 200UL) != WAIT_OBJECT_0)
+      SK_CancelIoEx (hFile.m_h, &async_request);
+
+    return
+      SK_GetOverlappedResult (hFile.m_h, &async_request, &dwBytesWritten, TRUE) != FALSE;
+  };
+
+  if (bDualSense)
+  {
+    if (report.size () <= sizeof (SK_HID_DualSense_SetStateData))
+      return false;
+
+    report [0] = 0x02;
+
+    auto* state =
+      (SK_HID_DualSense_SetStateData *)&report [1];
+
+    state->AllowSpeakerVolume = 1;
+    state->VolumeSpeaker      = speakerVolume ();
+
+    if (route)
+    {
+      state->AllowAudioControl  = 1;
+      state->AllowAudioControl2 = 1;
+      state->OutputPathSelect   = 3; // The right channel, to the speaker
+      state->SpeakerCompPreGain = 2;
+    }
+
+    return
+      _WriteReport ();
+  }
+
+  if (SK_HidD_SetFeature == nullptr || report.size () <= sizeof (SK_HID_DualShock4_SetStateData))
+    return false;
+
+  // From github.com/abh1shekbana/DS4-Sound-Link (issue 1); heard to work on a
+  //   DualShock 4 (USB) and on SONY's wireless adaptor
+  BYTE audio_path [] = { 0xE0, 0x00, static_cast <BYTE> (enable ? 0x03 : 0x00) };
+
+  const bool routed = (! route) ||
+    SK_HidD_SetFeature (hFile.m_h, audio_path, sizeof (audio_path));
+
+  if (! enable)
+    return routed;
+
+  report [0] = 0x05;
+
+  auto* state =
+    (SK_HID_DualShock4_SetStateData *)&report [1];
+
+  state->EnableVolumeSpeakerUpdate = 1;
+  state->VolumeSpeaker             = speakerVolume ();
+  state->UNK_AUDIO1                = 5;
+  state->UNK_AUDIO2                = 1;
+
+  return
+    _WriteReport () && routed;
 }
 
 void

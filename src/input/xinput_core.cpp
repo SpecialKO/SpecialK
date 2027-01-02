@@ -20,6 +20,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
 #include <imgui/font_awesome.h>
 #include <system_error>
 
@@ -664,6 +665,15 @@ XInputGetState1_4_Detour (
         pState->dwPacketNumber =
           InterlockedIncrement (&last_packet [0]) + 1;
       }
+    }
+
+    // External plug-ins' virtual gamepad (plug-in API)
+    if (SK_PlugInAPI_XInputVirtualPad (pState))
+    {
+      pState->dwPacketNumber =
+        InterlockedIncrement (&last_packet [0]) + 1;
+
+      dwRet = ERROR_SUCCESS;
     }
   }
 
@@ -3398,6 +3408,201 @@ SK_XInput_WasLastPollSuccessful ( INT iJoyID )
 {
   return
     iJoyID >= 0 && iJoyID < XUSER_MAX_COUNT && _lastXInputPollState [iJoyID];
+}
+
+// Special K's own copy of XInput has the real controllers.  Steam Input's only exist in the DLL that the
+//   game uses, and Steam writes to a file which controller each of them is.
+SK_XInput_ControllerList
+SK_XInput_GetControllers (void)
+{
+  static constexpr DWORD _UpdateInterval = 8UL,
+                         _LookInterval   = 2000UL;
+
+  struct slot_s
+  {
+    SK_XInput_Controller info;
+    XINPUT_GAMEPAD       last_input = { };
+    DWORD                last_look  = 0; // For what is not known by reading its input
+
+    // As for PlayStation controllers: something moved beyond a large deadzone, or a button is held
+    void read (XINPUT_STATE_EX& xstate)
+    {
+      auto state =
+        reinterpret_cast <XINPUT_STATE *> (&xstate);
+
+      SK_XInput_ApplyDeadzone (state, 100.0f * XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE / 32767.0f);
+
+      if (state->Gamepad.bLeftTrigger  < XINPUT_GAMEPAD_TRIGGER_THRESHOLD) state->Gamepad.bLeftTrigger  = 0;
+      if (state->Gamepad.bRightTrigger < XINPUT_GAMEPAD_TRIGGER_THRESHOLD) state->Gamepad.bRightTrigger = 0;
+
+      if (state->Gamepad.wButtons != 0 || memcmp (&state->Gamepad, &last_input, sizeof (XINPUT_GAMEPAD)) != 0)
+      {
+        info.last_active = SK_QueryPerf ().QuadPart;
+        last_input       = state->Gamepad;
+      }
+    }
+  };
+
+  static std::mutex lock;
+  static slot_s     real  [XUSER_MAX_COUNT],
+                    steam [XUSER_MAX_COUNT];
+  static DWORD      last_update = 0;
+
+  std::scoped_lock _(lock);
+
+  const DWORD now =
+    SK_timeGetTime ();
+
+  const auto _Due = [&](const slot_s& slot)
+  {
+    return now - slot.last_look >= _LookInterval;
+  };
+
+  if (now - last_update >= _UpdateInterval)
+  {
+    last_update = now;
+
+    for ( DWORD i = 0 ; i < XUSER_MAX_COUNT ; ++i )
+    {
+      auto& slot =
+        real [i];
+
+      // It takes long to ask for a controller that is not there: Special K does that already
+      if ((! slot.info.connected) && ! (SK_XInput_WasLastPollSuccessful (i) && _Due (slot)))
+        continue;
+
+      static auto XInputGetState_SK =
+        (XInputGetStateEx_pfn)       SK_GetProcAddress (xinput_ctx.XInput_SK.hMod, XINPUT_GETSTATEEX_ORDINAL);
+      static auto XInputGetCapabilitiesEx_SK =
+        (XInputGetCapabilitiesEx_pfn)SK_GetProcAddress (xinput_ctx.XInput_SK.hMod, XINPUT_GETCAPABILITIES_EX_ORDINAL);
+
+      XINPUT_STATE_EX xstate = { };
+
+      if (XInputGetState_SK == nullptr || ERROR_SUCCESS != XInputGetState_SK (i, &xstate))
+      {
+        slot           = { };
+        slot.last_look = now;
+
+        continue;
+      }
+
+      if (! std::exchange (slot.info.connected, true))
+      {
+        XINPUT_CAPABILITIES_EX caps = { };
+
+        if ( XInputGetCapabilitiesEx_SK != nullptr &&
+             XInputGetCapabilitiesEx_SK (1, i, 0, &caps) == ERROR_SUCCESS )
+        {
+          slot.info.vid         = caps.VendorId;
+          slot.info.pid         = caps.ProductId;
+          slot.info.steam_input = caps.VendorId  == SK_HID_VID_VALVE &&
+                                  caps.ProductId == SK_HID_PID_STEAM_VIRTUAL;
+        }
+      }
+
+      if (slot.info.battery_type == BATTERY_TYPE_DISCONNECTED && _Due (slot))
+      {
+        XINPUT_BATTERY_INFORMATION battery = { };
+
+        if (SK_XInput_GetBatteryInformation (i, BATTERY_DEVTYPE_GAMEPAD, &battery) == ERROR_SUCCESS)
+          slot.info.battery_type = battery.BatteryType;
+
+        slot.last_look = now;
+      }
+
+      slot.read (xstate);
+    }
+
+    // The file is empty while Steam Input makes no controller
+    static const std::wstring steam_file = []
+    {
+      wchar_t wszPath [MAX_PATH + 2] = { };
+
+      return
+        GetEnvironmentVariableW (L"SteamVirtualGamepadInfo", wszPath, MAX_PATH) < MAX_PATH ? std::wstring (wszPath)
+                                                                                          : std::wstring ();
+    } ();
+
+    const auto XInputGetState_Steam          = xinput_ctx.XInput1_4.XInputGetStateEx_Original;
+    const auto XInputGetCapabilitiesEx_Steam = xinput_ctx.XInput1_4.XInputGetCapabilitiesEx_Original;
+
+    if ((! steam_file.empty ()) && XInputGetState_Steam != nullptr && XInputGetCapabilitiesEx_Steam != nullptr)
+    {
+      for ( DWORD i = 0 ; i < XUSER_MAX_COUNT ; ++i )
+      {
+        auto& slot =
+          steam [i];
+
+        if (_Due (slot))
+        {
+          slot.last_look = now;
+
+          XINPUT_CAPABILITIES_EX caps = { };
+
+          const bool connected =
+            SK_File_GetSize (steam_file.c_str ()) > 0                       &&
+            XInputGetCapabilitiesEx_Steam (1, i, 0, &caps) == ERROR_SUCCESS &&
+            caps.VendorId  == SK_HID_VID_VALVE                              &&
+            caps.ProductId == SK_HID_PID_STEAM_VIRTUAL;
+
+          SK_XInput_Controller info;
+
+          if (connected)
+          {
+            const auto _Number = [&](const wchar_t* wszKey) -> WORD
+            {
+              wchar_t wszValue [16] = { };
+
+              // unk2: Steam's number for it, which is not always the slot's
+              GetPrivateProfileStringW ( SK_FormatStringW (L"slot %lu", caps.unk2).c_str (), wszKey, L"0",
+                                           wszValue, 16, steam_file.c_str () );
+
+              return
+                static_cast <WORD> (wcstoul (wszValue, nullptr, 0));
+            };
+
+            info.connected   = true;
+            info.steam_input = true;
+            info.vid         = _Number (L"VID");
+            info.pid         = _Number (L"PID");
+          }
+
+          // Steam can put another controller in the same slot
+          if ( info.connected != slot.info.connected ||
+               info.vid       != slot.info.vid       || info.pid != slot.info.pid )
+          {
+            slot.info       = info;
+            slot.last_input = { };
+          }
+        }
+
+        XINPUT_STATE_EX xstate = { };
+
+        if (slot.info.connected && XInputGetState_Steam (i, &xstate) == ERROR_SUCCESS)
+          slot.read (xstate);
+      }
+    }
+  }
+
+  SK_XInput_ControllerList list;
+
+  for ( DWORD i = 0 ; i < XUSER_MAX_COUNT ; ++i )
+  {
+    list.steam [i] = steam [i].info;
+
+    if (! real [i].info.steam_input)
+      list.real [i] = real [i].info;
+
+    // Steam Input is in Special K's copy of XInput, too
+    else if (! steam [i].info.connected)
+    {
+      list.steam [i]     = real [i].info;
+      list.steam [i].vid = 0;
+      list.steam [i].pid = 0;
+    }
+  }
+
+  return list;
 }
 
 bool

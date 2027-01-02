@@ -3216,6 +3216,13 @@ extern           bool nav_usable;
 
 static inline bool SK_ImGui_Active (void) noexcept { return SK_ImGui_Visible || SK_ImGuiEx_Visible; };
               void SK_ImGui_Warning (const wchar_t* wszMessage);
+
+// Draw-list callback: HDR brightness, in nits, of the draws after it (0 = the OSD's).  The
+//   nits are the float's bits in UserCallbackData (SK_ImGui_HDRNitsData).  D3D11 only.
+                   void SK_ImGui_HDRNitsCallback (const ImDrawList*, const ImDrawCmd*);
+static inline void* SK_ImGui_HDRNitsData (float nits) noexcept {
+  uint32_t bits; memcpy (&bits, &nits, sizeof (bits)); return reinterpret_cast <void *> (static_cast <uintptr_t> (bits));
+}
 extern        bool SK_ImGui_IsAnythingHovered (void);
 
 // Fixed-width font

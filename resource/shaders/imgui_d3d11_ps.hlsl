@@ -74,6 +74,17 @@ float4 main (PS_INPUT input) : SV_Target
         expandGamut (out_col.rgb * hdr_scale, 0.333f) / hdr_scale;
     }
 
+    // Exact brightness (Luminance.y < 0, see SK_ImGui_HDRNitsCallback): in HDR10 the scale
+    //   is in 100 nits, with plain premultiplied alpha, so white is that many nits
+    if (hdr10 && input.uv3.y < 0.0)
+    {
+      float3 pq =
+        LinearToPQ (REC709toREC2020 (max (out_col.rgb, 0.0) * hdr_scale), 100.0f);
+
+      return
+        float4 (saturate (pq) * ui_alpha, ui_alpha);
+    }
+
     float hdr_offset = 0.0f;//hdr10 ? 0.0f : input.uv3.z;
                             //hdr_scale -= hdr_offset;
 

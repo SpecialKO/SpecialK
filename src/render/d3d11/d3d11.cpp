@@ -3524,6 +3524,8 @@ const
 
   if ( on_top_cache.count > 0 )
   {
+    std::scoped_lock <SK_Thread_HybridSpinlock> on_top_lock (*cs_render_view);
+
     if (!      on_top)                              on_top   = (
         vertex.on_top.find (current_vs) !=   vertex.on_top.cend () ||
          pixel.on_top.find (current_ps) !=    pixel.on_top.cend () ||
@@ -3595,6 +3597,8 @@ const
 
   if ( wireframe_cache.count > 0 )
   {
+    std::scoped_lock <SK_Thread_HybridSpinlock> wireframe_lock (*cs_render_view);
+
     if (!      wireframe)                              wireframe   = (
         vertex.wireframe.find (current_vs) !=   vertex.wireframe.cend () ||
          pixel.wireframe.find (current_ps) !=    pixel.wireframe.cend () ||
@@ -4060,10 +4064,15 @@ SK_D3D11_DispatchHandler ( ID3D11DeviceContext* pDevCtx,
   const uint32_t current_cs =
     compute.current.shader [dev_idx];
 
-  if ( compute.blacklist.find (current_cs) !=
-       compute.blacklist.cend (          )  )
+  if (! compute.blacklist.empty ())
   {
-    return true;
+    std::scoped_lock <SK_Thread_HybridSpinlock> blacklist_lock (*cs_render_view);
+
+    if ( compute.blacklist.find (current_cs) !=
+         compute.blacklist.cend (          )  )
+    {
+      return true;
+    }
   }
 
   d3d11_shader_tracking_s*

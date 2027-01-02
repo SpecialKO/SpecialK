@@ -24,6 +24,8 @@
 
 #include <boost/container/static_vector.hpp>
 
+#include <SpecialK/plugin/plugin_hooks.h>
+
 #ifdef  __SK_SUBSYSTEM__
 #undef  __SK_SUBSYSTEM__
 #endif
@@ -468,6 +470,8 @@ SK_Hook_PreCacheModule ( const wchar_t             *wszModuleName,
                     std::wstring (it->target.module_path).data ()) ),
                       L"Hook Cache" );
 
+          SK_PlugInHooks_MakeWay (target_addr);
+
           if ( MH_CreateHook ( target_addr,
                                it->detour,
                                it->trampoline
@@ -519,6 +523,8 @@ SK_Hook_PreCacheModule ( const wchar_t             *wszModuleName,
                SK_ConcealUserDir (
                     std::wstring (it->target.module_path).data ()) ),
                       L"Hook Cache");
+
+          SK_PlugInHooks_MakeWay (it->target.addr);
 
           if ( MH_CreateHook ( it->target.addr,
                                it->detour,
@@ -635,6 +641,8 @@ SK_CreateFuncHook ( const wchar_t  *pwszFuncName,
   }
   
   SK_RunOnce (SK_MinHook_Init ());
+
+  SK_PlugInHooks_MakeWay (pTarget);
 
   MH_STATUS status =
     MH_CreateHook ( pTarget,
@@ -1013,6 +1021,8 @@ SK_CreateDLLHook ( const wchar_t  *pwszModule, const char  *pszProcName,
     pFuncAddr =
       SK_GetProcAddress (pwszModule, pszProcName);
 
+    SK_PlugInHooks_MakeWay (pFuncAddr);
+
     status =
       MH_CreateHook ( pFuncAddr,
                         pDetour,
@@ -1253,6 +1263,8 @@ SK_CreateDLLHook2 ( const wchar_t  *pwszModule, const char  *pszProcName,
       );
     }
 
+    SK_PlugInHooks_MakeWay (pFuncAddr);
+
     status =
       MH_CreateHook ( pFuncAddr,
                         pDetour,
@@ -1425,6 +1437,8 @@ SK_CreateDLLHook3 ( const wchar_t  *pwszModule, const char  *pszProcName,
   else {
     pFuncAddr =
       SK_GetProcAddress (pwszModule, pszProcName);
+
+    SK_PlugInHooks_MakeWay (pFuncAddr);
 
     status =
       MH_CreateHook ( pFuncAddr,
@@ -1878,6 +1892,8 @@ SK_ApplyQueuedHooks (void)
     &SK_MinHook_HooksEnqueued,  enqueued);
   }
 
+  SK_PlugInHooks_Applied (true);
+
   return status;
 }
 
@@ -1921,6 +1937,8 @@ SK_EnableHook (void *pTarget)
                                   L"HookEngine" );
     }
   }
+
+  SK_PlugInHooks_Applied (false);
 
   return status;
 }

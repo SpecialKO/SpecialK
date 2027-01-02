@@ -813,6 +813,7 @@ extern HidD_GetInputReport_pfn     SK_HidD_GetInputReport;
 extern HidD_GetPreparsedData_pfn   SK_HidD_GetPreparsedData;
 extern HidD_FreePreparsedData_pfn  SK_HidD_FreePreparsedData;
 extern HidD_GetFeature_pfn         SK_HidD_GetFeature;
+extern HidD_SetFeature_pfn         SK_HidD_SetFeature;
 extern HidP_GetData_pfn            SK_HidP_GetData;
 extern HidP_GetCaps_pfn            SK_HidP_GetCaps;
 extern HidP_GetButtonCaps_pfn      SK_HidP_GetButtonCaps;
@@ -996,6 +997,10 @@ struct SK_HID_PlayStationDevice
   bool                 bTerminating             =   false;
   bool                 bAudioInit               =   false;
   bool                 bHeadphones              =   false;
+  bool                 bHeadphonesPlugged       =   false; // Its headphone jack is in use (bHeadphones is where audio is routed)
+  bool                 bAdaptorEmpty            =   false; // SONY's wireless adaptor, without a controller connected to it
+  volatile LONG        bUseSpeaker              =   FALSE; // A plug-in plays audio on the speaker, see setSpeaker (...)
+  volatile LONG        lSpeakerVolume           =    100L; // ... this loud (percent), see setSpeakerVolume (...)
   volatile LONG        bNeedOutput              =    TRUE;
   volatile LONG        bOutputEnqueued          =   FALSE;
 
@@ -1212,6 +1217,13 @@ struct SK_HID_PlayStationDevice
   void reset_force_feedback (void) noexcept;
 
   void initialize_audio     (SK_HID_DualSense_SetStateData* pReport);
+  // audio_endpoint, for more than one thread; nullptr while Windows has no active audio device for it
+  void                  setAudioEndpoint (IMMDevice* pDevice);
+  SK_ComPtr <IMMDevice> getAudioEndpoint (void) const;
+  bool setSpeaker           (bool enable);
+  bool setSpeakerVolume     (uint32_t percent);
+  uint8_t speakerVolume     (void) const;
+  bool writeSpeakerState    (bool route, bool enable);
   bool initialize_serial    (void);
   void reset_device         (void);
 
@@ -1280,6 +1292,10 @@ bool SK_ImGui_HasDualSenseController     (void);
 bool SK_ImGui_HasDualSenseEdgeController (void);
 
 void SK_HID_SetupPlayStationControllers   (void);
+bool SK_HID_IsPlayStationSetupFinished    (void) noexcept; // SK_HID_PlayStationControllers has been filled in
+bool SK_HID_FindPlayStationAudioEndpoints (void);          // Enumerates audio devices; not for the render thread.
+                                                           //   True if any controller could have one
+void SK_HID_NotifyAudioDeviceChange       (void);          // Has the hot-plug thread do so shortly
 void SK_HID_FlushPlayStationForceFeedback (void);
 std::vector <SK_HID_PlayStationDevice *>
      SK_HID_GetAllPlayStationDevsBySerial (wchar_t* wszSerial);

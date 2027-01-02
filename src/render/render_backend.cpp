@@ -6365,6 +6365,10 @@ SK_RenderBackend_V2::updateOutputTopology (void)
     disp.primary = false;
   }
 
+  // Displays that are no longer there
+  for ( idx = enum_count ; idx < num_displays ; ++idx )
+    displays [idx].attached = false;
+
   auto dll_ini =
     SK_GetDLLConfig ();
 

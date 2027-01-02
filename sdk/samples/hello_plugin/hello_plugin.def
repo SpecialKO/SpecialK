@@ -1,0 +1,3 @@
+EXPORTS
+  SKPlugIn_InitEx
+  SKPlugIn_ShutdownEx

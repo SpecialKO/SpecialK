@@ -22,6 +22,7 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
 
 #define SK_MakeKeyMask(vKey,ctrl,shift,alt) \
   (UINT)((vKey) | (((ctrl) != 0) <<  9) |   \
@@ -142,6 +143,9 @@ SK_PluginKeyPress (BOOL Control, BOOL Shift, BOOL Alt, BYTE vkCode)
 
   if (! SK_GetFramesDrawn ())
     return;
+
+  // External plug-ins (plug-in API)
+  SK_PlugInAPI_KeyPress (Control, Shift, Alt, vkCode);
 
 
   UNREFERENCED_PARAMETER (Control);

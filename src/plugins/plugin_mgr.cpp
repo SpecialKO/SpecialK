@@ -564,6 +564,28 @@ _CreateConfigParameter ( std::type_index type,
       }
 
       _StoreParam ();
+
+      // Plug-ins get at it where it is kept, unless that is only a local variable of the caller
+      ULONG_PTR               stack_low = 0, stack_high = 0;
+      GetCurrentThreadStackLimits (&stack_low, &stack_high);
+
+      const auto address =
+        reinterpret_cast <ULONG_PTR> (pBackingStore);
+
+      if (address != 0 && (address < stack_low || address >= stack_high))
+      {
+        const auto _BindParam = [&]<typename _Tp> (_Tp* pTyped)
+        {
+          if (pTyped != nullptr)
+              pTyped->bind (*static_cast <typename _Tp::value_type *> (pBackingStore));
+        };
+
+        _BindParam (dynamic_cast <sk::ParameterBool    *> (pParam));
+        _BindParam (dynamic_cast <sk::ParameterInt     *> (pParam));
+        _BindParam (dynamic_cast <sk::ParameterInt64   *> (pParam));
+        _BindParam (dynamic_cast <sk::ParameterFloat   *> (pParam));
+        _BindParam (dynamic_cast <sk::ParameterStringW *> (pParam));
+      }
     }
   }
 

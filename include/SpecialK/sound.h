@@ -458,6 +458,10 @@ public:
 
 SK_LazyGlobal <SK_WASAPI_EndPointManager> SK_WASAPI_EndPointMgr;
 
+// Has SK_HID_NotifyAudioDeviceChange (...) called for all changes from now on;
+//   needs a thread that has initialized COM
+void SK_WASAPI_WatchEndPoints (void);
+
 class SK_WASAPI_AudioSession : public IAudioSessionEvents
 {
 public:

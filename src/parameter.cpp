@@ -119,7 +119,7 @@ sk::ParameterInt::set_value_str (const std::wstring& str)
 void
 sk::ParameterInt::store (int val)
 {
-  set_value      (val);
+  set_value      (to_store (val));
   iParameter::store ();
 }
 
@@ -144,6 +144,8 @@ sk::ParameterInt::load (int& ref)
 
   if (bRet)
     ref = get_value ();
+
+  loaded_into (ref);
 
   return bRet;
 }
@@ -188,7 +190,7 @@ sk::ParameterInt64::set_value_str (const std::wstring& str)
 void
 sk::ParameterInt64::store (int64_t val)
 {
-  set_value      (val);
+  set_value      (to_store (val));
   iParameter::store ();
 }
 
@@ -213,6 +215,8 @@ sk::ParameterInt64::load (int64_t& ref)
 
   if (bRet)
     ref = get_value ();
+
+  loaded_into (ref);
 
   return bRet;
 }
@@ -380,7 +384,7 @@ sk::ParameterBool::set_value_str (const std::wstring& str)
 void
 sk::ParameterBool::store (bool val)
 {
-  set_value      (val);
+  set_value      (to_store (val));
   iParameter::store ();
 }
 
@@ -405,6 +409,8 @@ sk::ParameterBool::load (bool& ref)
 
   if (bRet)
     ref = get_value ();
+
+  loaded_into (ref);
 
   return bRet;
 }
@@ -454,7 +460,7 @@ sk::ParameterFloat::set_value_str (const std::wstring& str)
 void
 sk::ParameterFloat::store (float val)
 {
-  set_value      (val);
+  set_value      (to_store (val));
   iParameter::store ();
 }
 
@@ -479,6 +485,8 @@ sk::ParameterFloat::load (float& ref)
 
   if (bRet)
     ref = get_value ();
+
+  loaded_into (ref);
 
   return bRet;
 }
@@ -530,7 +538,7 @@ sk::ParameterStringW::set_value_str (const std::wstring& str)
 void
 sk::ParameterStringW::store (std::wstring val)
 {
-  set_value      (val);
+  set_value      (to_store (val));
   iParameter::store ();
 }
 
@@ -555,6 +563,8 @@ sk::ParameterStringW::load (std::wstring& ref)
 
   if (bRet)
     ref.assign (get_value ());
+
+  loaded_into (ref);
 
   return bRet;
 }
@@ -618,7 +628,7 @@ sk::ParameterVec2f::set_value_str (const std::wstring& str)
 void
 sk::ParameterVec2f::store (ImVec2 val)
 {
-  set_value      (val);
+  set_value      (to_store (val));
   iParameter::store ();
 }
 
@@ -645,7 +655,19 @@ sk::ParameterVec2f::load (ImVec2& ref)
   if (bRet)
     ref = get_value ();
 
+  loaded_into (ref);
+
   return bRet;
+}
+
+bool
+sk::iParameter::is_in_config (const void* addr) noexcept
+{
+  const auto at    = reinterpret_cast <uintptr_t> (addr);
+  const auto start = reinterpret_cast <uintptr_t> (&config);
+
+  return
+    at >= start && at < start + sizeof (config);
 }
 
 #if 0

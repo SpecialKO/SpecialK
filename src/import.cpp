@@ -22,6 +22,8 @@
 **/
 
 #include <SpecialK/stdafx.h>
+#include <SpecialK/plugin/plugin_api.h>
+#include <SpecialK/plugin/plugin_manager.h>
 
 const wchar_t* SK_IMPORT_EARLY         = L"Early";
 const wchar_t* SK_IMPORT_PLUGIN        = L"PlugIn";
@@ -81,6 +83,35 @@ _IsArchSame ( const std::wstring& arch,
 
   return
     (! _wcsicmp (arch.c_str (), test.c_str ()));
+}
+
+// True when a plug-in import for this architecture loads a file with this name
+bool
+SK_Import_HasPlugIn (const wchar_t* wszFileName)
+{
+  const std::wstring target_arch =
+    SK_RunLHIfBitness ( 64, SK_IMPORT_ARCH_X64,
+                            SK_IMPORT_ARCH_WIN32 );
+
+  for (auto& import : imports->imports)
+  {
+    if (import.name.empty () || import.filename == nullptr)
+      continue;
+
+    if (! _IsArchSame (import.architecture->get_value_ref (), target_arch))
+      continue;
+
+    if (! import.when->is_equal (SK_IMPORT_PLUGIN))
+      continue;
+
+    const wchar_t* wszFile =
+      PathFindFileNameW (import.filename->get_value_ref ().c_str ());
+
+    if (wszFile != nullptr && _wcsicmp (wszFile, wszFileName) == 0)
+      return true;
+  }
+
+  return false;
 }
 
 int
@@ -415,35 +446,10 @@ SK_InitPlugIn64 (HMODULE hLibrary)
   dll_log->Log ( L"[ SpecialK ] [*] Initializing Plug-In: %s...",
                    SK_GetModuleName (hLibrary).c_str () );
 
-  auto SKPlugIn_Init =
-    reinterpret_cast <SKPlugIn_Init_pfn> (
-      SK_GetProcAddress (
-        hLibrary,
-          "SKPlugIn_Init"
-      )
-    );
-
-  if (SKPlugIn_Init != nullptr)
+  // SKPlugIn_InitEx (plug-in API) when the plug-in has it, else SKPlugIn_Init;
+  //   a failed init has its registrations removed before the module is freed
+  if (! SK_PlugInAPI_InitModule (hLibrary, SK_PLUGIN_INIT_BOOT))
   {
-    if (SKPlugIn_Init (SK_GetDLL ()))
-    {
-      dll_log->Log ( L"[ SpecialK ] [*] Plug-In Init Success (%s)!",
-                       SK_GetModuleName (hLibrary).c_str () );
-    }
-
-    else
-    {
-      dll_log->Log (L"[ SpecialK ] [*] Plug-In Init Failed (Plug-In returned false)!");
-
-      SK_FreeLibrary (hLibrary);
-      hLibrary = nullptr;
-    }
-  }
-
-  else
-  {
-    dll_log->Log (L"[ SpecialK ] [*] Plug-In Init Failed (Lacks SpecialK PlugIn Entry Point)!");
-
     SK_FreeLibrary (hLibrary);
     hLibrary = nullptr;
   }
@@ -539,6 +545,9 @@ SK_LoadEarlyImports64 (void)
 void
 SK_LoadPlugIns64 (void)
 {
+  // Plug-ins (plugin.json) of the boot and early stages not loaded yet
+  SK_PlugInManager_LoadStage (SK_PlugInStage::Early);
+
   int success = 0;
 
   for (auto& import : imports->imports)
@@ -785,35 +794,10 @@ SK_InitPlugIn32 (HMODULE hLibrary)
   dll_log->Log ( L"[ SpecialK ] [*] Initializing Plug-In: %s...",
                    SK_GetModuleName (hLibrary).c_str () );
 
-  auto SKPlugIn_Init =
-    reinterpret_cast <SKPlugIn_Init_pfn> (
-      SK_GetProcAddress (
-        hLibrary,
-          "SKPlugIn_Init"
-      )
-    );
-
-  if (SKPlugIn_Init != nullptr)
+  // SKPlugIn_InitEx (plug-in API) when the plug-in has it, else SKPlugIn_Init;
+  //   a failed init has its registrations removed before the module is freed
+  if (! SK_PlugInAPI_InitModule (hLibrary, SK_PLUGIN_INIT_BOOT))
   {
-    if (SKPlugIn_Init (SK_GetDLL ()))
-    {
-      dll_log->Log ( L"[ SpecialK ] [*] Plug-In Init Success (%s)!",
-                       SK_GetModuleName (hLibrary).c_str () );
-    }
-
-    else
-    {
-      dll_log->Log (L"[ SpecialK ] [*] Plug-In Init Failed (Plug-In returned false)!");
-
-      SK_FreeLibrary (hLibrary);
-      hLibrary = nullptr;
-    }
-  }
-
-  else
-  {
-    dll_log->Log (L"[ SpecialK ] [*] Plug-In Init Failed (Lacks SpecialK PlugIn Entry Point)!");
-
     SK_FreeLibrary (hLibrary);
     hLibrary = nullptr;
   }
@@ -910,6 +894,9 @@ SK_LoadEarlyImports32 (void)
 void
 SK_LoadPlugIns32 (void)
 {
+  // Plug-ins (plugin.json) of the boot and early stages not loaded yet
+  SK_PlugInManager_LoadStage (SK_PlugInStage::Early);
+
   int success = 0;
 
   for (auto& import : imports->imports)
@@ -1164,6 +1151,9 @@ SK_LogLastErr (void)
 void
 SK_UnloadImports (void)
 {
+  // Plug-ins (plugin.json) loaded after the imports, so they shut down first
+  SK_PlugInManager_Shutdown ();
+
   // Unload in reverse order, because that's safer :)
   for (int i = SK_MAX_IMPORTS - 1; i >= 0; i--)
   {
@@ -1190,14 +1180,9 @@ SK_UnloadImports (void)
 
         if (_IsRoleSame (import.role->get_value_ref (), SK_IMPORT_ROLE_PLUGIN))
         {
-          auto SKPlugIn_Shutdown =
-            reinterpret_cast <SKPlugIn_Shutdown_pfn> (
-              SK_GetProcAddress ( import.hLibrary,
-                                 "SKPlugIn_Shutdown" )
-            );
-
-          if (SKPlugIn_Shutdown != nullptr)
-              SKPlugIn_Shutdown   (nullptr);
+          // SKPlugIn_ShutdownEx or SKPlugIn_Shutdown, then removes whatever
+          //   the plug-in registered through the plug-in API
+          SK_PlugInAPI_ShutdownModule (import.hLibrary, SK_UNLOAD_EXIT);
         }
     
         ///dll_log.Log ( L"[ SpecialK ] Unloading Custom Import %s...",
