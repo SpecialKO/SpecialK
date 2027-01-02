@@ -1384,10 +1384,8 @@ iSK_INI::write (const wchar_t* fname)
       if (section.name._Equal (L"Invalid.Section.DoNotFlush"))
         continue;
 
-      outbuf +=
-        SK_FormatStringW (
-          L"[%ws]\n", section.name.c_str ()
-        );
+      // Append C strings, so that anything after an embedded nul is ignored
+      outbuf.append (L"[").append (section.name.c_str ()).append (L"]\n");
 
       for ( auto& key_it : section.ordered_keys )
       {
@@ -1397,11 +1395,8 @@ iSK_INI::write (const wchar_t* fname)
         const std::wstring& val =
           section.get_cvalue (key_it);
 
-        outbuf +=
-          val.empty ()
-           ? SK_FormatStringW ( L"%ws=\n",    key_it.c_str () )
-           : SK_FormatStringW ( L"%ws=%ws\n", key_it.c_str (),
-                                                 val.c_str () );
+        outbuf.append (key_it.c_str ()).append (L"=").
+               append (   val.c_str ()).append (L"\n");
       }
 
       outbuf += L"\n";
