@@ -375,7 +375,7 @@ struct resample_dispatch_s
 
           if (finished.data != nullptr)
           {
-            //delete finished.data;
+            delete finished.data;
                    finished.data = nullptr;
           }
 

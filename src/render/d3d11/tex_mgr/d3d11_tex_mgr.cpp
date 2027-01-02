@@ -1256,10 +1256,12 @@ SK_D3D11_MipmapCacheTexture2DEx ( DirectX::ScratchImage&   img,
 
   if (SUCCEEDED (ret))
   {
+    // The caller takes ownership of the image
     if (ppOutImg != nullptr)
        *ppOutImg = mipmaps;
 
-    delete mipmaps;
+    else
+      delete mipmaps;
 
     if (config.textures.d3d11.cache_gen_mips)
     {
