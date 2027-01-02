@@ -454,7 +454,11 @@ SK_GetCurrentGameID (void) noexcept
       }
       else
 #endif
-      if (StrStrIW ( SK_GetHostApp (), L"Launcher" ))
+      // Bannerlord's launchers (the game's own and BLSE, a mod loader) do not start
+      //   the game in another process, they turn into the game.
+      if (    StrStrIW ( SK_GetHostApp (), L"Launcher"                        ) &&
+           (! StrStrIW ( SK_GetHostApp (), L"TaleWorlds.MountAndBlade.Launcher" )) &&
+           (! StrStrIW ( SK_GetHostApp (), L"Bannerlord.BLSE.Launcher"          )) )
       {
         current_game =
           SK_GAME_ID::Launcher;
