@@ -4751,11 +4751,25 @@ SK_HookSteamAPI (void)
   if (! SK_GetModuleHandle (wszSteamAPI))
     return hooks;
 
+  SK_RunOnce ( SK::SteamAPI::steam_size =
+                SK_File_GetSize (wszSteamAPI) );
+
+  // DLL is too small to implement the interface versions SK needs
+  if ( SK::SteamAPI::steam_size > 0ULL &&
+       SK::SteamAPI::steam_size < (1024ULL * 85ULL) )
+  {
+    steam_log->Log ( L"%s is too old or incomplete (%llu bytes), "
+                     L"disabling SteamAPI integration.",
+                     SK_ConcealUserDir ( std::wstring (wszSteamAPI).data () ),
+                       SK::SteamAPI::steam_size );
+
+    config.steam.disable_integration = true;
+
+    return hooks;
+  }
+
   if (! InterlockedCompareExchange (&__SteamAPI_hook, TRUE, FALSE))
   {
-    SK_RunOnce ( SK::SteamAPI::steam_size =
-                  SK_File_GetSize (wszSteamAPI) );
-
     steam_log->Log ( L"%s was loaded, hooking...",
                      SK_ConcealUserDir ( std::wstring (wszSteamAPI).data () )
     );
@@ -5791,13 +5805,6 @@ SK_Steam_PiratesAhoy (void)
 
   static uint32_t crc32_steamapi =
     SK_File_GetCRC32C (SK_Steam_GetDLLPath ());
-
-  // DLL is too small to be legit, don't enable SteamAPI features
-  if ( SK::SteamAPI::steam_size > 0LL &&
-       SK::SteamAPI::steam_size < (1024LL * 85LL) )
-  {
-    verdict = 0x68992;
-  }
 
   // CPY's favorite fake DLL
   if (pUser != nullptr)
